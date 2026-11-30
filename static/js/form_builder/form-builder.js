@@ -579,6 +579,7 @@ if (builder) {
     },
   });
 
+  let placeConditionalFields = () => {};
   const render = () => {
     renderCanvas(canvas, fields, selectedPath, {
       /*
@@ -644,6 +645,14 @@ if (builder) {
         selectedPath?.fieldKey === fieldKey,
     });
 
+    const topLevelItems = Array.from(canvas.querySelectorAll(":scope > [data-field-key]"));
+    placeConditionalFields = window.createConditionalFieldLayout(
+      topLevelItems,
+      (item) => fields.find((field) => field._key === item.dataset.fieldKey)?.name,
+      (item) => fields.find((field) => field._key === item.dataset.fieldKey)?.visible_if,
+      (item) => item.querySelector(":scope > .form-builder__option-preview"),
+    );
+    placeConditionalFields();
     renderProperties(selected(), Boolean(selectedPath?.groupKey));
 
     builder
@@ -660,11 +669,11 @@ if (builder) {
 
   const updatePreview = () => {
     if (!builder.classList.contains("is-preview")) return;
-    const items = Array.from(canvas.children).filter((item) => item.dataset.fieldKey);
+    const items = Array.from(canvas.querySelectorAll("[data-field-key]:not([data-nested-field])"));
     const valueOf = (fieldName) => {
       const source = fields.find((field) => field.name === fieldName);
       const item = items.find((candidate) => candidate.dataset.fieldKey === source?._key);
-      const controls = Array.from(item?.querySelectorAll(":scope > .form-builder__option-preview input, :scope > [data-preview-control]") || []);
+      const controls = Array.from(item?.querySelectorAll(":scope > .form-builder__option-preview > label > input, :scope > [data-preview-control]") || []);
       if (source?.type === "checkbox") {
         if ((source.options?.length > 1 || source.multiple === true) && source.consent !== true) return controls.filter((control) => control.checked).map((control) => control.value);
         return controls[0]?.checked ? "Tak" : "Nie";
@@ -683,12 +692,13 @@ if (builder) {
       item.style.display = visible ? "" : "none";
       const marker = item.querySelector(":scope > .form-builder__field-head .form-builder__field-required");
       if (marker) marker.hidden = !required;
-      item.querySelectorAll(":scope > .form-builder__option-preview input, :scope > [data-preview-control]").forEach((control) => {
+      item.querySelectorAll(":scope > .form-builder__option-preview > label > input, :scope > [data-preview-control]").forEach((control) => {
         control.disabled = !visible;
         if (required) control.setAttribute("aria-required", "true");
         else control.removeAttribute("aria-required");
       });
     });
+    placeConditionalFields();
   };
 
   canvas.addEventListener("change", updatePreview);

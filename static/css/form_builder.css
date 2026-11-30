@@ -146,7 +146,7 @@
 .form-builder__canvas {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: 12px;
+  gap: 8px 12px;
   align-content: start;
   min-height: 460px;
   padding: 18px;
@@ -193,7 +193,7 @@
   position: relative;
   grid-column: span var(--field-span, 12);
   min-width: 0;
-  padding: 13px;
+  padding: 10px 13px;
   border: 1px solid transparent;
   border-radius: 9px;
   background: var(--color-surface);
@@ -302,29 +302,52 @@
   box-sizing: border-box;
 }
 .form-builder__option-preview {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--admin-space-3);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--admin-space-2);
+  min-width: 0;
   color: var(--color-text-muted);
   font-size: 0.88rem;
 }
-.form-builder__option-preview span {
-  display: inline-flex;
-  align-items: flex-start;
+.form-builder__option-preview > .form-builder__field {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-left: 1rem;
+  border-left: 2px solid var(--builder-border);
+  width: calc(var(--field-width) - 1rem);
+  box-sizing: border-box;
+}
+.form-builder__canvas > .form-builder__field.has-conditional-children,
+.form-builder__option-preview > .form-builder__field.has-conditional-children {
+  grid-column: 1 / -1;
+}
+.form-builder__option-preview > .form-builder__field.has-conditional-children {
+  width: calc(100% - 1rem);
+}
+.form-builder__field.has-conditional-children > .form-builder__field-head,
+.form-builder__field.has-conditional-children > .form-builder__option-preview > label {
+  width: var(--field-width);
+  box-sizing: border-box;
+}
+.form-builder__option-preview label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
   gap: var(--admin-space-2);
   min-width: 0;
+  text-align: left;
   line-height: 1.4;
+  font-weight: 500;
+}
+.form-builder__option-preview input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0.1em 0 0;
+  accent-color: var(--builder-accent);
+}
+.form-builder__option-preview span {
+  min-width: 0;
   overflow-wrap: anywhere;
-}
-.form-builder__option-preview span::before {
-  content: "○";
-  flex: 0 0 auto;
-}
-.form-builder__field[data-field-type="checkbox"]
-  .form-builder__option-preview
-  span::before {
-  content: "□";
 }
 
 .form-builder__properties label {
@@ -466,6 +489,14 @@
   }
 }
 @media (max-width: 700px) {
+  .form-builder__field.has-conditional-children > .form-builder__field-head,
+  .form-builder__field.has-conditional-children > .form-builder__option-preview > label {
+    width: 100%;
+  }
+  .form-builder__option-preview > .form-builder__field {
+    width: calc(100% - 1rem);
+  }
+
   .form-builder__workspace {
     display: block;
   }

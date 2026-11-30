@@ -84,6 +84,7 @@ export function createFieldItem(field, index, selected, actions) {
   item.draggable = true;
 
   item.dataset.fieldKey = field._key;
+  item.dataset.fieldName = field.name;
   item.dataset.fieldIndex = String(index);
   item.dataset.fieldType = field.type;
   if (field.type === "repeatable_group") {
@@ -91,6 +92,7 @@ export function createFieldItem(field, index, selected, actions) {
   }
 
   item.style.setProperty("--field-span", String(field.width_span || 12));
+  item.style.setProperty("--field-width", `${(field.width_span || 12) / 12 * 100}%`);
 
   item.tabIndex = 0;
 
@@ -265,15 +267,17 @@ function previewControl(field, actions) {
 
     const options = field.options?.length ? field.options : ["Opcja 1"];
 
-    options.slice(0, 4).forEach((option) => {
+    options.forEach((option) => {
       const label = document.createElement("label");
       const input = document.createElement("input");
+      const text = document.createElement("span");
       input.type = field.type;
       input.value = typeof option === "object" ? String(option.value ?? option.id ?? "") : String(option).split("|")[0].trim();
       input.dataset.previewControl = "";
       if (field.type === "radio") input.name = `preview-${field._key}`;
       input.disabled = true;
-      label.append(input, document.createTextNode(typeof option === "object" ? String(option.label ?? option.value ?? "") : String(option).split("|").slice(1).join("|").trim() || input.value));
+      text.textContent = typeof option === "object" ? String(option.label ?? option.value ?? "") : String(option).split("|").slice(1).join("|").trim() || input.value;
+      label.append(input, text);
       list.append(label);
     });
 

@@ -60,10 +60,12 @@ def _is_accepted(value: object) -> bool:
 
 
 def _consent_fields(definition: dict) -> list[dict]:
+    # Keep legacy single-option consents; a multi-choice checkbox stores answers.
     return [
         field
         for field in definition.get("fields") or []
         if isinstance(field, dict) and field.get("type") == "checkbox" and field.get("name")
+        and (field.get("consent") is True or (len(field.get("options") or []) <= 1 and field.get("multiple") is not True))
     ]
 
 

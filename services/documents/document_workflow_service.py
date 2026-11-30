@@ -1486,6 +1486,11 @@ class DocumentWorkflowService:
             )
             filename_suffix = "" if atomic_office_candidate else f"-{uuid4().hex[:8]}"
             filename = f"{row['submission_id']}-{step_key}-{document_key}-{signer}-{digest[:16]}{filename_suffix}.{extension}"
+            if atomic_office_candidate and any(
+                file.get("filename") == filename and file.get("status") == "rejected"
+                for file in metadata
+            ):
+                filename = f"{row['submission_id']}-{step_key}-{document_key}-{signer}-{digest[:16]}-{uuid4().hex[:8]}.{extension}"
             if signer == "participant":
                 filename = build_uploaded_document_filename(
                     row, document_id,
@@ -1556,12 +1561,17 @@ class DocumentWorkflowService:
                 )
 
                 if original_name or policy["generate"] or signer == "office":
-                    document_valid, document_status, document_reason_code, comparison_method = (
-                        self.documents.compare_signed_revision(
-                            row, original_name, data,
-                            signed=signer == "office" and policy["participant_signature"],
+                    if signer == "office" and policy["participant_signature"]:
+                        document_valid, document_status, document_reason_code, comparison_method = (
+                            self.documents.compare_office_signed_revision(
+                                row, original_name, data, document_id=document_id,
+                                step_id=step_id, training_key=instance,
+                            )
                         )
-                    )
+                    else:
+                        document_valid, document_status, document_reason_code, comparison_method = (
+                            self.documents.compare_signed_revision(row, original_name, data, signed=False)
+                        )
                     if comparison_method:
                         verification["document_comparison_method"] = comparison_method
                     verification["source_revision_match"] = (

@@ -139,6 +139,12 @@ def test_required_consent_blocks_submit_but_optional_may_be_false():
     assert service.validate_acceptances(_definition(), {"accept_terms": True, "marketing": False}) == {}
 
 
+def test_multiple_checkbox_answers_are_not_single_consent_acceptances():
+    definition = {"fields": [{"name": "choices", "type": "checkbox", "required": True,
+                              "multiple": True, "options": [{"value": "a"}, {"value": "b"}]}]}
+    assert ComplianceService().validate_acceptances(definition, {"choices": ["a", "b"]}) == {}
+
+
 def test_later_stage_consent_is_not_required_or_recorded_on_submission(tmp_path):
     url, Session = _database(tmp_path)
     definition = {

@@ -103,14 +103,14 @@
 
 .dynamic-form {
     display: grid;
-    grid-template-columns: repeat(12, 1fr);
-    gap: 20px;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 12px 20px;
 }
 
 .form-section {
     grid-column: 1 / -1;
-    margin-top: 8px;
-    padding-top: 22px;
+    margin-top: 4px;
+    padding-top: 14px;
     border-top: 1px solid var(--border);
 }
 
@@ -134,30 +134,39 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    min-width: 0;
+    align-items: stretch;
+    text-align: left;
 }
 
 .width-full {
     grid-column: span 12;
+    --field-fraction: 1;
 }
 
 .width-half {
     grid-column: span 6;
+    --field-fraction: 0.5;
 }
 
 .width-third {
     grid-column: span 4;
+    --field-fraction: 0.333333;
 }
 
 .width-quarter {
     grid-column: span 3;
+    --field-fraction: 0.25;
 }
 
 .width-two-thirds {
     grid-column: span 8;
+    --field-fraction: 0.666667;
 }
 
 .width-three-quarters {
     grid-column: span 9;
+    --field-fraction: 0.75;
 }
 
 .training-selection-row {
@@ -201,16 +210,44 @@ textarea:focus {
 }
 
 .option-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    min-width: 0;
+}
+
+.option-list > .form-row {
+    grid-column: 1 / -1;
+    min-width: 0;
+    padding: 4px 0 4px 1.25rem;
+    border-left: 2px solid var(--border);
+    box-sizing: border-box;
+}
+
+.dynamic-form > .form-row.has-conditional-children,
+.option-list > .form-row.has-conditional-children {
+    grid-column: 1 / -1;
+    width: 100%;
+}
+
+.form-row.has-conditional-children > :not(.option-list),
+.form-row.has-conditional-children > .option-list > label,
+.option-list > .form-row:not(.has-conditional-children) {
+    width: calc(100% * var(--field-fraction, 1));
+}
+
+.form-row.has-conditional-children > .option-list > label {
+    box-sizing: border-box;
 }
 
 .option-item,
 .checkbox-item {
-    display: inline-flex;
-    align-items: center;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
     gap: 10px;
+    min-width: 0;
+    text-align: left;
     font-weight: 500;
     background: var(--surface-alt);
     border: 1px solid var(--border);
@@ -222,7 +259,14 @@ textarea:focus {
 .checkbox-item input {
     width: auto;
     margin: 0;
+    margin-top: 0.2em;
     accent-color: var(--gold-dark);
+}
+
+.option-item span,
+.checkbox-item span {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .training-selection {

@@ -341,7 +341,7 @@ export function initializeDragAndDrop(
           type: "top",
           index:
             canvas.querySelectorAll(
-              ':scope > [data-field-key]',
+              '[data-field-key]:not([data-nested-field])',
             ).length,
           element: null,
         };

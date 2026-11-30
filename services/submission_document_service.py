@@ -560,7 +560,7 @@ class SubmissionDocumentService:
         available = []
         for file_row in files:
             item = dict(file_row)
-            if str(item.get("status") or "").strip().lower() == "superseded":
+            if str(item.get("status") or "").strip().lower() in {"superseded", "rejected", "rejected_no_capacity"}:
                 continue
             item["storage_exists"] = storage_service.document_exists(
                 storage=self.storage,

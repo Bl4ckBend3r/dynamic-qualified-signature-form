@@ -27,7 +27,7 @@ from services.documents.pdf_render_service import (
     generate_document_pdf_bytes as render_document_pdf_bytes,
 )
 from services.documents.signed_document_service import SignedDocumentService
-from services.documents.pdf_revision_service import compare_pdf_revision
+from services.documents.pdf_revision_service import compare_pdf_revision, compare_hashed_signed_prefix
 from services.file_metadata import resolve_pdf_storage_path
 from services.process_service import ProcessStatus
 from services.submission_document_service import SubmissionDocumentService, SubmissionDocumentType
@@ -851,6 +851,12 @@ class DocumentService:
     def read_document_bytes_for_download(self, submission: dict, filename: str, *, signed: bool) -> bytes:
         clean_filename = Path(filename).name
         metadata = self._file_metadata(submission, clean_filename, signed=signed)
+        any_metadata = (self.submission_repository.get_file_metadata(
+            self._submission_id(submission), clean_filename, signed=None)
+            if metadata is None and self.submission_repository else None)
+        selected = metadata or any_metadata
+        if selected and str(selected.get("status") or "").lower() in {"rejected", "rejected_no_capacity", "superseded"}:
+            raise FileNotFoundError(clean_filename)
         return self.document_storage_service.read_document_bytes(
             storage=self.storage,
             slug=self._slug(submission),
@@ -872,21 +878,50 @@ class DocumentService:
         expected_hash = (metadata or {}).get("checksum_sha256")
         if expected_hash and sha256(source).hexdigest() != expected_hash:
             return False, "ERROR", "DOCUMENT_SOURCE_HASH_MISMATCH", ""
-        
-        if (
-            has_app_context()
-            and current_app.config.get("ENV") == "development"
-            and not current_app.config.get(
-                "DOCUMENT_SOURCE_MATCH_REQUIRED", True
-            )
-        ):
-            return True, "SKIPPED", "DOCUMENT_SOURCE_MATCH_DISABLED", ""
-
-        
-        
         matches, reason_code, method = compare_pdf_revision(source, uploaded)
         status = "VALID" if matches else "ERROR" if reason_code == "DOCUMENT_IDENTITY_UNCONFIRMED" else "INVALID"
         return matches, status, reason_code, method
+
+    def compare_office_signed_revision(
+        self, row: dict, filename: str, uploaded: bytes, *, document_id: str,
+        step_id: str, training_key: str,
+    ):
+        """Compare with the exact accepted participant file for this workflow instance."""
+        expected_type = self.workflow_upload_metadata_type(
+            document_id, signer="participant", signed=True)
+        candidates = [file for file in self.submission_document_service.list_documents(row["submission_id"])
+            if file.get("submission_id") == row.get("id")
+            and file.get("public_submission_id") == row.get("submission_id")
+            and file.get("form_slug") == row.get("form_slug")
+            and file.get("filename") == filename
+            and file.get("document_id") == document_id
+            and file.get("document_type") == expected_type
+            and file.get("workflow_step_at_upload") == step_id
+            and str(file.get("training_key") or "") == str(training_key or "")
+            and file.get("uploaded_by_source") == "participant"
+            and file.get("status") == "signed" and file.get("signed") is True
+            and (file.get("signature_validation_result") or {}).get("result_code") == "VALID_SIGNATURE"]
+        if len(candidates) != 1:
+            return False, "ERROR", "DOCUMENT_SOURCE_METADATA_MISSING", ""
+        metadata = candidates[0]
+        checksum = str(metadata.get("checksum_sha256") or "")
+        size = metadata.get("size_bytes")
+        if (not metadata.get("storage_path") or not isinstance(size, int) or isinstance(size, bool)
+                or size <= 0 or not re.fullmatch(r"[0-9a-fA-F]{64}", checksum)):
+            return False, "ERROR", "DOCUMENT_SOURCE_METADATA_MISSING", ""
+        try:
+            source = self.document_storage_service.read_document_bytes(
+                storage=self.storage, slug=row["form_slug"], filename=filename,
+                metadata=metadata, submission_id=row["submission_id"], strict_metadata=True)
+        except Exception:
+            matches, reason, method = compare_hashed_signed_prefix(uploaded, size, checksum)
+            status = "VALID" if matches else "ERROR" if reason == "DOCUMENT_IDENTITY_UNCONFIRMED" else "INVALID"
+            return matches, status, reason, method
+        if len(source) != size or sha256(source).hexdigest() != checksum.lower():
+            return False, "ERROR", "DOCUMENT_SOURCE_HASH_MISMATCH", ""
+        matches, reason, method = compare_pdf_revision(source, uploaded)
+        status = "VALID" if matches else "ERROR" if reason == "DOCUMENT_IDENTITY_UNCONFIRMED" else "INVALID"
+        return matches, status, reason, method
 
     def build_documents_view(self, submission: dict, form_config: dict, available_actions: list[dict] | None = None) -> dict:
         row = self._row(submission)

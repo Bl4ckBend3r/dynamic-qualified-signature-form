@@ -688,6 +688,7 @@ endblock %} {% block extra_js %}
 </div>
 
 <script src="{{ url_for('static', filename='js/field_conditions.js') }}"></script>
+<script src="{{ url_for('static', filename='js/conditional_field_layout.js') }}"></script>
 <script>
         document.addEventListener("DOMContentLoaded", function () {
             const reviewForm = document.querySelector("#public-submission-form[data-review-url]");
@@ -943,6 +944,12 @@ endblock %} {% block extra_js %}
             });
             const dynamicRows = document.querySelectorAll(".form-row[data-field-name]");
             const preserveConditionalValues = {{ 'true' if admin_edit_mode else 'false' }};
+            const placeConditionalFields = window.createConditionalFieldLayout(
+                dynamicRows,
+                row => row.dataset.fieldName,
+                row => row.dataset.visibleRule ? JSON.parse(row.dataset.visibleRule) : null,
+                row => row.querySelector(":scope > .option-list")
+            );
 
             function getFieldValue(fieldName) {
                 if (typeof fieldName !== "string") return "";
@@ -978,7 +985,7 @@ endblock %} {% block extra_js %}
                     const required = visible && (row.dataset.baseRequired === "true" || (requiredRule && conditionMatches(requiredRule)));
 
                     row.style.display = visible ? "" : "none";
-                    const controls = Array.from(row.querySelectorAll("input, select, textarea")).filter(el => !el.closest("[data-repeatable-record]"));
+                    const controls = Array.from(row.querySelectorAll("input, select, textarea")).filter(el => el.closest(".form-row") === row && !el.closest("[data-repeatable-record]"));
                     const checkboxes = controls.filter(el => el.type === "checkbox");
                     const radio = controls.filter(el => el.type === "radio");
                     controls.forEach(el => {
@@ -1004,11 +1011,12 @@ endblock %} {% block extra_js %}
                         else first.removeAttribute("aria-required");
                     }
                     row.querySelectorAll(".required-marker").forEach(marker => {
-                        if (!marker.closest("[data-repeatable-record]")) marker.hidden = !required;
+                        if (marker.closest(".form-row") === row && !marker.closest("[data-repeatable-record]")) marker.hidden = !required;
                     });
                   });
                   pass += 1;
                 } while (changed && pass < dynamicRows.length);
+                placeConditionalFields();
             }
 
             document.querySelectorAll("input, select, textarea").forEach(el => {

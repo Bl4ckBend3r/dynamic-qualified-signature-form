@@ -26,6 +26,12 @@
 }
 
 @media (max-width: 900px) {
+    .form-row.has-conditional-children > :not(.option-list),
+    .form-row.has-conditional-children > .option-list > label,
+    .option-list > .form-row:not(.has-conditional-children) {
+        width: 100%;
+    }
+
     .width-half,
     .width-third,
     .width-quarter,

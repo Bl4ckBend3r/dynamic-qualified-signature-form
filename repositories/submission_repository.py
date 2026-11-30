@@ -798,7 +798,9 @@ class PostgresSubmissionRepository(SubmissionRepository):
                 )
                 if signed is not None:
                     query = query.where(SubmissionFile.signed == bool(signed))
-                file_row = session.execute(query).scalar_one_or_none()
+                file_row = session.execute(
+                    query.order_by(SubmissionFile.created_at.desc(), SubmissionFile.id.desc())
+                ).scalars().first()
                 return self._row_to_dict(file_row) if file_row else None
             except SQLAlchemyError as exc:
                 self._rollback_and_log_schema_mismatch(session, "documents", wanted_submission_id, exc)

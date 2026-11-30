@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from io import BytesIO
 from decimal import Decimal
+import re
 
 from pypdf import PdfReader
 from pypdf.generic import ArrayObject, DictionaryObject, FloatObject, IndirectObject, NumberObject, StreamObject
@@ -146,6 +147,67 @@ def compare_pdf_revision(source: bytes, signed: bytes) -> tuple[bool, str, str]:
         return False, "DOCUMENT_IDENTITY_UNCONFIRMED", ""
     method = "incremental_bytes_and_pdf" if signed.startswith(source) else "canonical_pdf"
     return (True, "OK", method) if matches else (False, "DOCUMENT_REVISION_MISMATCH", "")
+
+
+def compare_hashed_signed_prefix(signed: bytes, size_bytes: int, checksum_sha256: str) -> tuple[bool, str, str]:
+    """Confirm an unavailable participant PDF from its exact, signed byte prefix.
+
+    Cryptographic and certificate validation of both signatures is performed by
+    the caller before this comparison. This check binds that result to the
+    accepted participant file and limits the appended PDF revision to a signature.
+    """
+    from hashlib import sha256
+
+    if size_bytes <= 0 or size_bytes >= len(signed) or not re.fullmatch(r"[0-9a-fA-F]{64}", checksum_sha256):
+        return False, "DOCUMENT_SOURCE_METADATA_MISSING", ""
+    source = signed[:size_bytes]
+    if sha256(source).hexdigest() != checksum_sha256.lower():
+        return False, "DOCUMENT_SOURCE_HASH_MISMATCH", ""
+    if not re.search(rb"%%EOF\s*\Z", source):
+        return False, "DOCUMENT_IDENTITY_UNCONFIRMED", ""
+    matches, reason, _ = compare_pdf_revision(source, signed)
+    if not matches:
+        return False, reason, ""
+    try:
+        before = _signature_byte_ranges(source)
+        after = _signature_byte_ranges(signed)
+    except Exception:
+        return False, "DOCUMENT_IDENTITY_UNCONFIRMED", ""
+    if len(before) != 1 or len(after) != 2 or before[0] != after[0]:
+        return False, "DOCUMENT_REVISION_MISMATCH", ""
+    first, office = after
+    if (first[0] != 0 or office[0] != 0 or first[2] + first[3] > size_bytes
+            or office[2] + office[3] != len(signed)
+            or office[1] >= office[2] or first[2] + first[3] >= office[2] + office[3]):
+        return False, "DOCUMENT_REVISION_MISMATCH", ""
+    return True, "OK", "hashed_incremental_signature"
+
+
+def _signature_byte_ranges(pdf_bytes: bytes) -> list[tuple[int, int, int, int]]:
+    reader = PdfReader(BytesIO(pdf_bytes), strict=False)
+    if reader.is_encrypted:
+        raise PdfIdentityUnconfirmed("Encrypted PDF")
+    root = reader.trailer["/Root"].get_object()
+    form = root.get("/AcroForm")
+    fields = form.get_object().get("/Fields", []) if form else []
+    result = []
+
+    def visit(field, depth=0):
+        if depth > 10:
+            raise PdfIdentityUnconfirmed("Signature field hierarchy is too deep")
+        field = field.get_object()
+        if str(field.get("/FT")) == "/Sig" and field.get("/V") is not None:
+            value = field["/V"].get_object()
+            byte_range = tuple(int(part) for part in value["/ByteRange"])
+            if len(byte_range) != 4 or min(byte_range) < 0 or byte_range[1] >= byte_range[2]:
+                raise PdfIdentityUnconfirmed("Invalid signature byte range")
+            result.append(byte_range)
+        for child in field.get("/Kids") or []:
+            visit(child, depth + 1)
+
+    for field in fields:
+        visit(field)
+    return sorted(result, key=lambda value: value[2] + value[3])
 
 
 

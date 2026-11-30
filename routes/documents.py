@@ -11,6 +11,7 @@ import tempfile
 import unicodedata
 from copy import deepcopy
 from io import BytesIO
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
@@ -386,7 +387,10 @@ def _enrich_training_agreement_states(submission: dict) -> None:
                 SubmissionFile.status == "signed",
             )
         ).scalars().all()
-        office_filenames = {item.filename for item in office_files}
+        office_filenames = {
+            (str(item.training_key or ""), item.filename) for item in office_files
+            if (item.signature_validation_result or {}).get("assignment_status") == "EXACT_FILENAME_MATCH"
+        }
         associated_files = {
             item.id: item
             for item in db.execute(
@@ -422,7 +426,7 @@ def _enrich_training_agreement_states(submission: dict) -> None:
                 signed_filename=signed_filename,
                 office_signed_filename=(
                     signed_filename
-                    if signed_filename in office_filenames
+                    if (str(row.agreement_id or row.training_id), signed_filename) in office_filenames
                     else ""
                 ),
             )
@@ -1468,6 +1472,11 @@ def build_documents_to_sign_result(
             signed=signed,
             access_token=access_token,
         ),
+        office_download_url_builder=lambda training_key: url_for(
+            "documents.download_office_signed_agreement",
+            slug=refreshed_submission["form_slug"], submission_id=submission_id,
+            training_key=training_key, token=access_token,
+        ),
         declaration_upload_url=url_for(
             "documents.upload_signed_declaration",
             slug=refreshed_submission["form_slug"],
@@ -1865,6 +1874,61 @@ def download_pdf(slug: str, filename: str):
         as_attachment=True,
         download_name=download_name,
     )
+
+
+@bp.get("/downloads/office/<slug>/<submission_id>/<training_key>")
+def download_office_signed_agreement(slug: str, submission_id: str, training_key: str):
+    require_participant_submission_access(submission_id, slug=slug)
+    services = get_services()
+    database_url = current_app.config.get("DATABASE_URL")
+    if not database_url:
+        abort(404)
+    with create_session_factory(database_url)() as db:
+        submission = db.execute(select(FormSubmission).where(
+            FormSubmission.submission_id == submission_id,
+            FormSubmission.form_slug == slug,
+            FormSubmission.deleted_at.is_(None),
+        )).scalar_one_or_none()
+        if submission is None:
+            abort(404)
+        training = db.execute(select(SubmissionTraining).where(
+            SubmissionTraining.submission_id == submission.id,
+            SubmissionTraining.training_id == training_key,
+            SubmissionTraining.status == "agreement_signed_by_office",
+        )).scalar_one_or_none()
+        if training is None:
+            abort(404)
+        key = str(training.agreement_id or training.training_id)
+        final = db.execute(select(SubmissionFile).where(
+            SubmissionFile.submission_id == submission.id,
+            SubmissionFile.public_submission_id == submission_id,
+            SubmissionFile.form_slug == slug,
+            SubmissionFile.document_type == "agreement_signed_by_office",
+            SubmissionFile.training_key == key,
+            SubmissionFile.status == "signed",
+            SubmissionFile.signed.is_(True),
+        ).order_by(SubmissionFile.id.desc())).scalars().first()
+        verification = dict(final.signature_validation_result or {}) if final is not None else {}
+        if final is None or verification.get("assignment_status") != "EXACT_FILENAME_MATCH":
+            abort(404)
+        try:
+            content = services.document_service.document_storage_service.read_document_bytes(
+                storage=services.document_service.storage, slug=slug,
+                filename=final.filename, metadata={"storage_path": final.storage_path},
+                submission_id=submission_id, strict_metadata=True)
+            if final.size_bytes != len(content) or sha256(content).hexdigest() != final.checksum_sha256:
+                abort(503)
+            services.audit_log_service.log_event(
+                "DOCUMENT_DOWNLOADED", submission_id, slug,
+                actor="participant", metadata={"file_id": final.id, "training_id": training_key,
+                                                "document_type": "agreement_signed_by_office"})
+        except HTTPException:
+            raise
+        except Exception:
+            logger.exception("office_signed_agreement_download_failed submission_id=%s training_key=%s", submission_id, training_key)
+            abort(503)
+        return send_file(BytesIO(content), mimetype="application/pdf", as_attachment=True,
+                         download_name=final.filename)
 
 
 @bp.get("/downloads/signed/<slug>/<path:filename>")

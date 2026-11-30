@@ -694,10 +694,12 @@ def submission_detail(form_id: int, submission_pk: int):
                 )
                 item["signed_agreement_url"] = (
                     url_for("documents.download_signed_pdf", slug=form.slug, filename=item["signed_agreement_filename"], token=submission.access_token)
-                    if item.get("signed_agreement_filename") else ""
+                    if item.get("signed_agreement_filename") and not item.get("office_signed_agreement_filename") else ""
                 )
                 item["office_signed_agreement_url"] = (
-                    url_for("documents.download_signed_pdf", slug=form.slug, filename=item["office_signed_agreement_filename"], token=submission.access_token)
+                    url_for("documents.download_office_signed_agreement", slug=form.slug,
+                            submission_id=submission.submission_id, training_key=item["id"],
+                            token=submission.access_token)
                     if item.get("office_signed_agreement_filename") else ""
                 )
             currency = str(training_field.get("currency") or "PLN")

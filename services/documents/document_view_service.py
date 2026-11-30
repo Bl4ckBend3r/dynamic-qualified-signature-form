@@ -201,6 +201,7 @@ class DocumentViewService:
         available_actions: list[dict],
         documents_view: dict,
         download_url_builder: Callable[[str, bool], str],
+        office_download_url_builder: Callable[[str], str] | None = None,
         declaration_upload_url: str | None,
         generate_agreement_url: str,
         agreement_upload_url_builder: Callable[[str], str],
@@ -283,7 +284,8 @@ class DocumentViewService:
         if agreement_template_configured:
             for agreement in training_agreements:
                 status = str(agreement.get("participant_status") or "agreement_generated")
-                office_signed = status == "agreement_signed_by_office"
+                office_signed = (status == "agreement_signed_by_office"
+                                 and bool(agreement.get("office_signed_filename")))
                 beneficiary_uploaded = bool(
                     agreement.get("signature_valid")
                     or agreement.get("is_locked")
@@ -340,7 +342,8 @@ class DocumentViewService:
                     "download_label": "Pobierz ponownie umowę PDF" if downloaded else "Pobierz umowę PDF",
                     "url": download_url_builder(filename, False) if is_available(filename) else "",
                     "signed_url": download_url_builder(signed_filename, True) if signed_filename else "",
-                    "final_url": download_url_builder(final_filename, True) if final_filename else "",
+                    "final_url": (office_download_url_builder(key) if office_download_url_builder else
+                                  download_url_builder(final_filename, True)) if final_filename else "",
                     "upload_url": agreement_upload_url_builder(agreement.get("id", "")),
                 }
                 training_agreement_views.append(agreement_view)

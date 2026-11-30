@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import PurePosixPath
 from collections import Counter
 
 from models import SubmissionDecision, SubmissionFile, SubmissionTraining, SubmissionWorkflowEvent
 from services.nextcloud_storage import NextcloudStorageError
 from services.process_service import ProcessStatus
-from signature_verifier import signature_verification_result, verify_signed_pdf_bytes
 
 
 SIGNED_BY_BENEFICIARY_TYPES = {"signed_agreement", "signed_training_agreement"}
@@ -52,9 +52,8 @@ class OfficeSignedAgreementResult:
 class OfficeSignedAgreementService:
     """Registers exact, per-training office-signed files already placed in Nextcloud."""
 
-    def __init__(self, storage, verifier=verify_signed_pdf_bytes) -> None:
+    def __init__(self, storage) -> None:
         self._storage = storage
-        self.verifier = verifier
 
     @property
     def storage(self):
@@ -91,6 +90,8 @@ class OfficeSignedAgreementService:
                     "Folder umów podpisanych przez urząd nie istnieje w Nextcloud.",
                     checked_count=len(pairs), missing_filenames=tuple(expected),
                 )
+            available = {name for name, is_directory in self.storage.list_children(folder)
+                         if not is_directory} if hasattr(self.storage, "list_children") else None
         except NextcloudStorageError as exc:
             message = f"Nie udało się połączyć z Nextcloud: {type(exc).__name__}."
             return OfficeSignedAgreementResult(False, folder, tuple(expected), message, checked_count=len(pairs), errors=(message,))
@@ -122,7 +123,7 @@ class OfficeSignedAgreementService:
             if filename in conflicts:
                 if filename not in reported_conflicts:
                     errors.append(
-                        f"Konflikt nazwy {filename}: więcej niż jedna umowa w zgłoszeniu oczekuje tego samego pliku."
+                        f"Konflikt nazwy {filename}: więcej niż jedna umowa oczekuje tego samego pliku. Wymagana interwencja administratora."
                     )
                     reported_conflicts.add(filename)
                 continue
@@ -136,22 +137,24 @@ class OfficeSignedAgreementService:
                 continue
             path = f"{folder}/{filename}"
             try:
-                file_exists = self.storage.exists(path)
+                file_exists = filename in available if available is not None else self.storage.exists(path)
             except NextcloudStorageError as exc:
                 errors.append(f"{filename}: {type(exc).__name__}")
                 continue
             if not file_exists:
                 missing.append(filename)
                 continue
-            try:
-                verification = dict(self.verifier(self.storage.read_bytes(path)))
-            except Exception as exc:
-                errors.append(f"{filename}: walidacja podpisu ({exc.__class__.__name__})")
+            source = self._beneficiary_file(db, submission, training)
+            if not source or source.status != "signed" or not source.signed:
+                errors.append(f"{filename}: brak zaakceptowanej umowy uczestnika")
                 continue
-            validation_status = str(verification.get("validation_status") or "INDETERMINATE").upper()
-            outcome = signature_verification_result(verification)
-            if outcome != "VALID_SIGNATURE":
-                errors.append(f"{filename}: {outcome} — {verification.get('reason') or 'nieprawidłowy podpis'}")
+            try:
+                final_bytes = self.storage.read_bytes(path)
+            except Exception as exc:
+                errors.append(f"{filename}: odczyt pliku ({exc.__class__.__name__})")
+                continue
+            if not final_bytes.startswith(b"%PDF-"):
+                errors.append(f"{filename}: plik nie jest dokumentem PDF")
                 continue
             db.add(SubmissionFile(
                 submission_id=submission.id,
@@ -165,10 +168,13 @@ class OfficeSignedAgreementService:
                 original_filename=filename,
                 storage_path=path,
                 mime_type="application/pdf",
+                size_bytes=len(final_bytes),
+                checksum_sha256=sha256(final_bytes).hexdigest(),
                 signed=True,
                 status="signed",
-                signature_status=validation_status.lower(),
-                signature_validation_result=verification,
+                signature_status="not_reverified",
+                signature_validation_result={"assignment_status": "EXACT_FILENAME_MATCH",
+                                             "source_file_id": source.id},
                 training_key=key,
                 signed_at=now,
             ))
@@ -243,7 +249,8 @@ class OfficeSignedAgreementService:
         rows = db.query(SubmissionTraining).filter(SubmissionTraining.submission_id == submission.id).all()
         eligible = [
             row for row in rows
-            if row.is_locked or row.status in OFFICE_WAITING_STATUSES or row.agreement_file_id
+            if row.status not in INACTIVE_TRAINING_STATUSES
+            and (row.is_locked or row.status in OFFICE_WAITING_STATUSES or row.agreement_file_id)
         ]
         if training_key:
             key = str(training_key)
@@ -251,11 +258,13 @@ class OfficeSignedAgreementService:
         return eligible
 
     @staticmethod
-    def _beneficiary_filename(db, submission, training: SubmissionTraining) -> str:
+    def _beneficiary_file(db, submission, training: SubmissionTraining) -> SubmissionFile | None:
         if training.agreement_file_id:
             item = db.get(SubmissionFile, training.agreement_file_id)
-            if item and item.signed:
-                return PurePosixPath(str(item.filename or "")).name
+            if (item and item.submission_id == submission.id and item.signed
+                    and item.document_type in SIGNED_BY_BENEFICIARY_TYPES
+                    and str(item.training_key or "") in {str(training.agreement_id or ""), training.training_id}):
+                return item
         keys = [str(training.agreement_id or ""), training.training_id]
         item = db.query(SubmissionFile).filter(
             SubmissionFile.submission_id == submission.id,
@@ -263,6 +272,11 @@ class OfficeSignedAgreementService:
             SubmissionFile.signed.is_(True),
             SubmissionFile.training_key.in_(keys),
         ).order_by(SubmissionFile.id.desc()).first()
+        return item
+
+    @classmethod
+    def _beneficiary_filename(cls, db, submission, training: SubmissionTraining) -> str:
+        item = cls._beneficiary_file(db, submission, training)
         return PurePosixPath(str(getattr(item, "filename", "") or "")).name
 
     def _folder(self, form) -> str:
@@ -272,7 +286,7 @@ class OfficeSignedAgreementService:
         if hasattr(self.storage, "office_signed_agreement_directory"):
             return self.storage.office_signed_agreement_directory(slug)
         output_dir = str(getattr(self.storage, "output_dir", "output") or "output").strip("/")
-        return f"{output_dir}/{slug}/pdf/umowy/podpisane_przez_urzad"
+        return f"{output_dir}/{slug}/pdf/umowy/podpisane_przez_urząd"
 
     def folder_for_form(self, form) -> str:
         return self._folder(form)

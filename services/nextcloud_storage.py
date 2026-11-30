@@ -24,7 +24,7 @@ class NextcloudStorage:
     PDF_DECLARATION_DIR = "deklaracja"
     PDF_AGREEMENT_DIR = "umowy"
     PDF_SIGNED_DIR = "podpisane"
-    PDF_OFFICE_SIGNED_DIR = "podpisane_przez_urzad"
+    PDF_OFFICE_SIGNED_DIR = "podpisane_przez_urząd"
     PDF_UNSIGNED_DIR = "niepodpisane"
 
     def __init__(

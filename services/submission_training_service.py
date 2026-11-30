@@ -217,11 +217,12 @@ class SubmissionTrainingService:
             if isinstance(item, Mapping)
         }
         office_signed_filenames = {
-            filename for (filename,) in db.query(SubmissionFile.filename).filter(
+            (str(file.training_key or ""), file.filename) for file in db.query(SubmissionFile).filter(
                 SubmissionFile.submission_id == submission.id,
                 SubmissionFile.document_type == "agreement_signed_by_office",
                 SubmissionFile.status == "signed",
             ).all()
+            if (file.signature_validation_result or {}).get("assignment_status") == "EXACT_FILENAME_MATCH"
         }
         items = []
         history_items = []
@@ -264,7 +265,7 @@ class SubmissionTrainingService:
                 "signed_agreement_filename": signed_filename,
                 "office_signed_agreement_filename": (
                     signed_filename
-                    if signed_filename in office_signed_filenames
+                    if (str(row.agreement_id or row.training_id), signed_filename) in office_signed_filenames
                     else ""
                 ),
                 "unselected_at": row.unselected_at,

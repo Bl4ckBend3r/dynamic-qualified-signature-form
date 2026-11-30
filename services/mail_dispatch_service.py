@@ -748,7 +748,8 @@ class MailDispatchService:
                 EmailLog.event_type == event_type,
                 EmailLog.to_email == recipient,
                 EmailLog.administrator_message == marker,
-                EmailLog.status.in_(("pending", "sent", "failed")),
+                EmailLog.status.in_(("pending", "sent") if event_type == "agreement_signed_by_office"
+                                    else ("pending", "sent", "failed")),
             )
         ).scalars().first()
         if existing is not None:
@@ -806,6 +807,7 @@ class MailDispatchService:
         item_decision_id: int | None = None,
         force_send: bool = False,
         at_most_once_key: str = "",
+        use_configured_sources: bool = True,
     ) -> MailDispatchResult:
         if _is_archived_submission(db, submission):
             return MailDispatchResult("skipped", error_message="Zgłoszenie jest archiwalne.")
@@ -815,6 +817,8 @@ class MailDispatchService:
         definition = (version.definition_json if version else getattr(form, "definition_json", {})) or {}
         sources = [recipient_source] if recipient_source is not None else MailRecipientResolver.configured_sources(
             definition, event_type, template, step_id=str((extra_context or {}).get("workflow_step") or getattr(submission, "workflow_stage", "") or ""))
+        if not use_configured_sources:
+            sources = None
         if record_uuid and sources is None:
             sources = [{"type": "repeatable_group", "group": group_key}]
         if sources is not None:
@@ -884,6 +888,35 @@ class MailDispatchService:
             inline_images=inline_images,
             attachments=attachments or [],
             at_most_once_marker=at_most_once_marker,
+        )
+
+    def dispatch_office_signed_agreement(self, *, db, form, submission, final_file, storage) -> MailDispatchResult:
+        """Deliver one registered office agreement with its verified stored bytes attached."""
+        from hashlib import sha256
+
+        template = self.resolve_system_template(db, event_type="agreement_signed_by_office", form=form)
+        try:
+            content = storage.read_bytes(final_file.storage_path)
+            if (len(content) != final_file.size_bytes
+                    or sha256(content).hexdigest() != final_file.checksum_sha256):
+                raise ValueError("Zapisany plik umowy nie odpowiada metadanym.")
+        except Exception as exc:
+            message = f"Nie udało się odczytać załącznika: {type(exc).__name__}"
+            log = self.log_email(db, form=form, submission=submission, template=template,
+                                 to_email=submission.email, status="failed",
+                                 event_type="agreement_signed_by_office", error_message=message)
+            return MailDispatchResult("failed", str(submission.email or ""), error_message=message, log=log)
+        return self.dispatch_to_submission(
+            db=db, form=form, submission=submission, template=template,
+            to_email=submission.email, event_type="agreement_signed_by_office",
+            attachments=[{"filename": final_file.filename, "content": content,
+                          "content_type": "application/pdf"}],
+            files=[{"filename": final_file.filename, "document_type": final_file.document_type,
+                    "training_key": final_file.training_key, "signed": True}],
+            extra_context={"signed_agreement_filename": final_file.filename,
+                           "signed_agreements_text": final_file.filename},
+            at_most_once_key=f"office-agreement-file:{final_file.id}",
+            use_configured_sources=False,
         )
 
     def dispatch_decision_email(self, submission_id: str, decision: str) -> MailDispatchResult:

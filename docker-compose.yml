@@ -35,6 +35,19 @@ services:
       - ./.env:/app/.env:ro
       - formularze_tmp:/tmp/formularze
 
+  office-agreements:
+    build: .
+    restart: unless-stopped
+    command: ["sh", "-c", "while true; do python manage.py check-office-agreements; sleep 60; done"]
+    env_file:
+      - .env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ./.env:/app/.env:ro
+      - formularze_tmp:/tmp/formularze
+
   postgres:
     image: postgres:16-alpine
     container_name: formularze-postgres

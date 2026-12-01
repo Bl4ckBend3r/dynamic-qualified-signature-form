@@ -257,15 +257,6 @@ def validate_form_definition(form_definition: Dict[str, Any]) -> None:
                 f"Dozwolone: {', '.join(sorted(ALLOWED_SIGNATURE_MODES))}"
             )
 
-        if mode == "optional":
-            allow_trusted_profile = bool(signature.get("allow_trusted_profile", False))
-            allow_qualified_signature = bool(signature.get("allow_qualified_signature", False))
-
-            if not allow_trusted_profile and not allow_qualified_signature:
-                raise ValueError(
-                    "Dla trybu podpisu 'optional' co najmniej jedna metoda podpisu musi być dozwolona."
-                )
-
     seen_names: set[str] = set()
 
     for index, field in enumerate(
@@ -925,29 +916,10 @@ def validate_signature_submission(
     if mode == "none":
         return errors
 
-    if mode == "qualified":
-        if selected_method and selected_method != "qualified":
-            errors["signature_method"] = "Dla tego formularza dozwolony jest wyłącznie podpis kwalifikowany."
-        return errors
-
-    if mode == "trusted_profile":
-        if selected_method and selected_method != "trusted_profile":
-            errors["signature_method"] = "Dla tego formularza dozwolony jest wyłącznie Profil Zaufany."
-        return errors
-
-    if mode == "optional":
-        allowed_methods = set()
-        if signature.get("allow_qualified_signature"):
-            allowed_methods.add("qualified")
-        if signature.get("allow_trusted_profile"):
-            allowed_methods.add("trusted_profile")
-
-        if require_before_submit and not selected_method:
-            errors["signature_method"] = "Wybierz metodę podpisu."
-            return errors
-
-        if selected_method and selected_method not in allowed_methods:
-            errors["signature_method"] = "Wybrano nieprawidłową metodę podpisu."
+    if require_before_submit and not selected_method:
+        errors["signature_method"] = "Wybierz metodę podpisu."
+    elif len(selected_method) > 64:
+        errors["signature_method"] = "Nazwa metody podpisu jest zbyt długa."
 
     return errors
 
@@ -1307,15 +1279,5 @@ def resolve_signature_method(
     if mode == "none":
         return None
 
-    if mode == "qualified":
-        return "qualified"
-
-    if mode == "trusted_profile":
-        return "trusted_profile"
-
-    if mode == "optional":
-        selected_method = (submission_data.get("signature_method") or "").strip()
-        if selected_method in {"qualified", "trusted_profile"}:
-            return selected_method
-
-    return None
+    # This is an applicant-declared preference, never a verification verdict.
+    return (submission_data.get("signature_method") or "").strip() or None

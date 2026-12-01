@@ -513,7 +513,7 @@
                 <div class="card upload-card document-stage-card" data-stage="declaration-upload">
                     <div class="card-header">
                         <h3>{{ 'Wgraj podpisaną deklarację' if declaration_name == 'Deklaracja' else 'Wgraj podpisany dokument: ' ~ declaration_name }}</h3>
-                        <p>Wgraj deklarację podpisaną elektronicznie. Akceptowane podpisy: mSzafir lub Profil Zaufany.</p>
+                        <p>Wgraj deklarację zawierającą podpis elektroniczny.</p>
                     </div>
 
                     <form method="post" action="{{ result.declaration_upload_url }}" enctype="multipart/form-data" class="dynamic-form">
@@ -699,7 +699,7 @@
                     {% endif %}
 
                     {% if result.agreement_signature_error %}
-                        <p class="document-status-line"><strong>Status podpisu umowy:</strong> Niepoprawny</p>
+                        <p class="document-status-line"><strong>Status podpisu umowy:</strong> Nie wykryto podpisu</p>
                         <p><strong>Błąd:</strong> {{ result.agreement_signature_error }}</p>
                     {% endif %}
                 </div>

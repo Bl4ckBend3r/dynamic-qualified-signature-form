@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from flask import Flask
+from test_signature_verifier import signed_pdf_factory
 
 from services.document_service import DocumentService, build_signed_filename
 from services import declaration_service
@@ -188,7 +189,8 @@ def test_legacy_participant_document_upload_uses_allocated_name_and_rolls_back(m
     monkeypatch.setattr(service, "_signed_document_target", lambda *_args: ("generated.pdf", "generated-signed.pdf", None))
     service.workflow_service = SimpleNamespace(definition_for=lambda *_args: {})
     monkeypatch.setattr(service, "get_document_by_id", lambda *_args: {})
-    monkeypatch.setattr(service, "compare_signed_revision", lambda *_args, **_kwargs: (True, "VALID", "OK", ""))
+    monkeypatch.setattr(service, "compare_signed_revision", lambda *_args, **_kwargs: (_ for _ in ()).throw(
+        AssertionError("source comparison must not run")))
     monkeypatch.setattr(service, "_log_document_write", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(service, "_signed_updates", lambda *_args: {})
     monkeypatch.setattr(service, "_update_submission", lambda *_args: None)
@@ -198,7 +200,7 @@ def test_legacy_participant_document_upload_uses_allocated_name_and_rolls_back(m
                         lambda **kwargs: recorded.append(kwargs) or True)
     app = Flask(__name__)
     app.extensions["services"] = SimpleNamespace(document_signing_service=SimpleNamespace(
-        verify_uploaded_pdf=lambda *_args, **_kwargs: {"is_signed": True, "result": "VALID_SIGNATURE"},
+        verify_uploaded_pdf=lambda *_args, **_kwargs: {"is_signed": True, "result": "SIGNATURE_PRESENT"},
     ))
     app.config["TEMP_DIR"] = "tmp"
     app.config["DATABASE_URL"] = ""
@@ -460,7 +462,9 @@ def test_document_signing_service_saves_signed_submission_pdf(tmp_path):
             "cryptographically_valid": True,
             "integrity_ok": True,
             "trusted": True,
-            "validation_status": "VALID",
+            "validation_status": "PRESENT",
+            "signatures": [{"integrity_ok": True, "cryptographically_valid": True,
+                            "trusted": True, "revoked": False, "docmdp_ok": True}],
         },
     )
     uploaded_file = SimpleNamespace(
@@ -499,7 +503,9 @@ def test_document_signing_service_accepts_trusted_profile_submission_pdf(tmp_pat
             "cryptographically_valid": True,
             "integrity_ok": True,
             "trusted": True,
-            "validation_status": "VALID",
+            "validation_status": "PRESENT",
+            "signatures": [{"integrity_ok": True, "cryptographically_valid": True,
+                            "trusted": True, "revoked": False, "docmdp_ok": True}],
         },
     )
     uploaded_file = SimpleNamespace(
@@ -519,6 +525,36 @@ def test_document_signing_service_accepts_trusted_profile_submission_pdf(tmp_pat
     assert repository.updated == [
         ("abc", {"signed_pdf_filename": "sample-abc-signed.pdf"})
     ]
+
+
+@pytest.mark.parametrize('provider', ['personal', 'other'])
+def test_submission_pdf_accepts_real_verified_signature_from_any_provider(
+    signed_pdf_factory, tmp_path, provider
+):
+    from io import BytesIO
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    output = BytesIO()
+    writer.write(output)
+    signed = signed_pdf_factory(output.getvalue(), provider)
+    storage = DummyStorage()
+    repository = DummyRepository(metadata=None)
+    signing_service = DocumentSigningService(
+        storage=storage,
+        submission_repository=repository,
+        submission_service=SimpleNamespace(
+            build_signed_pdf_filename=lambda slug, submission_id: f'{slug}-{submission_id}-signed.pdf'),
+    )
+    uploaded_file = SimpleNamespace(
+        filename='signed.pdf', mimetype='application/pdf', read=lambda: signed)
+
+    result = signing_service.upload_signed_submission_pdf(
+        slug='any-form', submission_id='abc', uploaded_file=uploaded_file, temp_dir=tmp_path)
+
+    assert result.verification['result'] == 'SIGNATURE_PRESENT'
+    assert result.signed_filename == 'any-form-abc-signed.pdf'
 
 def test_transactional_pdf_write_deletes_new_file_when_later_step_fails():
     storage = TransactionalPdfStorage()
@@ -572,7 +608,9 @@ def test_document_signing_service_rolls_back_pdf_and_does_not_update_submission_
             "cryptographically_valid": True,
             "integrity_ok": True,
             "trusted": True,
-            "validation_status": "VALID",
+            "validation_status": "PRESENT",
+            "signatures": [{"integrity_ok": True, "cryptographically_valid": True,
+                            "trusted": True, "revoked": False, "docmdp_ok": True}],
         },
     )
     uploaded_file = SimpleNamespace(
@@ -678,6 +716,12 @@ def test_submission_pdf_failure_is_persisted_and_retry_is_idempotent(monkeypatch
 
     class Workflow:
         calls = 0
+
+        def __init__(self):
+            self.dispatched_events = []
+
+        def dispatch_persisted_workflow_event(self, submission_id, *, source):
+            self.dispatched_events.append((submission_id, source))
 
         def enter_submission_review(self, _submission, _config):
             self.calls += 1
@@ -820,7 +864,8 @@ def test_submission_pdf_failure_is_persisted_and_retry_is_idempotent(monkeypatch
     assert "-korekta-" in retry_state["pdf_filename"]
     assert workflow.calls == 1
     assert mail.received == 1
-    assert repository.workflow_events == []
+    assert [event["source"] for _, event in repository.workflow_events] == ["submission_created"]
+    assert ("abc", "submission_created") in workflow.dispatched_events
 
     render_fails["value"] = False
     with app.test_request_context("/"):
@@ -832,8 +877,10 @@ def test_submission_pdf_failure_is_persisted_and_retry_is_idempotent(monkeypatch
     assert "_pdf_generation_retry" not in repository.row["data_json"]
     assert workflow.calls == 2
     assert mail.received == 2
-    assert len(repository.workflow_events) == 1
-    assert repository.workflow_events[0][1]["source"] == "correction_resubmitted"
+    assert [event["source"] for _, event in repository.workflow_events] == [
+        "submission_created",
+        "correction_resubmitted",
+    ]
     assert sla.calls == 1
     assert assignment.calls == 1
     assert len(storage.files) == 2
@@ -1089,19 +1136,16 @@ def test_required_audit_failure_removes_only_new_incomplete_submission(monkeypat
     assert repository.row is None
 
 
-def test_document_signing_service_rejects_indeterminate_trust(tmp_path):
+def test_document_signing_service_rejects_unreadable_signature(tmp_path):
     signing_service = DocumentSigningService(
         storage=DummyStorage(),
         submission_repository=DummyRepository(metadata=None),
         submission_service=SimpleNamespace(build_signed_pdf_filename=lambda slug, submission_id: "signed.pdf"),
         verifier=lambda path: {
-            "is_signed": True,
-            "signature_type": "mszafir",
-            "cryptographically_valid": True,
-            "integrity_ok": True,
-            "trusted": False,
-            "validation_status": "INDETERMINATE",
-            "reason_code": "TRUST_STATUS_INDETERMINATE",
+            "is_signed": False,
+            "validation_status": "ERROR",
+            "result": "VERIFICATION_ERROR",
+            "reason_code": "PDF_READ_ERROR",
         },
     )
     uploaded_file = SimpleNamespace(
@@ -1110,7 +1154,7 @@ def test_document_signing_service_rejects_indeterminate_trust(tmp_path):
         read=lambda: b"%PDF-1.4\nsigned",
     )
 
-    with pytest.raises(ValueError, match="zweryfikować"):
+    with pytest.raises(ValueError, match="odczytać"):
         signing_service.upload_signed_submission_pdf(
             slug="sample", submission_id="abc", uploaded_file=uploaded_file, temp_dir=tmp_path
         )
@@ -1373,6 +1417,7 @@ def test_declaration_form_uses_saved_values_for_conditional_validation():
 @pytest.mark.parametrize("answer", ["Tak", "Nie"])
 def test_legacy_declaration_qualification_runs_after_save_and_preserves_history(answer):
     from services.submission_service import SubmissionService
+    from flask import Flask
 
     row = {"submission_id": "abc", "form_slug": "sample", "process_status": "DECLARATION_READY",
            "workflow_step": "declaration", "data_json": json.dumps({
@@ -1385,8 +1430,16 @@ def test_legacy_declaration_qualification_runs_after_save_and_preserves_history(
         update=lambda submission_id, updates: row.update(updates) or True,
         record_workflow_event=lambda submission_id, event: events.append(event) or True,
     )
-    submission_service = SubmissionService(repository, mail_dispatch_service=SimpleNamespace(
-        dispatch_auto_rejected_by_condition=lambda submission_id, evaluation, **kwargs: sent.append(submission_id)))
+    def dispatch_rejection(submission_id, evaluation, **kwargs):
+        sent.append(submission_id)
+        return SimpleNamespace(status="sent", error_message=None)
+
+    submission_service = SubmissionService(
+        repository,
+        mail_dispatch_service=SimpleNamespace(
+            dispatch_auto_rejected_by_condition=dispatch_rejection
+        ),
+    )
     document_service = FakeDocumentService()
     document = {"id": "declaration", "enabled": True, "fields": [
         {"name": "adult", "type": "radio", "options": ["Tak", "Nie"], "required": True},
@@ -1395,13 +1448,14 @@ def test_legacy_declaration_qualification_runs_after_save_and_preserves_history(
                   "qualification_conditions": {"enabled": True, "conditions": [
                       {"field_name": "adult", "operator": "equals", "expected_value": "Tak", "failure_action": "auto_reject"},
                   ]}}
-    result = DeclarationFlowService().handle_declaration_post(
-        submission_id="abc", submission={"row": dict(row)}, form_config=definition,
-        declaration_config=document, form_data={"adult": answer},
-        rules_service=SimpleNamespace(apply_rules=lambda *args: {}), submission_repository=repository,
-        document_service=document_service, refresh_submission=lambda submission_id: {"row": dict(row)},
-        submission_service=submission_service,
-    )
+    with Flask(__name__).app_context():
+        result = DeclarationFlowService().handle_declaration_post(
+            submission_id="abc", submission={"row": dict(row)}, form_config=definition,
+            declaration_config=document, form_data={"adult": answer},
+            rules_service=SimpleNamespace(apply_rules=lambda *args: {}), submission_repository=repository,
+            document_service=document_service, refresh_submission=lambda submission_id: {"row": dict(row)},
+            submission_service=submission_service,
+        )
     assert result.success
     assert row["data_json"]["initial_answer"] == "preserved"
     assert row["data_json"]["adult"] == answer

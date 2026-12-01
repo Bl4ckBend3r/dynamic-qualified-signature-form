@@ -74,30 +74,15 @@ class DocumentSigningService:
         except UploadValidationError as exc:
             raise ValueError(str(exc)) from exc
 
-        verification = self._verify_pdf(uploaded_bytes, temp_dir)
-        if not verification.get("is_signed"):
-            self._record_verification_rejection("unsigned")
-            raise ValueError("Przeslany plik nie zawiera podpisu PDF.")
-        outcome = signature_verification_result(
-            verification,
-            ["mszafir", "qualified", "profil_zaufany"],
-        )
-        if outcome != "VALID_SIGNATURE":
+        verification = self.verify_uploaded_pdf(uploaded_bytes, temp_dir)
+        outcome = signature_verification_result(verification)
+        if outcome != "SIGNATURE_PRESENT":
             self._record_verification_rejection(str(verification.get("reason_code") or outcome).lower())
-            if outcome == "SIGNATURE_TYPE_NOT_ALLOWED":
-                raise ValueError(
-                    "Przesłany plik nie jest dopuszczalnym podpisem mSzafir ani Profilem Zaufanym."
-                )
             if outcome == "VERIFICATION_ERROR":
-                raise ValueError("Nie udało się obecnie zweryfikować podpisu PDF.")
+                raise ValueError("Nie udało się odczytać struktury podpisu PDF.")
             if outcome == "NO_SIGNATURE":
                 raise ValueError("Przeslany plik nie zawiera podpisu PDF.")
-            self._record_verification_rejection("unsupported_signer")
-            raise ValueError(
-                "Nie udało się potwierdzić poprawności podpisu elektronicznego. "
-                "Upewnij się, że wgrywasz oryginalny plik pobrany bezpośrednio po podpisaniu dokumentu. "
-                "Nie otwieraj i nie zapisuj ponownie podpisanego PDF przed wgraniem."
-            )
+            raise ValueError("Nie wykryto wypełnionego pola podpisu PDF.")
 
         with self.document_storage_service.transactional_pdf_write(
             storage=self.storage,
@@ -148,44 +133,30 @@ class DocumentSigningService:
         )
 
     def verify_stored_pdf(self, pdf_bytes, temp_dir, *, storage, slug, filename, storage_path, allowed_signatures=None):
-        """Compare the stored artifact to the upload, then verify the original bytes once."""
-        diagnostics = {"upload_sha256": sha256(pdf_bytes).hexdigest(), "storage_sha256": None, "verifier_sha256": None}
+        """Report signature presence and storage integrity independently."""
+        diagnostics = {"upload_sha256": sha256(pdf_bytes).hexdigest(), "storage_sha256": None}
+        verification = self.verify_uploaded_pdf(pdf_bytes, temp_dir)
         try:
             stored = self.document_storage_service.read_document_bytes(storage=storage, slug=slug,
                 filename=filename, metadata={"storage_path": storage_path}, strict_metadata=True)
         except Exception:
-            return {**diagnostics, "validation_status": "ERROR", "reason_code": "STORAGE_READ_ERROR"}
+            return {**verification, **diagnostics, "storage_status": "ERROR", "storage_reason_code": "STORAGE_READ_ERROR"}
         diagnostics["storage_sha256"] = sha256(stored).hexdigest()
         if diagnostics["storage_sha256"] != diagnostics["upload_sha256"]:
-            return {**diagnostics, "validation_status": "ERROR", "reason_code": "UPLOAD_STORAGE_HASH_MISMATCH"}
-        verification = self.verify_uploaded_pdf(pdf_bytes, temp_dir, allowed_signatures=allowed_signatures)
+            return {**verification, **diagnostics, "storage_status": "ERROR", "storage_reason_code": "UPLOAD_STORAGE_HASH_MISMATCH"}
         verification.update({key: value for key, value in diagnostics.items() if key != "verifier_sha256"})
+        verification["storage_status"] = "VERIFIED"
         return verification
 
     def verify_uploaded_pdf(self, pdf_bytes, temp_dir, *, allowed_signatures=None):
-        """Verify uploaded bytes through the shared backend router and admission policy."""
+        """Detect a filled signature field in the uploaded PDF."""
         try:
             verification = dict(self._verify_pdf(pdf_bytes, temp_dir))
         except Exception:
             verification = {"validation_status": "ERROR", "reason_code": "VERIFIER_EXCEPTION"}
-        verification.update(resolve_signature_policy(verification, allowed_signatures))
-        outcome = signature_verification_result(verification, allowed_signatures)
+        verification.update(resolve_signature_policy(verification))
+        outcome = signature_verification_result(verification)
         verification["result"] = outcome
-        
-        if outcome == "SIGNATURE_TYPE_NOT_ALLOWED":
-            verification["reason_code"] = "SIGNATURE_TYPE_NOT_ALLOWED"
-
-            logger.warning(
-                "signature_policy_rejected "
-                "detected_type=%r allowed_signatures=%r signature_types=%r",
-                verification.get("detected_signature_type"),
-                allowed_signatures,
-                [
-                    item.get("signature_type")
-                    for item in verification.get("signatures", [])
-                ],
-            )
-
         return verification
 
 

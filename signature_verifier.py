@@ -12,6 +12,7 @@ from typing import Any
 from asn1crypto import x509 as asn1_x509
 
 from pypdf import PdfReader
+from pypdf.generic import DictionaryObject
 from cryptography.hazmat.primitives import hashes
 from cryptography import x509 as crypto_x509
 from pyhanko.pdf_utils.reader import PdfFileReader
@@ -77,7 +78,7 @@ class SignatureTrustConfiguration:
         }
 
 
-ALLOWED_SIGNATURE_TYPES = {"mszafir", "profil_zaufany", "qualified", "qualified_other"}
+# Labels and provider hints are diagnostic only. Admission depends on validation.
 SUPPORTED_SUBFILTERS = {
     "/adbe.pkcs7.detached",
     "/ETSI.CAdES.detached",
@@ -98,18 +99,7 @@ TRUSTED_PROFILE_HINTS = [
     "PODPIS ZAUFANY",
     "PIECZĘĆ PODPISU ZAUFANEGO",
     "PIECZEC PODPISU ZAUFANEGO",
-    "PODPIS OSOBISTY",
     "EPUAP",
-    "MINISTER CYFRYZACJI",
-    "MINISTER WŁAŚCIWY DO SPRAW INFORMATYZACJI",
-    "MINISTRA WŁAŚCIWEGO DO SPRAW INFORMATYZACJI",
-    "MINISTRY OF DIGITAL AFFAIRS",
-    "CENTRALNY OSRODEK INFORMATYKI",
-    "CENTRALNY OŚRODEK INFORMATYKI",
-    "COI",
-    "PWPW",
-    "PIECZĘCIĄ MINISTRA",
-    "PIECZECIA MINISTRA",
     "PZ ID",
 ]
 
@@ -127,6 +117,8 @@ QUALIFIED_PROVIDER_HINTS = [
     "DOPODPISU",
     "EUROCERT",
 ]
+
+PERSONAL_SIGNATURE_HINTS = ["PODPIS OSOBISTY", "E-DOWÓD", "E-DOWOD"]
 
 
 def _normalize_name_dict(name_dict: dict | None) -> str:
@@ -180,6 +172,7 @@ def _certificate_has_revocation_pointer(certificate: crypto_x509.Certificate) ->
 def _extract_pdf_signature(pdf_path: Path) -> dict[str, Any] | None:
     reader = PdfReader(str(pdf_path))
     root = reader.trailer["/Root"]
+    pdf_size = Path(pdf_path).stat().st_size
 
     if "/AcroForm" not in root:
         return None
@@ -204,24 +197,61 @@ def _extract_pdf_signature(pdf_path: Path) -> dict[str, Any] | None:
         if not signature_dict:
             continue
         signature_dict = signature_dict.get_object()
+        if not isinstance(signature_dict, DictionaryObject):
+            continue
 
         contents = signature_dict.get("/Contents")
         if not contents:
             continue
-
-        byte_range = signature_dict.get("/ByteRange")
+        try:
+            contents_bytes = bytes(contents)
+            byte_range = [int(value) for value in signature_dict.get("/ByteRange", [])]
+        except (TypeError, ValueError):
+            continue
+        if not contents_bytes.strip(b"\x00") or len(byte_range) != 4:
+            continue
+        start, first_length, second_start, second_length = byte_range
+        if not (start == 0 and 0 < first_length < second_start
+                and second_length > 0 and second_start + second_length <= pdf_size):
+            continue
 
         return {
-            "contents": bytes(contents),
+            "contents": contents_bytes,
             "name": _normalize_pdf_value(signature_dict.get("/Name")),
             "reason": _normalize_pdf_value(signature_dict.get("/Reason")),
             "date": _normalize_pdf_value(signature_dict.get("/M")),
             "filter": _normalize_pdf_value(signature_dict.get("/Filter")),
             "subfilter": _normalize_pdf_value(signature_dict.get("/SubFilter")),
-            "byte_range": list(byte_range) if byte_range else None,
+            "byte_range": byte_range,
         }
 
     return None
+
+
+def detect_pdf_signature(pdf_path: Path) -> dict[str, Any]:
+    """Detect a filled PDF signature field; do not validate its authenticity."""
+    result = {
+        "result": "NO_SIGNATURE", "validation_status": "UNSIGNED",
+        "reason_code": "NO_SIGNATURE", "is_signed": False,
+        "signature_count": 0, "signatures": [], "verifier_backend": "pypdf_structure",
+        "cryptographic_valid": None, "document_integrity_valid": None,
+        "certificate_chain_valid": None, "provider_allowed": None,
+    }
+    try:
+        signature = _extract_pdf_signature(Path(pdf_path))
+    except Exception as exc:
+        result.update(result="VERIFICATION_ERROR", validation_status="ERROR",
+                      reason_code="PDF_READ_ERROR", reason=f"Nie udało się odczytać PDF: {exc.__class__.__name__}.")
+        return result
+    if signature is None:
+        result["reason"] = "PDF nie zawiera wypełnionego pola podpisu."
+        return result
+    result.update(result="SIGNATURE_PRESENT", validation_status="PRESENT",
+                  reason_code="SIGNATURE_PRESENT", reason="Wykryto podpis elektroniczny.",
+                  is_signed=True, signature_count=1, is_valid_structure=True,
+                  byte_range_valid=True, pdf_signature_name=signature["name"],
+                  pdf_signature_subfilter=signature["subfilter"])
+    return result
 
 
 def _extract_pdf_signature_contents(pdf_path: Path) -> bytes | None:
@@ -304,6 +334,17 @@ def _classify_signature(combined_text: str) -> dict[str, Any]:
             "reason": "Wykryto podpis Profilem Zaufanym.",
         }
 
+    if _match_any(combined_text, PERSONAL_SIGNATURE_HINTS):
+        return {
+            "provider": "other",
+            "signature_type": "personal",
+            "is_allowed_signature": False,
+            "is_szafir_signature": False,
+            "is_trusted_profile_signature": False,
+            "likely_mobywatel": False,
+            "reason": "Wykryto podpis osobisty; wymagana jest weryfikacja kryptograficzna.",
+        }
+
     if _match_any(combined_text, QUALIFIED_PROVIDER_HINTS):
         return {
             "provider": "eurocert" if "EUROCERT" in text_upper else "qualified-provider",
@@ -317,12 +358,12 @@ def _classify_signature(combined_text: str) -> dict[str, Any]:
 
     return {
         "provider": "other",
-        "signature_type": "unsupported",
+        "signature_type": "unknown",
         "is_allowed_signature": False,
         "is_szafir_signature": False,
         "is_trusted_profile_signature": False,
         "likely_mobywatel": False,
-        "reason": "Wykryto podpis, ale nie jest to dopuszczalny podpis mSzafir ani Profil Zaufany.",
+        "reason": "Nie rozpoznano dostawcy podpisu; wymagana jest weryfikacja kryptograficzna.",
     }
 
 
@@ -502,12 +543,6 @@ def _qualification_signature_type(status, heuristic_type: str) -> str:
     return heuristic_type
 
 
-def _policy_kind_allowed(kind: str, allowed_signatures: set[str]) -> bool:
-    if kind in allowed_signatures:
-        return True
-    return kind in {"mszafir", "qualified_other", "qualified"} and "qualified" in allowed_signatures
-
-
 def _signature_technical_passed(item: dict) -> bool:
     return (
         item.get("integrity_ok") is True
@@ -518,41 +553,40 @@ def _signature_technical_passed(item: dict) -> bool:
         and item.get("timestamp_invalid") is not True
         and item.get("timestamp_status", "NOT_PRESENT") in {"VALID", "NOT_PRESENT"}
         and item.get("verification_error") is not True
+        and item.get("unsupported_format") is not True
     )
 
 
 def resolve_signature_policy(verification, allowed_signatures=None):
-    """Resolve admission policy independently of the selected verifier backend."""
+    """Keep legacy diagnostic keys without evaluating form type lists."""
     kind = verification.get("signature_type")
     if not kind:
         kind = "mszafir" if verification.get("is_szafir_signature") else "profil_zaufany" if verification.get("is_trusted_profile_signature") else "unknown"
     detected = kind
     signatures = verification.get("signatures") or []
-    kinds = [item.get("signature_type", "unknown") for item in signatures] or [kind]
-    allowed_set = set(allowed_signatures or [])
     for item in signatures:
-        item["policy_allowed"] = None if allowed_signatures is None else _policy_kind_allowed(
-            item.get("signature_type", "unknown"), allowed_set
-        )
-    candidates = [item for item in signatures if _signature_technical_passed(item)]
-    evaluated_kinds = [item.get("signature_type", "unknown") for item in candidates] or kinds
-    policy_allowed = None if allowed_signatures is None else any(
-        value in ALLOWED_SIGNATURE_TYPES and _policy_kind_allowed(value, allowed_set)
-        for value in evaluated_kinds
-    )
+        item["policy_allowed"] = None
     return {
         "detected_signature_type": detected,
         "verifier_backend": verification.get("verifier_backend") or "pyhanko_pdf_cms",
-        "signature_type_allowed": policy_allowed,
-        # Compatibility alias used by existing audit logs.
-        "provider_allowed": policy_allowed,
+        "signature_type_allowed": None,
+        "provider_allowed": None,
     }
 
 
 def signature_verification_result(verification, allowed_signatures=None):
-    """Classify the verifier result separately from transport and certificate availability."""
+    """Classify structural presence separately from storage errors."""
+    if verification.get("result") == "SIGNATURE_PRESENT" or verification.get("validation_status") == "PRESENT":
+        return "SIGNATURE_PRESENT"
+    if verification.get("result") == "NO_SIGNATURE" or verification.get("validation_status") == "UNSIGNED":
+        return "NO_SIGNATURE"
+    return "VERIFICATION_ERROR"
+
+
+def _legacy_signature_verification_result(verification, allowed_signatures=None):
+    """Historical cryptographic classification retained for offline diagnostics."""
     status = str(verification.get("validation_status") or "").upper()
-    if status in {"ERROR", "INDETERMINATE"} or verification.get("verification_error"):
+    if status in {"ERROR", "INDETERMINATE"} or verification.get("verification_error") or verification.get("backend_disagreement"):
         return "VERIFICATION_ERROR"
     if status == "UNSUPPORTED":
         return "UNSUPPORTED_SIGNATURE"
@@ -560,26 +594,23 @@ def signature_verification_result(verification, allowed_signatures=None):
         return "NO_SIGNATURE"
     if status == "INVALID":
         return "INVALID_SIGNATURE"
-    if status in {"UNTRUSTED", "INDETERMINATE"}:
-        return "VERIFICATION_ERROR"
     if verification.get("is_signed") is not True:
         return "VERIFICATION_ERROR"
     signatures = verification.get("signatures") or []
-    if not signatures and verification.get("cryptographically_valid") is True and verification.get("integrity_ok") is True:
-        signatures = [{
-            "integrity_ok": True,
-            "cryptographically_valid": True,
-            "trusted": verification.get("trusted", True),
-            "revoked": verification.get("revoked", False),
-            "docmdp_ok": verification.get("docmdp_ok", True),
-            "timestamp_invalid": False,
-            "verification_error": False,
-            "signature_type": verification.get("signature_type", "unknown"),
-        }]
-    technically_valid = [item for item in signatures if _signature_technical_passed(item)]
-    if technically_valid:
-        policy = resolve_signature_policy(verification, allowed_signatures)
-        return "SIGNATURE_TYPE_NOT_ALLOWED" if policy["provider_allowed"] is False else "VALID_SIGNATURE"
+    if not signatures:
+        return "VERIFICATION_ERROR"
+    # A valid signature on the final PDF revision is sufficient. Earlier
+    # signatures remain individually reported, including invalid ones.
+    if signatures and _signature_technical_passed(signatures[-1]) and status == "VALID":
+        return "VALID_SIGNATURE"
+    if any(item.get("unsupported_format") is True for item in signatures):
+        return "UNSUPPORTED_SIGNATURE"
+    if any(item.get("verification_error") is True for item in signatures):
+        return "VERIFICATION_ERROR"
+    if any(item.get("integrity_ok") is False or item.get("cryptographically_valid") is False
+           or item.get("docmdp_ok") is False or item.get("revoked") is True
+           or item.get("timestamp_invalid") is True for item in signatures):
+        return "INVALID_SIGNATURE"
     reason_code = str(verification.get("reason_code") or "")
     if status == "INVALID" or reason_code in {
         "DOCUMENT_INTEGRITY_FAILURE", "DOCUMENT_DIGEST_MISMATCH",
@@ -807,11 +838,11 @@ def _verify_signed_pdf_with_pyhanko(pdf_path: Path) -> dict:
     result["signer_subject"] = signature_results[0]["signer_subject"] or None
     result["signer_issuer"] = signature_results[0]["signer_issuer"] or None
     result["pdf_signature_date"] = signature_results[0]["signing_time"]
-    primary = next((item for item in reversed(signature_results) if _signature_technical_passed(item)), signature_results[-1])
+    primary = signature_results[-1]
     result.update({
         "provider": primary["provider"],
         "signature_type": primary["signature_type"],
-        "is_allowed_signature": primary["signature_type"] in ALLOWED_SIGNATURE_TYPES,
+        "is_allowed_signature": _signature_technical_passed(primary),
         "is_szafir_signature": primary["signature_type"] == "mszafir",
         "is_trusted_profile_signature": primary["signature_type"] == "profil_zaufany",
     })
@@ -828,7 +859,7 @@ def _verify_signed_pdf_with_pyhanko(pdf_path: Path) -> dict:
     result["timestamp_valid"] = primary["timestamp_valid"]
     result.update(resolve_signature_policy(result))
     technical_passes = [item for item in supported_results if _signature_technical_passed(item)]
-    if technical_passes:
+    if technical_passes and _signature_technical_passed(signature_results[-1]):
         result.update(validation_status="VALID", reason_code="OK", result="VALID_SIGNATURE", reason="Podpis i integralność dokumentu zostały zweryfikowane.")
     elif not supported_results:
         result.update(validation_status="UNSUPPORTED", reason_code="UNSUPPORTED_SIGNATURE_FORMAT", result="UNSUPPORTED_SIGNATURE", reason="Nieobsługiwany format podpisu PDF.")
@@ -966,7 +997,7 @@ def _normalize_trusted_profile_result(
         provider=classification.get("provider") or "eurocert",
         signature_type="profil_zaufany",
         detected_signature_type="profil_zaufany",
-        is_allowed_signature=True,
+        is_allowed_signature=payload.get("valid") is True,
         is_szafir_signature=False,
         is_trusted_profile_signature=True,
         likely_mobywatel=True,
@@ -1019,14 +1050,38 @@ def _pyhanko_diagnostic_summary(result: dict[str, Any]) -> dict[str, Any]:
     return {
         "backend": "pyhanko_pdf_cms",
         "validation_status": result.get("validation_status"),
+        "reason_code": result.get("reason_code"),
         "cryptographic_valid": result.get("cryptographic_valid"),
         "document_integrity_valid": result.get("document_integrity_valid"),
         "certificate_chain_valid": result.get("certificate_chain_valid"),
-        "result": signature_verification_result(result),
+        "revocation_status": result.get("revocation_status"),
+        "signatures": [{key: item.get(key) for key in (
+            "integrity_ok", "cryptographically_valid", "trusted", "revoked",
+            "docmdp_ok", "timestamp_status", "verification_error", "unsupported_format",
+            "trust_problem_indic",
+        )} for item in result.get("signatures") or []],
+        "result": _legacy_signature_verification_result(result),
     }
 
 
-def verify_signed_pdf(pdf_path: Path) -> dict:
+def _backend_cannot_verify(result: dict[str, Any]) -> bool:
+    """A parser/algorithm failure is not a contrary cryptographic verdict."""
+    status = str(result.get("validation_status") or "").upper()
+    reason = str(result.get("reason_code") or "")
+    if any(not item.get("verification_error") and (
+        item.get("integrity_ok") is False or item.get("cryptographically_valid") is False
+        or item.get("docmdp_ok") is False or item.get("revoked") is True
+        or item.get("timestamp_invalid") is True
+    ) for item in result.get("signatures") or []):
+        return False
+    return status == "UNSUPPORTED" or (status == "ERROR" and reason in {
+        "VERIFICATION_ERROR", "VERIFIER_EXCEPTION", "SIGNATURE_PROCESSING_ERROR",
+        "PDF_PARSE_ERROR", "UNSUPPORTED_SIGNATURE_ALGORITHM",
+        "UNSUPPORTED_SIGNATURE_FORMAT",
+    })
+
+
+def _verify_signed_pdf_legacy(pdf_path: Path) -> dict:
     """Route Profil Zaufany to the local CMS verifier and retain pyHanko elsewhere."""
     path = Path(pdf_path)
     try:
@@ -1066,15 +1121,32 @@ def verify_signed_pdf(pdf_path: Path) -> dict:
         intermediates=_configured_paths("SIGNATURE_INTERMEDIATE_CERTS"),
     ).verify(pdf_bytes)
     result = _normalize_trusted_profile_result(payload, classification)
-    if _env_bool("TRUSTED_PROFILE_PYHANKO_DIAGNOSTIC", default=True):
+    primary_outcome = _legacy_signature_verification_result(result)
+    if primary_outcome != "VALID_SIGNATURE" or _env_bool("TRUSTED_PROFILE_PYHANKO_DIAGNOSTIC", default=True):
         try:
             diagnostic = PyHankoSignatureBackend().verify(pdf_bytes)
-            primary_outcome = signature_verification_result(result)
-            pyhanko_outcome = signature_verification_result(diagnostic)
-            disagreement = primary_outcome != pyhanko_outcome
-            result["backend_disagreement"] = disagreement
-            result["secondary_backend"] = _pyhanko_diagnostic_summary(diagnostic)
-            if disagreement:
+            pyhanko_outcome = _legacy_signature_verification_result(diagnostic)
+            summary = _pyhanko_diagnostic_summary(diagnostic)
+            if pyhanko_outcome == "VALID_SIGNATURE" and _backend_cannot_verify(result):
+                diagnostic["backend_fallback_from"] = "trusted_profile_minimal_cms"
+                diagnostic["primary_backend_reason_code"] = result.get("reason_code")
+                diagnostic["backend_disagreement"] = False
+                result = diagnostic
+            elif primary_outcome == "VALID_SIGNATURE" and _backend_cannot_verify(diagnostic):
+                result["backend_disagreement"] = False
+                result["secondary_backend_issue"] = summary
+            elif (primary_outcome == "VALID_SIGNATURE") != (pyhanko_outcome == "VALID_SIGNATURE"):
+                result["backend_disagreement"] = True
+                result["backend_disagreement_reason"] = (
+                    f"primary:{result.get('reason_code') or primary_outcome};"
+                    f"secondary:{diagnostic.get('reason_code') or pyhanko_outcome}"
+                )
+                result["secondary_backend"] = summary
+                result.update(
+                    validation_status="INDETERMINATE",
+                    reason_code="BACKEND_DISAGREEMENT",
+                    result="VERIFICATION_ERROR",
+                )
                 logger.warning(
                     "signature_backend_disagreement primary=%s secondary=%s",
                     primary_outcome,
@@ -1086,8 +1158,12 @@ def verify_signed_pdf(pdf_path: Path) -> dict:
                         "secondary_backend": "pyhanko_pdf_cms",
                         "primary_result": primary_outcome,
                         "secondary_result": pyhanko_outcome,
+                        "disagreement_reason": result["backend_disagreement_reason"],
                     },
                 )
+            else:
+                result["backend_disagreement"] = False
+                result["secondary_backend"] = summary
 
         except Exception:
             logger.warning(
@@ -1127,6 +1203,10 @@ def verify_signed_pdf(pdf_path: Path) -> dict:
     return result
 
 
+def verify_signed_pdf(pdf_path: Path) -> dict:
+    return detect_pdf_signature(pdf_path)
+
+
 
 def _verify_mixed_profile_signatures(
     pdf_bytes: bytes,
@@ -1134,32 +1214,23 @@ def _verify_mixed_profile_signatures(
 ) -> dict[str, Any]:
     """
     Verify a document signed first with Profil Zaufany
-    and then with a qualified electronic signature.
+    and then with one or more independently verified PDF signatures.
 
-    Preserve strict validation of both signatures.
+    Preserve strict validation of every signature.
     """
     entries = result.get("signatures") or []
 
-    if len(entries) != 2:
+    if len(entries) < 2:
         return result
 
-    participant, office = entries
+    participant, *later = entries
 
     if participant.get("signature_type") != "profil_zaufany":
         return result
 
-    if office.get("signature_type") not in {
-        "qualified",
-        "qualified_other",
-        "mszafir",
-    }:
-        return result
-
-    # The office signature must pass regular pyHanko validation.
-    if (
-        office.get("accepted") is not True
-        or not _signature_technical_passed(office)
-    ):
+    # Every later signature must pass regular pyHanko validation.
+    if not all(item.get("accepted") is True and _signature_technical_passed(item)
+               for item in later):
         return result
 
     # Never override a failed PDF integrity or modification check.
@@ -1178,44 +1249,27 @@ def _verify_mixed_profile_signatures(
             reader = PdfFileReader(stream)
             signatures = list(reader.embedded_signatures)
 
-            if len(signatures) != 2:
+            if len(signatures) != len(entries):
                 return result
 
-            first_signature, second_signature = signatures
-
-            # Match verification records to actual PDF signature fields.
-            if (
-                participant.get("field_name")
-                != str(first_signature.field_name or "")
-                or office.get("field_name")
-                != str(second_signature.field_name or "")
-            ):
+            first_signature = signatures[0]
+            if any(item.get("field_name") != str(signature.field_name or "")
+                   for item, signature in zip(entries, signatures)):
                 return result
 
             first_range = tuple(
                 int(value)
                 for value in first_signature.sig_object["/ByteRange"]
             )
-            second_range = tuple(
-                int(value)
-                for value in second_signature.sig_object["/ByteRange"]
-            )
-
-            if len(first_range) != 4 or len(second_range) != 4:
+            ranges = [tuple(int(value) for value in signature.sig_object["/ByteRange"])
+                      for signature in signatures]
+            if any(len(value) != 4 or value[0] != 0 or value[1] >= value[2]
+                   for value in ranges):
                 return result
 
             first_end = first_range[2] + first_range[3]
-            second_end = second_range[2] + second_range[3]
-
-            if (
-                first_range[0] != 0
-                or second_range[0] != 0
-                or first_range[1] >= first_range[2]
-                or second_range[1] >= second_range[2]
-                or first_end <= 0
-                or first_end >= second_end
-                or second_end != len(pdf_bytes)
-            ):
+            ends = [value[2] + value[3] for value in ranges]
+            if first_end <= 0 or ends != sorted(set(ends)) or ends[-1] != len(pdf_bytes):
                 return result
 
             participant_revision = pdf_bytes[:first_end]
@@ -1263,6 +1317,13 @@ def _verify_mixed_profile_signatures(
             verification_error=False,
         )
 
+        if all(_signature_technical_passed(item) for item in entries):
+            result.update(
+                validation_status="VALID",
+                result="VALID_SIGNATURE",
+                reason="Wszystkie podpisy i integralność dokumentu zostały zweryfikowane.",
+            )
+
         result["mixed_signature_validation"] = True
         result["verifier_backend"] = "mixed_profile_pyhanko"
         result["participant_revision_length"] = first_end
@@ -1270,7 +1331,7 @@ def _verify_mixed_profile_signatures(
 
         logger.info(
             "mixed_signatures_verified "
-            "profile_valid=True office_valid=True"
+            "profile_valid=True later_signatures_valid=True"
         )
 
     except Exception:

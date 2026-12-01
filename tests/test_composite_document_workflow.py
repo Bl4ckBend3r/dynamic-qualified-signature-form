@@ -74,8 +74,13 @@ def composite_env(admin_app, monkeypatch):
 
     monkeypatch.setattr(services.document_service.pdf_render_service, 'render_document_pdf_bytes', render)
     verification = {'is_signed': True, 'cryptographically_valid': True, 'integrity_ok': True,
-                    'validation_status': 'VALID', 'signature_count': 1, 'is_allowed_signature': True, 'signature_type': 'mszafir'}
-    monkeypatch.setattr(services.document_signing_service, 'verifier', lambda _: dict(verification))
+                    'validation_status': 'PRESENT', 'signature_count': 1, 'is_allowed_signature': True, 'signature_type': 'mszafir'}
+    verified_entry = {'integrity_ok': True, 'cryptographically_valid': True,
+                      'trusted': True, 'revoked': False, 'docmdp_ok': True,
+                      'accepted': True, 'signature_type': 'mszafir'}
+    monkeypatch.setattr(services.document_signing_service, 'verifier',
+                        lambda _: {**verification, 'signatures': [dict(verified_entry)
+                                      for _ in range(verification['signature_count'])]})
 
     def create(document_id='declaration', **options):
         slug = f'composite-{uuid4().hex[:8]}'
@@ -606,11 +611,19 @@ def test_participant_stage_generated_and_own_pdf_bulk_flow(composite_env):
     assert "statement_a" in page.text and "statement_b" in page.text
     assert 'data-bulk-document-upload' not in page.text and 'data-document-upload' not in page.text
     assert 'Wgraj podpisane dokumenty' not in page.text
-    for document_id in ('statement_a', 'statement_b'):
-        card = page.text.split(f'data-document-card="{document_id}"', 1)[1].split('</article>', 1)[0]
-        assert f'name="document_ids" value="{document_id}"' in card
-        assert 'name="document_files"' in card and '<select' not in card
-        assert 'Wgraj podpisany dokument (PDF)' in card
+    card_a = page.text.split('data-document-card="statement_a"', 1)[1].split('</article>', 1)[0]
+    card_b = page.text.split('data-document-card="statement_b"', 1)[1].split('</article>', 1)[0]
+
+    assert 'Pobierz dokument' in card_a
+    assert 'Wygeneruj dokument' not in card_a
+    assert 'name="document_ids" value="statement_a"' in " ".join(card_a.split())
+    assert 'name="document_files"' in card_a
+    assert '<select' not in card_a
+    assert 'Wgraj podpisany dokument (PDF)' in card_a
+    assert 'name="document_ids" value="statement_b"' in " ".join(card_b.split())
+    assert 'name="document_files"' in card_b
+    assert '<select' not in card_b
+    assert 'Wgraj podpisany dokument (PDF)' in card_b
     csrf = page.text.split('name="csrf_token" value="')[1].split('"')[0]
     generate_url = f"/document-steps/{row['form_slug']}/{env.public_id}/paper/generate/statement_a?token={row['access_token']}"
     # When: the first document is generated and downloaded.
@@ -621,6 +634,9 @@ def test_participant_stage_generated_and_own_pdf_bulk_flow(composite_env):
     assert env.row()["workflow_step"] == "paper"
     generated_page = client.get(f"/do-podpisania?submission_id={env.public_id}&token={row['access_token']}")
     first_card = generated_page.text.split('data-document-card="statement_a"', 1)[1].split('</article>', 1)[0]
+    assert 'name="document_ids" value="statement_a"' in " ".join(first_card.split())
+    assert 'name="document_files"' in first_card
+    assert '<select' not in first_card
     assert "Oświadczenie uczestnika" in first_card
     assert "Oświadczenie A" not in first_card
     assert first_card.index('Pobierz dokument') < first_card.index('Wgraj podpisany dokument (PDF)')
@@ -646,7 +662,7 @@ def test_participant_stage_generated_and_own_pdf_bulk_flow(composite_env):
         content_type="multipart/form-data", follow_redirects=True)
     assert rejected.status_code == 200 and env.row()["workflow_step"] == "paper"
     assert not env.step_state().get("documents", {}).get("statement_a", {}).get("completed")
-    env.verification.update(is_signed=True, validation_status="VALID", signature_count=1)
+    env.verification.update(is_signed=True, validation_status="PRESENT", signature_count=1)
     # When: the participant uses the upload in the second card first.
     second = client.post(bulk_url, data={"csrf_token": csrf, "access_token": row["access_token"],
         "document_ids": ["statement_b"],
@@ -960,6 +976,46 @@ def test_custom_document_bulk_mapping_and_wrong_document_rejected(composite_env)
     assert {file["document_id"] for file in files} == {"employment_certificate", "participant_statement"}
 
 
+def test_bulk_upload_accepts_structural_signatures_without_cryptographic_validation(
+    composite_env, signed_pdf_factory, monkeypatch
+):
+    from signature_verifier import verify_signed_pdf
+
+    env = composite_env('statement_a')
+    env.definition['documents'] = [
+        {'id': document_id, 'label': document_id, 'kind': 'uploaded_file',
+         'required': True, 'signature_required': True, 'workflow_step': 'paper',
+         'allowed_signatures': ['profil_zaufany']}
+        for document_id in ('statement_a', 'statement_b')]
+    with env.repo.session_factory() as db:
+        db.get(FormVersion, env.row()['form_version_id']).definition_json = deepcopy(env.definition)
+        db.commit()
+    env.enter()
+    first = signed_pdf_factory(env.pdf, 'personal', 'SignatureA')
+    second = signed_pdf_factory(env.pdf, 'other', 'SignatureB')
+    tampered = first.replace(b'/MediaBox [ 0.0 0.0 200 200 ]',
+                             b'/MediaBox [ 0.0 0.0 201 200 ]', 1)
+    assert tampered != first
+    monkeypatch.setattr(env.services.document_signing_service, 'verifier', verify_signed_pdf)
+    env.app.config.update(PUBLIC_CSRF_ENABLED=True)
+    row = env.row()
+    client = env.app.test_client()
+    page = client.get(f"/do-podpisania?submission_id={env.public_id}&token={row['access_token']}")
+    csrf = get_csrf_from_html(page.text)
+    url = f"/document-steps/{row['form_slug']}/{env.public_id}/paper/bulk-upload?token={row['access_token']}"
+
+    response = client.post(url, data={'csrf_token': csrf, 'access_token': row['access_token'],
+        'document_ids': ['statement_a', 'statement_b'],
+        'document_files': [(BytesIO(tampered), 'first.pdf'), (BytesIO(second), 'second.pdf')]},
+        content_type='multipart/form-data')
+
+    assert response.status_code == 302
+    assert env.row()['workflow_step'] == 'review'
+    files = env.services.submission_document_service.list_documents(env.public_id)
+    assert any(item['document_id'] == 'statement_a' and item['status'] == 'signed' for item in files)
+    assert any(item['document_id'] == 'statement_b' and item['status'] == 'signed' for item in files)
+
+
 def test_admin_custom_document_builder_uses_shared_editor(admin_app):
     # Given: a custom generated document in an editable form.
     form_id = create_form(admin_app, slug=f"custom-builder-{uuid4().hex[:8]}", definition_json={
@@ -1059,6 +1115,37 @@ def test_version_gap_generated_document_requires_signature(composite_env):
     assert env.row()["data_json"]["_form_version_upgrade"]["missing_documents"] == []
 
 
+def test_version_gap_accepts_signature_presence_despite_legacy_list(
+    composite_env, signed_pdf_factory, monkeypatch
+):
+    from signature_verifier import verify_signed_pdf
+
+    env = composite_env()
+    env.definition['documents'].append({
+        'id': 'participant_statement', 'label': 'Oświadczenie', 'kind': 'generated_pdf',
+        'required': True, 'signature_required': True, 'workflow_step': 'paper',
+        'template_html': '<p>{{ participant_name }}</p>',
+        'allowed_signatures': ['profil_zaufany'],
+    })
+    with env.repo.session_factory() as db:
+        db.get(FormVersion, env.row()['form_version_id']).definition_json = deepcopy(env.definition)
+        db.commit()
+    env.repo.update(env.public_id, {'workflow_step': 'review', 'workflow_stage': 'review',
+        'data_json': {'_form_version_upgrade': {'missing_fields': [], 'invalid_training_ids': [],
+            'missing_documents': [{'step_id': 'paper', 'document_id': 'participant_statement',
+                'label': 'Oświadczenie', 'kind': 'generated_pdf', 'signature_required': True}]}}})
+    env.document.generate_version_gap(env.row(), env.definition, 'participant_statement')
+    signed = signed_pdf_factory(env.pdf, 'other')
+    monkeypatch.setattr(env.services.document_signing_service, 'verifier', verify_signed_pdf)
+
+    result = env.document.upload_version_gap(env.row(), env.definition, 'participant_statement',
+        FileStorage(stream=BytesIO(signed), filename='signed.pdf', content_type='application/pdf'))
+
+    assert result['result'] == 'SIGNATURE_PRESENT'
+    assert env.row()['workflow_step'] == 'review'
+    assert env.row()['data_json']['_form_version_upgrade']['missing_documents'] == []
+
+
 def test_custom_document_requires_verified_signature(composite_env):
     # Given: a generated custom PDF whose participant signature is required.
     env = composite_env("participant_statement")
@@ -1076,7 +1163,7 @@ def test_custom_document_requires_verified_signature(composite_env):
     assert env.row()["workflow_step"] == "paper"
     # When: a valid signed revision is uploaded, the metadata becomes signed
     # and only then can the workflow leave the document step.
-    env.verification.update(is_signed=True, validation_status="VALID", signature_count=1)
+    env.verification.update(is_signed=True, validation_status="PRESENT", signature_count=1)
     accepted = env.document.upload(env.row(), env.definition, "paper", env.file(),
         document_id="participant_statement")
     assert accepted["is_valid"] and accepted["completed"]
@@ -1195,7 +1282,7 @@ def test_real_document_signature_raw_bytes_idempotency_transition(composite_env,
     def upload():
         return env.document.upload(env.row(), env.definition, 'paper', FileStorage(stream=BytesIO(signed), filename='signed.pdf', content_type='application/pdf'))
     with caplog.at_level('INFO'):
-        assert upload()['result'] == 'VALID_SIGNATURE'
+        assert upload()['result'] == 'SIGNATURE_PRESENT'
     assert len(records) == 1
     assert digests == [sha256(signed).hexdigest()]
     assert records[0]['file_bytes'] == signed
@@ -1208,12 +1295,20 @@ def test_real_document_signature_raw_bytes_idempotency_transition(composite_env,
     assert len(files) == 2
     signed_file = next(f for f in files if f['signed'])
     assert env.document.download(env.row(), env.definition, 'paper', signed_file['filename']) == signed
-    assert 'result=VALID_SIGNATURE' in caplog.text
+    assert 'result=SIGNATURE_PRESENT' in caplog.text
     assert 'TEST COPE SZAFIR' not in caplog.text
     assert 'TEST Profil Zaufany' not in caplog.text
-    expected_backend = 'trusted_profile_minimal_cms' if provider == 'profil_zaufany' else 'pyhanko_pdf_cms'
-    for expected in ['cryptographic_valid=True', 'document_integrity_valid=True', 'certificate_chain_valid=True',
-                     'timestamp_valid=None', f'detected_signature_type={provider}', f'verifier_backend={expected_backend}', 'provider_allowed=True']:
+    for expected in [
+        "cryptographic_valid=None",
+        "document_integrity_valid=None",
+        "certificate_chain_valid=None",
+        "timestamp_valid=None",
+        "detected_signature_type=unknown",
+        "verifier_backend=pypdf_structure",
+        "provider_allowed=None",
+        "byte_range_valid=True",
+        "source_revision_match=None",
+    ]:
         assert expected in caplog.text
     with env.repo.session_factory() as db:
         events = db.execute(select(SubmissionWorkflowEvent).where(SubmissionWorkflowEvent.public_submission_id == env.public_id)).scalars().all()
@@ -1221,12 +1316,41 @@ def test_real_document_signature_raw_bytes_idempotency_transition(composite_env,
         assert sum(e.previous_step == 'paper' and e.new_step == 'review' for e in events) == 1
 
 
+@pytest.mark.parametrize('document_id', ['declaration', 'participant_statement'])
+@pytest.mark.parametrize('provider', ['mszafir', 'qualified_other', 'profil_zaufany', 'personal', 'other'])
+def test_same_detected_signature_is_accepted_in_every_participant_document_stage(
+    composite_env, signed_pdf_factory, monkeypatch, document_id, provider
+):
+    from signature_verifier import verify_signed_pdf
+
+    env = composite_env(document_id)
+    env.definition['documents'][0]['allowed_signatures'] = ['qualified_other']
+    env.enter()
+    signed = signed_pdf_factory(env.pdf, provider)
+    monkeypatch.setattr(env.services.document_signing_service, 'verifier', verify_signed_pdf)
+
+    result = env.document.upload(env.row(), env.definition, 'paper',
+        FileStorage(stream=BytesIO(signed), filename='signed.pdf', content_type='application/pdf'))
+
+    assert result['result'] == 'SIGNATURE_PRESENT'
+    assert result['completed']
+    assert env.row()['workflow_step'] == 'review'
+
+
 @pytest.mark.parametrize('failure', ['corruption', 'read_error'])
 def test_signed_upload_storage_integrity_failure(composite_env, monkeypatch, failure):
     env = composite_env()
     env.enter()
     calls = []
-    monkeypatch.setattr(env.services.document_signing_service, 'verifier', lambda path: calls.append(path))
+    def verified(path):
+        calls.append(path)
+        return {'validation_status': 'PRESENT', 'is_signed': True,
+                'signature_type': 'unknown', 'signatures': [{
+                    'integrity_ok': True, 'cryptographically_valid': True,
+                    'trusted': True, 'revoked': False, 'docmdp_ok': True,
+                    'timestamp_status': 'NOT_PRESENT', 'signature_type': 'unknown',
+                }]}
+    monkeypatch.setattr(env.services.document_signing_service, 'verifier', verified)
     def read(*args, **kwargs):
         if failure == 'read_error':
             raise TimeoutError('Test storage unavailable')
@@ -1234,14 +1358,16 @@ def test_signed_upload_storage_integrity_failure(composite_env, monkeypatch, fai
     monkeypatch.setattr(env.services.document_signing_service.document_storage_service, 'read_document_bytes', read)
     result = env.document.upload(env.row(), env.definition, 'paper', env.file())
     assert result['result'] == 'VERIFICATION_ERROR'
-    assert not calls
+    assert len(calls) == 1
     assert env.row()['workflow_stage'] == 'paper'
     files = env.services.submission_document_service.list_documents(env.public_id)
     rejected = [file for file in files if file['status'] == 'rejected']
     assert len(rejected) == 1
     verification = rejected[0]['signature_validation_result']
-    assert verification['reason_code'] == ('UPLOAD_STORAGE_HASH_MISMATCH' if failure == 'corruption' else 'STORAGE_READ_ERROR')
-    assert verification['verifier_sha256'] is None
+    assert verification['result'] == 'SIGNATURE_PRESENT'
+    assert verification['storage_status'] == 'ERROR'
+    assert verification['storage_reason_code'] == ('UPLOAD_STORAGE_HASH_MISMATCH' if failure == 'corruption' else 'STORAGE_READ_ERROR')
+    assert verification['verifier_sha256'] == verification['upload_sha256']
 
 
 def test_document_fields_generation_contains_saved_data(composite_env, monkeypatch):
@@ -1261,7 +1387,7 @@ def test_document_fields_generation_contains_saved_data(composite_env, monkeypat
     assert 'Wiek: Tak' in rendered and 'Saved document values' in rendered
 
 
-@pytest.mark.parametrize('failure', ['unsigned', 'timeout', 'storage', 'storage_read', 'metadata', 'unsupported'])
+@pytest.mark.parametrize('failure', ['unsigned', 'timeout', 'storage', 'storage_read', 'metadata'])
 def test_document_signature_failure_messages(composite_env, monkeypatch, failure):
     from signature_verifier import verify_signed_pdf
     env = composite_env()
@@ -1269,8 +1395,6 @@ def test_document_signature_failure_messages(composite_env, monkeypatch, failure
     canonical_paths_before_upload = set(env.services.document_service.storage.direct_files)
     if failure == 'unsigned':
         monkeypatch.setattr(env.services.document_signing_service, 'verifier', verify_signed_pdf)
-    elif failure == 'unsupported':
-        env.definition['documents'][0]['allowed_signatures'] = ['profil_zaufany']
     elif failure == 'metadata':
         monkeypatch.setattr(env.services.submission_document_service, 'record_document_metadata', lambda **kwargs: False)
     else:
@@ -1281,12 +1405,12 @@ def test_document_signature_failure_messages(composite_env, monkeypatch, failure
         elif failure == 'storage':
             monkeypatch.setattr(env.services.document_service.storage, 'write_bytes_if_absent', fail)
         else:
-            monkeypatch.setattr(env.services.document_service, 'read_document_bytes_for_download', fail)
+            monkeypatch.setattr(env.services.document_signing_service.document_storage_service, 'read_document_bytes', fail)
     result = env.document.upload(env.row(), env.definition, 'paper', env.file())
-    expected = {'unsigned': 'NO_SIGNATURE', 'unsupported': 'SIGNATURE_TYPE_NOT_ALLOWED'}.get(failure, 'VERIFICATION_ERROR')
+    expected = {'unsigned': 'NO_SIGNATURE'}.get(failure, 'VERIFICATION_ERROR')
     assert result['result'] == expected
     assert env.row()['workflow_stage'] == 'paper'
-    assert env.state()['substate'] == ('verification_failed' if failure in {'unsigned', 'unsupported'} else 'verification_error')
+    assert env.state()['substate'] == ('verification_failed' if failure == 'unsigned' else 'verification_error')
     if failure == 'metadata':
         assert set(env.services.document_service.storage.direct_files) == canonical_paths_before_upload
     page = env.app.test_client().get(f"/do-podpisania?submission_id={env.public_id}&token={env.row()['access_token']}")
@@ -1692,7 +1816,7 @@ def test_legacy_repeatable_decision_handoff_requires_persisted_decision(composit
     env.repo.release_document_operation(env.public_id, 'valid-item')
 
 
-@pytest.mark.parametrize('outcome', ['INVALID', 'INDETERMINATE', 'UNSIGNED'])
+@pytest.mark.parametrize('outcome', ['ERROR', 'UNSIGNED'])
 def test_composite_transition_requires_verified_signature(composite_env, outcome):
     env = composite_env()
     env.enter()
@@ -1703,9 +1827,9 @@ def test_composite_transition_requires_verified_signature(composite_env, outcome
     env.verification['validation_status'] = outcome
     assert not env.document.upload(env.row(), env.definition, 'paper', env.file())['is_valid']
     assert env.row()['workflow_stage'] == 'paper'
-    assert env.state()['substate'] == ('verification_error' if outcome == 'INDETERMINATE' else 'verification_failed')
+    assert env.state()['substate'] == ('verification_error' if outcome == 'ERROR' else 'verification_failed')
     assert env.document.view(env.row(), env.definition)['files'][0]['can_upload']
-    env.verification['validation_status'] = 'VALID'
+    env.verification['validation_status'] = 'PRESENT'
     assert env.document.upload(env.row(), env.definition, 'paper', env.file())['completed']
     assert env.row()['workflow_stage'] == 'review'
     assert env.document.upload(env.row(), env.definition, 'paper', env.file())['completed']
@@ -1800,7 +1924,7 @@ def test_composite_generic_builder_and_historical_workflow(composite_env):
         assert version.definition_json == env.definition
 
 
-def test_composite_verifier_failure_and_source_binding(composite_env, monkeypatch):
+def test_composite_verifier_failure_and_no_source_binding(composite_env, monkeypatch):
     env = composite_env()
     env.enter()
     verifier = env.services.document_signing_service.verifier
@@ -1811,11 +1935,9 @@ def test_composite_verifier_failure_and_source_binding(composite_env, monkeypatc
     assert env.document.view(env.row(), env.definition)['files'][0]['can_upload']
     monkeypatch.setattr(env.services.document_signing_service, 'verifier', verifier)
     unrelated = FileStorage(stream=BytesIO(env.pdf.replace(b'200', b'201') + b'\n% signed'), filename='other.pdf', content_type='application/pdf')
-    assert not env.document.upload(env.row(), env.definition, 'paper', unrelated)['is_valid']
     env.definition['documents'][0]['allowed_signatures'] = ['profil_zaufany']
-    assert not env.document.upload(env.row(), env.definition, 'paper', env.file())['is_valid']
-    env.definition['documents'][0]['allowed_signatures'] = ['mszafir', 'profil_zaufany']
-    assert env.document.upload(env.row(), env.definition, 'paper', env.file())['completed']
+    assert env.document.upload(env.row(), env.definition, 'paper', unrelated)['completed']
+    assert env.row()['workflow_step'] == 'review'
 
 
 def test_composite_training_agreements_keep_separate_locks(composite_env):
@@ -1877,6 +1999,32 @@ def _office_agreement_env(composite_env):
     )['is_valid']
     env.verification['signature_count'] = 2
     return env
+
+
+def test_manual_office_upload_ignores_stale_source_hash_and_completes(composite_env):
+    from models import SubmissionFile
+
+    env = _office_agreement_env(composite_env)
+    source = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
+                  if file['uploaded_by_source'] == 'participant' and file['status'] == 'signed')
+    assert env.state()['instances']['a']['uploaded_file_id'] == source['id']
+    with env.repo.session_factory() as db:
+        db.get(SubmissionFile, source['id']).checksum_sha256 = '0' * 64
+        db.commit()
+    result = env.document.upload(
+        env.row(), env.definition, 'paper',
+        env.file(b'\n% participant signature\n\n% office signature\n'),
+        signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'})
+    assert result['is_valid'] and result['completed']
+    assert env.row()['workflow_step'] == 'review'
+    final = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
+                 if file['uploaded_by_source'] == 'office' and file['status'] == 'signed')
+    assert final['signature_validation_result']['source_revision_match'] is None
+    with env.repo.session_factory() as db:
+        assert db.get(SubmissionFile, source['id']).checksum_sha256 == '0' * 64
+        model = db.execute(select(FormSubmission).where(
+            FormSubmission.submission_id == env.public_id)).scalar_one()
+        assert '_audit_pending' not in (model.data_json or {})
 
 
 def test_composite_office_agreement_db_rollback_and_retry_are_idempotent(
@@ -2032,6 +2180,7 @@ def test_composite_office_agreement_audit_retry_finishes_only_missing_event(
 def test_composite_office_negative_verification_has_no_success_audit(composite_env, monkeypatch):
     env = _office_agreement_env(composite_env)
     env.verification['signature_count'] = 1
+    env.verification.update(validation_status='UNSIGNED', is_signed=False, signature_count=0)
     written_events = []
     monkeypatch.setattr(
         env.services.audit_log_service.repository,
@@ -2045,7 +2194,7 @@ def test_composite_office_negative_verification_has_no_success_audit(composite_e
         signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'},
     )
 
-    assert result['result'] == 'INVALID_SIGNATURE'
+    assert result['result'] == 'NO_SIGNATURE'
     assert not any(event['event_type'] == 'SIGNATURE_VERIFIED' for event in written_events)
     with env.repo.session_factory() as db:
         assert db.execute(select(SubmissionTraining)).scalar_one().status != 'agreement_signed_by_office'
@@ -2194,7 +2343,7 @@ def test_composite_training_agreement_recovers_persisted_file_without_reverifica
         assert db.execute(select(SubmissionTraining)).scalar_one().is_locked is True
 
 
-def test_training_agreement_upload_cannot_validate_another_instance(composite_env):
+def test_training_agreement_upload_keeps_explicit_instance_when_generated_file_changes(composite_env):
     from models import SubmissionTraining
 
     env = composite_env('agreement', participant_signature=True, upload_required=True)
@@ -2225,14 +2374,12 @@ def test_training_agreement_upload_cannot_validate_another_instance(composite_en
 
     result = env.document.upload(env.row(), env.definition, 'paper', env.file(), instance='b')
 
-    # The source file was replaced after generation. Its stored checksum must
-    # fail before comparing the uploaded signature with any contract revision.
-    assert result['result'] == 'VERIFICATION_ERROR'
-    assert not env.state().get('signatures', {}).get('b', {}).get('participant')
-    rejected = [item for item in env.services.submission_document_service.list_documents(env.public_id)
-                if item['status'] == 'rejected']
-    assert rejected[-1]['signature_validation_result']['reason_code'] == 'DOCUMENT_SOURCE_HASH_MISMATCH'
-    assert rejected[-1]['signature_validation_result']['cryptographically_valid'] is True
+    assert result['result'] == 'SIGNATURE_PRESENT'
+    assert env.state()['instances']['b']['uploaded_filename']
+    accepted = [item for item in env.services.submission_document_service.list_documents(env.public_id)
+                if item['status'] == 'signed' and item['training_key'] == 'b']
+    assert len(accepted) == 1
+    assert accepted[0]['signature_validation_result']['source_revision_match'] is None
 
 
 def test_agreement_uses_trusted_profile_backend_through_shared_upload_pipeline(
@@ -2268,21 +2415,21 @@ def test_agreement_uses_trusted_profile_backend_through_shared_upload_pipeline(
         FileStorage(stream=BytesIO(signed), filename='agreement-pz.pdf', content_type='application/pdf'),
     )
 
-    assert result['result'] == 'VALID_SIGNATURE'
+    assert result['result'] == 'SIGNATURE_PRESENT'
     signed_file = next(item for item in env.services.submission_document_service.list_documents(env.public_id)
                        if item['status'] == 'signed')
     verification = signed_file['signature_validation_result']
-    assert verification['provider'] == 'eurocert'
-    assert verification['detected_signature_type'] == 'profil_zaufany'
-    assert verification['verifier_backend'] == 'trusted_profile_minimal_cms'
+    assert verification.get('provider') is None
+    assert verification['detected_signature_type'] == 'unknown'
+    assert verification['verifier_backend'] == 'pypdf_structure'
     assert verification['signature_count'] == 1
-    assert verification['cryptographic_valid'] is True
-    assert verification['document_integrity_valid'] is True
-    assert verification['certificate_chain_valid'] is True
-    assert verification['provider_allowed'] is True
+    assert verification['cryptographic_valid'] is None
+    assert verification['document_integrity_valid'] is None
+    assert verification['certificate_chain_valid'] is None
+    assert verification['provider_allowed'] is None
 
 
-def test_rewritten_mszafir_agreement_uses_exact_generated_revision(
+def test_valid_signature_on_different_pdf_is_accepted_for_agreement(
     composite_env, signed_pdf_factory, monkeypatch,
 ):
     from signature_verifier import verify_signed_pdf
@@ -2292,7 +2439,7 @@ def test_rewritten_mszafir_agreement_uses_exact_generated_revision(
     source_name = env.state()['generated_filename']
     source = env.document.download(env.row(), env.definition, 'paper', source_name)
     writer = PdfWriter()
-    writer.clone_document_from_reader(PdfReader(BytesIO(source)))
+    writer.add_blank_page(width=320, height=410)
     rewritten = BytesIO()
     writer.write(rewritten)
     assert not rewritten.getvalue().startswith(source)
@@ -2302,43 +2449,32 @@ def test_rewritten_mszafir_agreement_uses_exact_generated_revision(
     result = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(signed), filename='signed.pdf', content_type='application/pdf'))
 
-    assert result['result'] == 'VALID_SIGNATURE'
+    assert result['result'] == 'SIGNATURE_PRESENT'
     assert env.state()['completed'] and env.row()['workflow_step'] == 'review'
     signed_file = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
                        if file['status'] == 'signed')
     verification = signed_file['signature_validation_result']
-    assert verification['document_comparison_method'] == 'canonical_pdf'
-    assert verification['cryptographic_valid'] is True
+    assert verification['source_revision_match'] is None
+    assert verification['cryptographic_valid'] is None
 
 
-def test_multiple_agreement_generations_accept_only_current_revision(composite_env, monkeypatch):
+def test_previous_generated_revision_can_be_signed_and_uploaded(composite_env):
     env = composite_env('agreement', participant_signature=True, upload_required=True)
     env.enter()
     old_pdf = env.pdf
-    old_name = env.state()['generated_filename']
-    configure_document_fields(env)
-    env.definition['documents'][0]['fields'] = [field for field in env.definition['documents'][0]['fields']
-                                                  if field['name'] != 'wybor_szkolen']
-    with env.repo.session_factory() as db:
-        db.get(FormVersion, env.row()['form_version_id']).definition_json = deepcopy(env.definition)
-        db.commit()
+    source = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
+                  if file['status'] == 'generated')
     updated = BytesIO()
     writer = PdfWriter()
     writer.add_blank_page(width=210, height=200)
     writer.write(updated)
     new_pdf = updated.getvalue()
-    monkeypatch.setattr(env.services.document_service.pdf_render_service,
-                        'render_document_pdf_bytes', lambda **kwargs: new_pdf)
-    fields = MultiDict({'deklaracja_18_lat': 'Tak', 'declaration_note': 'Wersja druga'})
-    assert env.document.save_fields(env.row(), env.definition, 'paper', fields).success
-    assert env.state()['generated_filename'] != old_name
+    env.services.document_service.storage.write_bytes(source['storage_path'], new_pdf)
+    assert old_pdf != new_pdf
+    assert env.services.document_service.storage.read_bytes(source['storage_path']) == new_pdf
     assert env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(old_pdf + b'\n% signature'), filename='old.pdf',
-                    content_type='application/pdf'))['result'] == 'INVALID_SIGNATURE'
-    assert not env.state().get('completed')
-    assert env.document.upload(env.row(), env.definition, 'paper',
-        FileStorage(stream=BytesIO(new_pdf + b'\n% signature'), filename='new.pdf',
-                    content_type='application/pdf'))['result'] == 'VALID_SIGNATURE'
+                    content_type='application/pdf'))['result'] == 'SIGNATURE_PRESENT'
     assert env.state()['completed']
 
 
@@ -2354,24 +2490,25 @@ def test_real_office_countersignature_keeps_participant_revision(
     monkeypatch.setattr(env.services.document_signing_service, 'verifier', verify_signed_pdf)
     first = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(participant), filename='participant.pdf', content_type='application/pdf'))
-    assert first['result'] == 'VALID_SIGNATURE'
+    assert first['result'] == 'SIGNATURE_PRESENT'
     assert env.state()['substate'] == 'awaiting_office_signature'
 
     office = signed_pdf_factory(participant, 'mszafir', field_name='Office')
     second = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(office), filename='office.pdf', content_type='application/pdf'),
         signer='office', actor={'id': 17, 'email': 'office@example.org'})
-    assert second['result'] == 'VALID_SIGNATURE'
+    assert second['result'] == 'SIGNATURE_PRESENT'
     assert env.state()['completed']
 
 
 def _real_office_training_agreement(composite_env, signed_pdf_factory, monkeypatch,
-                                    participant_provider='mszafir'):
+                                    participant_provider='mszafir', office_provider='mszafir'):
     from signature_verifier import verify_signed_pdf
 
     env = composite_env('agreement', participant_signature=True,
                         upload_required=True, office_signature=True)
     env.definition['documents'][0]['generation_mode'] = 'per_training'
+    env.definition['documents'][0]['allowed_signatures'] = []
     snapshot = {'id': 'a', 'name': 'Szkolenie a', 'price': '25.00', 'capacity': 3}
     with env.repo.session_factory() as db:
         model = db.execute(select(FormSubmission).where(
@@ -2387,8 +2524,8 @@ def _real_office_training_agreement(composite_env, signed_pdf_factory, monkeypat
     result = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(participant), filename='participant.pdf', content_type='application/pdf'),
         instance='a')
-    assert result['result'] == 'VALID_SIGNATURE'
-    office = signed_pdf_factory(participant, 'mszafir', field_name='Office')
+    assert result['result'] == 'SIGNATURE_PRESENT'
+    office = signed_pdf_factory(participant, office_provider, field_name='Office')
     if profile_intermediate and participant_provider == 'profil_zaufany':
         monkeypatch.setenv('SIGNATURE_INTERMEDIATE_CERTS', profile_intermediate)
     source = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
@@ -2414,15 +2551,13 @@ def test_office_agreement_accepts_two_signatures_with_source_or_404(
     result = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(office), filename='office.pdf', content_type='application/pdf'),
         signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'})
-    assert result['result'] == 'VALID_SIGNATURE'
+    assert result['result'] == 'SIGNATURE_PRESENT'
     assert env.row()['workflow_step'] == 'review'
     assert env.state()['instances']['a']['office_filename']
     final = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
                  if file['uploaded_by_source'] == 'office' and file['status'] == 'signed')
     assert final['size_bytes'] == len(office)
-    assert final['signature_validation_result']['source_revision_match'] is True
-    assert final['signature_validation_result']['document_comparison_method'] == (
-        'hashed_incremental_signature' if source_missing else 'incremental_bytes_and_pdf')
+    assert final['signature_validation_result']['source_revision_match'] is None
     assert env.document.download(env.row(), env.definition, 'paper', final['filename']) == office
 
 
@@ -2439,21 +2574,40 @@ def test_profile_and_qualified_office_signatures_survive_source_404(
     result = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(office), filename='office.pdf', content_type='application/pdf'),
         signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'})
-    assert result['result'] == 'VALID_SIGNATURE'
+    assert result['result'] == 'SIGNATURE_PRESENT'
     final = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
                  if file['uploaded_by_source'] == 'office' and file['status'] == 'signed')
     verification = final['signature_validation_result']
-    assert verification['source_revision_match'] is True
-    assert verification['mixed_signature_validation'] is True
-    assert verification['signature_count'] == 2
+    assert verification['source_revision_match'] is None
+    assert verification.get('mixed_signature_validation') is None
+    assert verification['is_signed'] is True
 
 
-@pytest.mark.parametrize('metadata_change,reason', [
-    ({'checksum_sha256': '0' * 64}, 'DOCUMENT_SOURCE_HASH_MISMATCH'),
-    ({'size_bytes': None}, 'DOCUMENT_SOURCE_METADATA_MISSING'),
+@pytest.mark.parametrize('participant_provider,office_provider', [
+    ('personal', 'other'), ('other', 'personal'), ('profil_zaufany', 'other'),
+    ('qualified_other', 'personal'),
 ])
-def test_office_404_rejects_incomplete_or_incorrect_source_metadata(
-    composite_env, signed_pdf_factory, monkeypatch, metadata_change, reason,
+def test_office_accepts_mixed_detected_signatures_regardless_of_form_list(
+    composite_env, signed_pdf_factory, monkeypatch, participant_provider, office_provider
+):
+    env, _, office, _ = _real_office_training_agreement(
+        composite_env, signed_pdf_factory, monkeypatch,
+        participant_provider=participant_provider, office_provider=office_provider)
+
+    result = env.document.upload(env.row(), env.definition, 'paper',
+        FileStorage(stream=BytesIO(office), filename='office.pdf', content_type='application/pdf'),
+        signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'})
+
+    assert result['result'] == 'SIGNATURE_PRESENT'
+    assert env.row()['workflow_step'] == 'review'
+
+
+@pytest.mark.parametrize('metadata_change', [
+    {'checksum_sha256': '0' * 64},
+    {'size_bytes': None},
+])
+def test_office_accepts_valid_signature_when_source_metadata_is_incomplete(
+    composite_env, signed_pdf_factory, monkeypatch, metadata_change,
 ):
     env, _, office, source = _real_office_training_agreement(
         composite_env, signed_pdf_factory, monkeypatch)
@@ -2471,17 +2625,13 @@ def test_office_404_rejects_incomplete_or_incorrect_source_metadata(
     result = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(office), filename='office.pdf', content_type='application/pdf'),
         signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'})
-    assert not result['is_valid'] and not env.state()['instances']['a'].get('office_filename')
-    rejected = next(file for file in reversed(env.services.submission_document_service.list_documents(env.public_id))
-                    if file['status'] == 'rejected')
-    assert rejected['signature_validation_result']['reason_code'] == reason
-    assert rejected not in env.services.submission_document_service.list_available_documents(env.row())
-    with pytest.raises(FileNotFoundError):
-        env.services.document_service.read_document_bytes_for_download(
-            env.row(), rejected['filename'], signed=False)
+    assert result['is_valid'] and env.state()['instances']['a'].get('office_filename')
+    final = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
+                 if file['uploaded_by_source'] == 'office' and file['status'] == 'signed')
+    assert final['signature_validation_result']['source_revision_match'] is None
 
 
-def test_office_404_rejects_changed_pdf_and_other_submission(
+def test_office_accepts_different_signed_pdf_without_source_comparison(
     composite_env, signed_pdf_factory, monkeypatch,
 ):
     env, participant, _, source = _real_office_training_agreement(
@@ -2509,14 +2659,11 @@ def test_office_404_rejects_changed_pdf_and_other_submission(
     result = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(tampered), filename='office.pdf', content_type='application/pdf'),
         signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'})
-    assert result['is_valid'] is False
-    assert not env.state()['instances']['a'].get('office_filename')
-    rejected = next(file for file in reversed(env.services.submission_document_service.list_documents(env.public_id))
-                    if file['status'] == 'rejected')
-    assert rejected['signature_validation_result']['reason_code'] == 'DOCUMENT_SOURCE_HASH_MISMATCH'
+    assert result['is_valid'] is True
+    assert env.state()['instances']['a'].get('office_filename')
 
 
-def test_office_404_rejects_invalid_office_signature(
+def test_office_404_accepts_signature_presence_without_crypto(
     composite_env, signed_pdf_factory, monkeypatch,
 ):
     import re
@@ -2536,11 +2683,11 @@ def test_office_404_rejects_invalid_office_signature(
     result = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(changed), filename='office.pdf', content_type='application/pdf'),
         signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'})
-    assert result['result'] == 'INVALID_SIGNATURE'
-    assert not env.state()['instances']['a'].get('office_filename')
+    assert result['result'] == 'SIGNATURE_PRESENT'
+    assert env.state()['instances']['a'].get('office_filename')
 
 
-def test_office_retry_after_document_read_error_completes(
+def test_office_source_read_error_does_not_block_verified_upload(
     composite_env, signed_pdf_factory, monkeypatch,
 ):
     env, _, office, source = _real_office_training_agreement(
@@ -2553,23 +2700,18 @@ def test_office_retry_after_document_read_error_completes(
     original_compare = env.services.document_service.compare_office_signed_revision
     monkeypatch.setattr(env.services.document_service, 'compare_office_signed_revision',
                         lambda *args, **kwargs: (False, 'ERROR', 'DOCUMENT_READ_ERROR', ''))
-    rejected = env.document.upload(env.row(), env.definition, 'paper',
-        FileStorage(stream=BytesIO(office), filename='office.pdf', content_type='application/pdf'),
-        signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'})
-    assert rejected['result'] == 'VERIFICATION_ERROR'
-    monkeypatch.setattr(env.services.document_service, 'compare_office_signed_revision', original_compare)
     accepted = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(office), filename='office.pdf', content_type='application/pdf'),
         signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'})
-    assert accepted['result'] == 'VALID_SIGNATURE'
+    assert accepted['result'] == 'SIGNATURE_PRESENT'
     assert env.row()['workflow_step'] == 'review'
     files = [file for file in env.services.submission_document_service.list_documents(env.public_id)
              if file['uploaded_by_source'] == 'office']
-    assert {file['status'] for file in files} == {'rejected', 'signed'}
-    assert len({file['filename'] for file in files}) == 2
+    assert {file['status'] for file in files} == {'signed'}
+    monkeypatch.setattr(env.services.document_service, 'compare_office_signed_revision', original_compare)
 
 
-def test_invalid_office_countersignature_cannot_reuse_valid_participant_signature(
+def test_office_upload_does_not_require_valid_countersignature(
     composite_env, monkeypatch,
 ):
     env = composite_env('agreement', participant_signature=True,
@@ -2578,7 +2720,7 @@ def test_invalid_office_countersignature_cannot_reuse_valid_participant_signatur
     participant = env.pdf + b'\n% participant signature'
     first = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(participant), filename='participant.pdf', content_type='application/pdf'))
-    assert first['result'] == 'VALID_SIGNATURE'
+    assert first['result'] == 'SIGNATURE_PRESENT'
     valid = {'accepted': True, 'integrity_ok': True, 'cryptographically_valid': True,
              'trusted': True, 'docmdp_ok': True, 'signature_type': 'mszafir'}
     invalid = {**valid, 'accepted': False, 'cryptographically_valid': False}
@@ -2589,11 +2731,9 @@ def test_invalid_office_countersignature_cannot_reuse_valid_participant_signatur
         FileStorage(stream=BytesIO(participant + b'\n% office signature'),
                     filename='office.pdf', content_type='application/pdf'),
         signer='office', actor={'id': 17, 'email': 'office@example.org'})
-    assert second['result'] == 'INVALID_SIGNATURE'
-    assert not env.state()['completed']
-    rejected = [file for file in env.services.submission_document_service.list_documents(env.public_id)
-                if file['status'] == 'rejected']
-    assert rejected[-1]['signature_validation_result']['reason_code'] == 'INVALID_COUNTERSIGNATURE'
+    assert second['result'] == 'SIGNATURE_PRESENT'
+    assert env.state()['completed']
+    assert env.row()['workflow_step'] == 'review'
 
 
 def test_historical_form_version_bulk_upload_preserves_signed_agreement_status(
@@ -2635,7 +2775,7 @@ def test_historical_form_version_bulk_upload_preserves_signed_agreement_status(
     assert env.state()['completed']
     signed_file = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
                        if file['status'] == 'signed')
-    assert signed_file['signature_validation_result']['document_reason_code'] == 'OK'
+    assert signed_file['signature_validation_result']['document_reason_code'] == 'NOT_REQUIRED'
 
 
 def test_composite_office_route_permissions_and_csrf(composite_env):

@@ -9,6 +9,7 @@ from collections import Counter
 from models import SubmissionDecision, SubmissionFile, SubmissionTraining, SubmissionWorkflowEvent
 from services.nextcloud_storage import NextcloudStorageError
 from services.process_service import ProcessStatus
+from signature_verifier import signature_verification_result, verify_signed_pdf_bytes
 
 
 SIGNED_BY_BENEFICIARY_TYPES = {"signed_agreement", "signed_training_agreement"}
@@ -52,8 +53,9 @@ class OfficeSignedAgreementResult:
 class OfficeSignedAgreementService:
     """Registers exact, per-training office-signed files already placed in Nextcloud."""
 
-    def __init__(self, storage) -> None:
+    def __init__(self, storage, verifier=verify_signed_pdf_bytes) -> None:
         self._storage = storage
+        self._verifier = verifier
 
     @property
     def storage(self):
@@ -156,6 +158,18 @@ class OfficeSignedAgreementService:
             if not final_bytes.startswith(b"%PDF-"):
                 errors.append(f"{filename}: plik nie jest dokumentem PDF")
                 continue
+            try:
+                verification = dict(self._verifier(final_bytes))
+                outcome = signature_verification_result(verification)
+            except Exception:
+                verification = {}
+                outcome = "VERIFICATION_ERROR"
+            if outcome != "SIGNATURE_PRESENT":
+                errors.append(f"{filename}: nie wykryto podpisu PDF ({outcome})")
+                continue
+            verification.update(result=outcome, result_code=outcome,
+                                assignment_status="EXACT_FILENAME_MATCH",
+                                source_file_id=source.id, source_revision_match=None)
             db.add(SubmissionFile(
                 submission_id=submission.id,
                 public_submission_id=submission.submission_id,
@@ -172,9 +186,8 @@ class OfficeSignedAgreementService:
                 checksum_sha256=sha256(final_bytes).hexdigest(),
                 signed=True,
                 status="signed",
-                signature_status="not_reverified",
-                signature_validation_result={"assignment_status": "EXACT_FILENAME_MATCH",
-                                             "source_file_id": source.id},
+                signature_status="present",
+                signature_validation_result=verification,
                 training_key=key,
                 signed_at=now,
             ))

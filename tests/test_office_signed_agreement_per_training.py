@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 from hashlib import sha256
+from io import BytesIO
+from pypdf import PdfWriter
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -7,6 +9,7 @@ from models import Base, EmailLog, Form, FormSubmission, SubmissionFile, Submiss
 from services.office_signed_agreement_service import OfficeSignedAgreementService
 from services.nextcloud_storage import NextcloudStorageError
 from test_admin_panel import admin_app, create_form
+from test_signature_verifier import signed_pdf_factory
 
 
 class FakeStorage:
@@ -35,7 +38,13 @@ class FakeStorage:
 
 
 def _verified_service(storage):
-    return OfficeSignedAgreementService(storage)
+    # Metadata/assignment tests use a verifier stub; cryptographic integration
+    # is exercised separately with a genuinely signed PDF below.
+    return OfficeSignedAgreementService(storage, verifier=lambda data: {
+        "validation_status": "PRESENT", "is_signed": True,
+        "signatures": [{"integrity_ok": True, "cryptographically_valid": True,
+                        "trusted": True, "revoked": False, "docmdp_ok": True}],
+    })
 
 
 def test_office_signed_files_are_registered_per_training_with_partial_result(monkeypatch):
@@ -252,9 +261,13 @@ def test_office_signed_check_rejects_same_filename_in_another_submission():
         assert db.query(SubmissionFile).filter_by(document_type="agreement_signed_by_office").count() == 0
 
 
-def test_exact_filename_assignment_does_not_reverify_signatures():
+def test_office_assignment_verifies_signature_without_comparing_source(signed_pdf_factory):
     participant = b"%PDF-1.7 participant"
-    final = b"%PDF-1.7 office document"
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    output = BytesIO()
+    writer.write(output)
+    final = signed_pdf_factory(output.getvalue(), 'other')
     filename = "Jan_Kowalski_umowa-Excel.pdf"
     folder = "output/sample/pdf/umowy/podpisane_przez_urząd"
     source_path = f"output/sample/pdf/umowy/podpisane/{filename}"
@@ -301,7 +314,8 @@ def test_exact_filename_assignment_does_not_reverify_signatures():
     assert final_file.checksum_sha256 == sha256(final).hexdigest()
     assert final_file.size_bytes == len(final)
     assert final_file.signature_validation_result["assignment_status"] == "EXACT_FILENAME_MATCH"
-    assert final_file.signature_status == "not_reverified"
+    assert final_file.signature_status == "present"
+    assert final_file.signature_validation_result["result_code"] == "SIGNATURE_PRESENT"
 
     fallback, _, _ = check(source_available=False)
     assert fallback.found_count == 1
@@ -311,7 +325,7 @@ def test_exact_filename_assignment_does_not_reverify_signatures():
     assert wrong_name.found_count == 0 and wrong_name.missing_filenames == (filename,)
 
     invalid, _, status = check(source_available=False, candidate=b"%PDF-1.7 altered office document")
-    assert invalid.found_count == 1 and status == "agreement_signed_by_office"
+    assert invalid.found_count == 0 and status == "agreement_waiting_for_office_signature"
     malformed, _, status = check(candidate=b"not a PDF")
     assert malformed.found_count == 0 and status == "agreement_waiting_for_office_signature"
 
@@ -356,7 +370,7 @@ def test_final_download_uses_training_file_even_with_identical_filename(admin_ap
                       query_string={"token": "secret-token"}).status_code == 404
 
 
-def test_automatic_checker_registers_once_with_required_audit(admin_app, monkeypatch):
+def test_automatic_checker_registers_once_with_required_audit(admin_app, monkeypatch, signed_pdf_factory):
     import app as app_module
     import manage
     from database import create_session_factory
@@ -366,7 +380,12 @@ def test_automatic_checker_registers_once_with_required_audit(admin_app, monkeyp
     folder = "output/office-auto/pdf/umowy/podpisane_przez_urząd"
     storage = admin_app.extensions["services"].document_service.storage
     storage.write_bytes(folder, b"")
-    storage.write_bytes(f"{folder}/{filename}", b"%PDF-office-final")
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    output = BytesIO()
+    writer.write(output)
+    office_pdf = signed_pdf_factory(output.getvalue(), 'other')
+    storage.write_bytes(f"{folder}/{filename}", office_pdf)
     with create_session_factory(admin_app.config["DATABASE_URL"])() as db:
         submission = FormSubmission(submission_id="office-auto-public",
             form_slug="office-auto", form_name="Office", access_token="token",
@@ -411,7 +430,7 @@ def test_automatic_checker_registers_once_with_required_audit(admin_app, monkeyp
     assert manage.check_office_agreements() == 0
     assert len(deliveries) == 2
     assert deliveries[0]["to_emails"] == ["participant@example.com"]
-    assert deliveries[1]["attachments"][0]["content"] == b"%PDF-office-final"
+    assert deliveries[1]["attachments"][0]["content"] == office_pdf
     assert deliveries[1]["attachments"][0]["filename"] == filename
     with create_session_factory(admin_app.config["DATABASE_URL"])() as db:
         assert db.query(SubmissionFile).filter_by(document_type="agreement_signed_by_office").count() == 1

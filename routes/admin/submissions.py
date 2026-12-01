@@ -771,6 +771,11 @@ def submission_detail(form_id: int, submission_pk: int):
                 authorized=True,
                 form_config=submission_form_config,
             )
+        manual_stage_options = [step for step in
+            (submission_form_config.get("workflow") or {}).get("steps") or []
+            if isinstance(step, dict) and step.get("id")
+            and step.get("active", True) is not False
+            and (step.get("status") or step.get("status_code"))]
         correspondence_logs = db.execute(
             select(EmailLog)
             .where(
@@ -899,6 +904,7 @@ def submission_detail(form_id: int, submission_pk: int):
                 services.submission_repository.get_by_id(submission.submission_id), submission_form_config, signer="office"
             ) if services.permission_service.has_permission(db, g.admin_user, "can_make_decision", form=form) else None,
             rollback_options=rollback_options,
+            manual_stage_options=manual_stage_options,
             correction_available=correction_available,
             blocked_agreement_view=blocked_agreement_view,
             office_signed_agreement_view=office_signed_agreement_view,

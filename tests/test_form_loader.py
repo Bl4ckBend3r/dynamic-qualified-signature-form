@@ -12,11 +12,29 @@ from form_loader import (
     form_definition_for_stage,
     normalize_form_definition,
     parse_pesel,
+    resolve_signature_method,
+    validate_signature_submission,
     validate_form_definition,
     validate_pesel,
     validate_submission,
     values_for_rerender,
 )
+
+
+@pytest.mark.parametrize('mode', ['qualified', 'trusted_profile', 'optional'])
+@pytest.mark.parametrize('method', ['qualified', 'trusted_profile', 'personal', 'other-provider'])
+def test_legacy_form_signature_mode_does_not_restrict_actual_method(mode, method):
+    definition = {'signature': {'mode': mode, 'require_before_submit': True}}
+    data = {'signature_method': method}
+
+    assert validate_signature_submission(definition, data) == {}
+    assert resolve_signature_method(definition, data) == method
+
+
+def test_signature_method_label_respects_storage_limit():
+    definition = {'signature': {'mode': 'optional'}}
+    assert 'signature_method' in validate_signature_submission(
+        definition, {'signature_method': 'x' * 65})
 
 
 class RequestForm(dict):

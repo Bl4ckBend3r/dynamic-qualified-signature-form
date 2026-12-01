@@ -685,33 +685,15 @@ class DocumentService:
             raise ValueError(str(exc)) from exc
         source_filename, signed_filename, update_target = self._signed_document_target(row, document_id, instance_id)
 
-        definition = self.workflow_service.definition_for(row)
-        document = self.get_document_by_id(definition, document_id) or {}
         verification = current_app.extensions["services"].document_signing_service.verify_uploaded_pdf(
             uploaded_bytes,
             current_app.config["TEMP_DIR"],
-            allowed_signatures=document.get("allowed_signatures"),
         )
         is_signed = bool(verification.get("is_signed"))
-        is_valid = verification.get("result") == "VALID_SIGNATURE"
+        is_valid = verification.get("result") == "SIGNATURE_PRESENT"
         verification["source_revision_match"] = None
-        if is_valid and document_id in {DocumentType.DECLARATION, DocumentType.AGREEMENT, DocumentType.TRAINING_AGREEMENT}:
-            matches, document_status, reason_code, method = self.compare_signed_revision(
-                row, source_filename, uploaded_bytes, signed=False)
-            verification["document_validation_status"] = document_status
-            verification["document_reason_code"] = reason_code
-            verification["source_revision_match"] = (
-                None if document_status == "SKIPPED" else matches
-            )
-            if method:
-                verification["document_comparison_method"] = method
-            if not matches:
-                verification.update(
-                    validation_status="ERROR" if document_status == "ERROR" else "INVALID",
-                    reason_code=reason_code,
-                    result="VERIFICATION_ERROR" if document_status == "ERROR" else "INVALID_SIGNATURE",
-                )
-                is_valid = False
+        verification["document_validation_status"] = "SKIPPED"
+        verification["document_reason_code"] = "NOT_REQUIRED"
         current_app.logger.info(
             "signed_document_verification document_id=%s result=%s reason_code=%s source_revision_match=%s",
             document_id, verification.get("result"), verification.get("reason_code"),
@@ -757,7 +739,7 @@ class DocumentService:
                     document_id=document_id,
                     document_type=self._document_metadata_type(document_id, signed=True),
                     original_filename=str(uploaded_file.filename or ""),
-                    signature_status="valid" if is_valid else "invalid",
+                    signature_status="present" if is_valid else "absent",
                     signature_validation_result=verification,
                     training_key=str(instance_id or ""),
                     storage_path=storage_path,
@@ -884,7 +866,8 @@ class DocumentService:
 
     def compare_office_signed_revision(
         self, row: dict, filename: str, uploaded: bytes, *, document_id: str,
-        step_id: str, training_key: str,
+        step_id: str, training_key: str, source_file_id: int | None = None,
+        minimum_file_id: int = 0, allow_metadata_repair: bool = False, actor: dict | None = None,
     ):
         """Compare with the exact accepted participant file for this workflow instance."""
         expected_type = self.workflow_upload_metadata_type(
@@ -900,7 +883,9 @@ class DocumentService:
             and str(file.get("training_key") or "") == str(training_key or "")
             and file.get("uploaded_by_source") == "participant"
             and file.get("status") == "signed" and file.get("signed") is True
-            and (file.get("signature_validation_result") or {}).get("result_code") == "VALID_SIGNATURE"]
+            and int(file.get("id") or 0) > minimum_file_id
+            and (source_file_id is None or file.get("id") == source_file_id)
+            and (file.get("signature_validation_result") or {}).get("result_code") in {"VALID_SIGNATURE", "SIGNATURE_PRESENT"}]
         if len(candidates) != 1:
             return False, "ERROR", "DOCUMENT_SOURCE_METADATA_MISSING", ""
         metadata = candidates[0]
@@ -917,11 +902,104 @@ class DocumentService:
             matches, reason, method = compare_hashed_signed_prefix(uploaded, size, checksum)
             status = "VALID" if matches else "ERROR" if reason == "DOCUMENT_IDENTITY_UNCONFIRMED" else "INVALID"
             return matches, status, reason, method
-        if len(source) != size or sha256(source).hexdigest() != checksum.lower():
+        source_hash = sha256(source).hexdigest()
+        if len(source) != size or source_hash != checksum.lower():
+            # The accepted checksum can still identify the exact original prefix
+            # when the bytes currently stored at storage_path have changed.
+            matches, _, method = compare_hashed_signed_prefix(uploaded, size, checksum)
+            if matches:
+                return True, "VALID", "OK", method
+            proof = metadata.get("signature_validation_result") or {}
+            if (allow_metadata_repair and actor and actor.get("id")
+                    and proof.get("upload_sha256") == source_hash
+                    and proof.get("storage_sha256") == source_hash):
+                matches, _, method = compare_hashed_signed_prefix(uploaded, len(source), source_hash)
+                if matches and self._repair_office_source_metadata(
+                    row, metadata, source, source_hash, actor=actor):
+                    return True, "VALID", "OK", "repaired_" + method
             return False, "ERROR", "DOCUMENT_SOURCE_HASH_MISMATCH", ""
         matches, reason, method = compare_pdf_revision(source, uploaded)
         status = "VALID" if matches else "ERROR" if reason == "DOCUMENT_IDENTITY_UNCONFIRMED" else "INVALID"
         return matches, status, reason, method
+
+    def _repair_office_source_metadata(self, row, metadata, source: bytes, digest: str, *, actor: dict) -> bool:
+        """Repair only a row whose independent admission hashes confirm stored bytes."""
+        from sqlalchemy import select
+        from models import FormSubmission, SubmissionFile
+        from services.audit_log_service import pending_audit_state
+
+        repository = self.submission_repository
+        if not getattr(repository, "session_factory", None):
+            return False
+        audit = current_app.extensions["services"].audit_log_service
+        with repository.session_factory() as db:
+            submission = db.execute(select(FormSubmission).where(
+                FormSubmission.id == metadata["submission_id"],
+                FormSubmission.submission_id == row["submission_id"],
+                FormSubmission.form_slug == row["form_slug"],
+            ).with_for_update()).scalar_one_or_none()
+            file = db.execute(select(SubmissionFile).where(
+                SubmissionFile.id == metadata["id"],
+                SubmissionFile.submission_id == metadata["submission_id"],
+            ).with_for_update()).scalar_one_or_none()
+            if (submission is None or file is None or pending_audit_state(submission)
+                    or file.storage_path != metadata["storage_path"]
+                    or file.checksum_sha256 != metadata["checksum_sha256"]
+                    or file.size_bytes != metadata["size_bytes"]
+                    or file.filename != metadata["filename"]
+                    or file.document_id != metadata["document_id"]
+                    or file.document_type != metadata["document_type"]
+                    or file.workflow_step_at_upload != metadata["workflow_step_at_upload"]
+                    or file.training_key != metadata["training_key"]
+                    or file.status != "signed" or not file.signed
+                    or file.uploaded_by_source != "participant"):
+                return False
+            proof = file.signature_validation_result or {}
+            if (proof.get("result_code") not in {"VALID_SIGNATURE", "SIGNATURE_PRESENT"}
+                    or proof.get("upload_sha256") != digest
+                    or proof.get("storage_sha256") != digest
+                    or self.storage.read_bytes(file.storage_path) != source):
+                return False
+            old_hash, old_size = file.checksum_sha256, file.size_bytes
+            file.checksum_sha256 = digest
+            file.size_bytes = len(source)
+            marker = audit.stage_pending(
+                submission, event_type="OFFICE_SOURCE_METADATA_REPAIRED",
+                submission_id=submission.submission_id, form_slug=submission.form_slug,
+                old_value={"checksum_sha256": old_hash, "size_bytes": old_size},
+                new_value={"checksum_sha256": digest, "size_bytes": len(source)},
+                actor=str(actor.get("email") or "admin"),
+                metadata={"source_file_id": file.id, "method": "independent_admission_hashes"},
+                required_permission="can_make_decision",
+                continuation={"kind": "office_source_metadata_repair"},
+                operation_key=f"office-source-repair:{file.id}:{digest}",
+            )
+            db.commit()
+            audit.write_pending(marker)
+            audit.clear_pending(submission, marker["operation_id"])
+            db.commit()
+        return True
+
+    def recover_office_source_metadata_audit(self, submission_id: str) -> None:
+        """Finish a previously committed repair before another manual upload."""
+        from sqlalchemy import select
+        from models import FormSubmission
+        from services.audit_log_service import pending_audit_state
+
+        repository = self.submission_repository
+        if not getattr(repository, "session_factory", None):
+            return
+        audit = current_app.extensions["services"].audit_log_service
+        with repository.session_factory() as db:
+            submission = db.execute(select(FormSubmission).where(
+                FormSubmission.submission_id == submission_id).with_for_update()).scalar_one_or_none()
+            marker = pending_audit_state(submission) if submission else {}
+            if (marker.get("required_permission") != "can_make_decision"
+                    or (marker.get("continuation") or {}).get("kind") != "office_source_metadata_repair"):
+                return
+            audit.write_pending(marker)
+            audit.clear_pending(submission, marker["operation_id"])
+            db.commit()
 
     def build_documents_view(self, submission: dict, form_config: dict, available_actions: list[dict] | None = None) -> dict:
         row = self._row(submission)

@@ -11,6 +11,7 @@ from werkzeug.datastructures import FileStorage, MultiDict
 from models import Base, FormSubmission, SubmissionFile
 from repositories.submission_repository import PostgresSubmissionRepository
 from services.submission_attachment_service import SubmissionAttachmentService
+from test_signature_verifier import signed_pdf_factory
 from validators.form_config_validator import FormConfigValidator
 from form_loader import evaluate_visible_if, normalize_form_definition
 
@@ -91,6 +92,24 @@ def test_pdf_security_size_empty_count_and_path_traversal():
     two = MultiDict([("certificate", upload("one.pdf")), ("certificate", upload("two.pdf"))])
     assert "certificate" in service.validate_uploads(config(max_files=1), {}, two)[1]
     assert service.validate_uploads(config(max_files=2), {}, MultiDict([("certificate", upload("one.pdf")), ("certificate", upload("two.pdf"))]))[1] == {}
+
+
+def test_attachment_signature_field_uses_presence_only(signed_pdf_factory):
+    from pypdf import PdfWriter
+
+    service, _, _ = service_with_database()
+    source = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(source)
+    signed = signed_pdf_factory(source.getvalue(), 'other')
+    required = config(verify_electronic_signature=True)
+    prepared, errors = service.validate_uploads(
+        required, {}, MultiDict([('certificate', upload(content=signed))]))
+    assert len(prepared) == 1 and not errors
+    prepared, errors = service.validate_uploads(
+        required, {}, MultiDict([('certificate', upload(content=source.getvalue()))]))
+    assert not prepared and 'certificate' in errors
 
 
 def test_storage_sha256_and_attachment_versions_are_preserved():
@@ -351,7 +370,10 @@ def test_public_submit_accepts_multipart_attachment(client, app, form_definition
         }
     )
     page = client.get("/form/formularz_zgloszeniowy").get_data(as_text=True)
-    csrf_token = page.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    import re
+    match = re.search(r'name="csrf_token"\s+value="([^"]+)"', page)
+    assert match, "Nie znaleziono tokenu CSRF"
+    csrf_token = match.group(1)
     response = client.post(
         "/submit/formularz_zgloszeniowy",
         data={

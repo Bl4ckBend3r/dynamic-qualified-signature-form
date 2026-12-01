@@ -521,7 +521,8 @@ class FormConfigService:
         normalized.setdefault("kind", "generated_pdf")
         normalized.setdefault("signature_required", True)
         normalized.setdefault("required", True)
-        normalized.setdefault("allowed_signatures", ["mszafir", "qualified", "profil_zaufany"])
+        # Legacy allowed_signatures may remain in published definitions for audit.
+        # The verifier applies one technical admission rule to every form.
         if document_id == "training_agreement":
             normalized.setdefault("repeat_over", "selected_trainings")
             normalized.setdefault("repeat_item_alias", "training")

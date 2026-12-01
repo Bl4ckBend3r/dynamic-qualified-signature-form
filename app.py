@@ -1,4 +1,9 @@
 from __future__ import annotations
+import sys
+
+if sys.platform == "win32":
+    import truststore
+    truststore.inject_into_ssl()
 
 import os
 from pathlib import Path

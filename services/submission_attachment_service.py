@@ -131,7 +131,7 @@ class SubmissionAttachmentService:
                 if bool(field.get("verify_electronic_signature", False)):
                     if detected_mime != "application/pdf":
                         errors[key] = (
-                            "Weryfikacja podpisu elektronicznego jest dostępna wyłącznie dla plików PDF."
+                            "Detekcja podpisu elektronicznego jest dostępna wyłącznie dla plików PDF."
                         )
                         break
 
@@ -140,8 +140,7 @@ class SubmissionAttachmentService:
                         signature_result = signature_verification_result(verification)
                     except Exception:
                         errors[key] = (
-                            "Nie udało się zweryfikować podpisu elektronicznego. "
-                            "Spróbuj ponownie później."
+                            "Nie udało się odczytać struktury podpisu PDF."
                         )
                         break
 
@@ -149,25 +148,15 @@ class SubmissionAttachmentService:
                         "NO_SIGNATURE": (
                             "Plik PDF nie zawiera podpisu elektronicznego."
                         ),
-                        "INVALID_SIGNATURE": (
-                            "Podpis elektroniczny pliku jest nieprawidłowy."
-                        ),
-                        "UNSUPPORTED_SIGNATURE": (
-                            "Format podpisu elektronicznego nie jest obsługiwany."
-                        ),
-                        "SIGNATURE_TYPE_NOT_ALLOWED": (
-                            "Typ podpisu elektronicznego nie jest dozwolony."
-                        ),
                         "VERIFICATION_ERROR": (
-                            "Nie można potwierdzić poprawności podpisu elektronicznego. "
-                            "Spróbuj ponownie później."
+                            "Nie udało się odczytać struktury podpisu PDF."
                         ),
                     }
 
-                    if signature_result != "VALID_SIGNATURE":
+                    if signature_result != "SIGNATURE_PRESENT":
                         errors[key] = signature_errors.get(
                             signature_result,
-                            "Nie udało się potwierdzić poprawności podpisu elektronicznego.",
+                            "Nie wykryto wypełnionego pola podpisu PDF.",
                         )
                         break
 

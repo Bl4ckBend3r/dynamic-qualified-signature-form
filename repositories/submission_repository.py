@@ -729,13 +729,46 @@ class PostgresSubmissionRepository(SubmissionRepository):
             if not submission:
                 return False
 
-            existing = session.execute(
+            if metadata.get("status") == "superseded" and metadata.get("id") is not None:
+                existing = session.execute(
+                    select(SubmissionFile)
+                    .where(SubmissionFile.id == metadata["id"])
+                    .where(SubmissionFile.submission_id == submission.id)
+                    .where(SubmissionFile.filename == str(metadata.get("filename") or ""))
+                    .where(SubmissionFile.document_id == str(metadata.get("document_id") or ""))
+                    .with_for_update()
+                ).scalar_one_or_none()
+
+                if existing is None:
+                    return False
+
+                existing.status = "superseded"
+                session.commit()
+                logger.info(
+                    "SubmissionFile superseded public_submission_id=%s file_id=%s",
+                    wanted,
+                    metadata["id"],
+                )
+                return True
+
+            matches = session.execute(
                 select(SubmissionFile)
                 .where(SubmissionFile.submission_id == submission.id)
                 .where(SubmissionFile.filename == str(metadata.get("filename") or ""))
                 .where(SubmissionFile.document_id == str(metadata.get("document_id") or ""))
+                .where(SubmissionFile.document_type == str(metadata.get("document_type") or ""))
+                .where(SubmissionFile.workflow_step_at_upload == str(metadata.get("workflow_step_at_upload") or ""))
+                .where(SubmissionFile.training_key == str(metadata.get("training_key") or ""))
+                .where(SubmissionFile.uploaded_by_source == str(metadata.get("uploaded_by_source") or ""))
+                .where(SubmissionFile.storage_path == str(metadata.get("storage_path") or ""))
+                .where(SubmissionFile.checksum_sha256 == str(metadata.get("checksum_sha256") or ""))
+                .where(SubmissionFile.status == str(metadata.get("status") or "uploaded"))
                 .where(SubmissionFile.signed == bool(metadata.get("signed", False)))
-            ).scalar_one_or_none()
+            ).scalars().all()
+            if len(matches) > 1:
+                logger.error("Ambiguous SubmissionFile metadata for public_submission_id=%s", wanted)
+                return False
+            existing = matches[0] if matches else None
             file_row = existing or SubmissionFile(
                 submission_id=submission.id,
                 public_submission_id=submission.submission_id,

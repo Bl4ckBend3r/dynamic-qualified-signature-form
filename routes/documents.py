@@ -612,7 +612,7 @@ def upload_signed_declaration(slug: str, submission_id: str):
         elif not result["is_valid"]:
             flash("Podpis deklaracji nie jest dopuszczalnym podpisem mSzafir ani Profilem Zaufanym.", "error")
         else:
-            flash("Deklaracja została podpisana i poprawnie zweryfikowana.", "success")
+            flash("Wykryto podpis elektroniczny w deklaracji.", "success")
             token = access.credential
             if token and _open_training_selection_stage(submission_id, slug):
                 return redirect(
@@ -1023,7 +1023,7 @@ def upload_signed_pdf(slug: str, submission_id: str):
         flash(str(exc), "error")
     except Exception as exc:
         logger.exception("Błąd uploadu podpisanego PDF: %s", exc)
-        flash("Wystąpił błąd podczas wgrywania lub weryfikacji podpisu.", "error")
+        flash("Wystąpił błąd podczas wgrywania lub odczytu podpisu PDF.", "error")
     return redirect(url_for("documents.show_result", slug=slug, submission_id=submission_id, token=access.credential))
 
 

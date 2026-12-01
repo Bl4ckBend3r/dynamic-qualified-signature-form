@@ -128,6 +128,85 @@ class WorkflowService:
         self.document_service = document_service
         self._driving = set()
 
+    def manual_change_stage(self, db, submission: FormSubmission, definition: dict, *,
+                            target_step: str, reason: str, actor):
+        """Persist an administrator override without executing workflow actions."""
+        if not getattr(actor, "id", None):
+            raise WorkflowTransitionError("Zmiana etapu wymaga zalogowanego administratora.")
+        reason = str(reason or "").strip()
+        if not reason:
+            raise WorkflowTransitionError("Powód zmiany etapu jest wymagany.")
+        if len(reason) > 5000:
+            raise WorkflowTransitionError("Powód zmiany etapu jest zbyt długi.")
+        if self.audit_log_service is None:
+            raise WorkflowTransitionError("Zmiana etapu wymaga obowiązkowego audytu.")
+        self.audit_log_service.require_no_pending(submission)
+        if submission.form_version_id:
+            version = db.get(FormVersion, submission.form_version_id)
+            if version is None or version.form.slug != submission.form_slug:
+                raise WorkflowTransitionError("Nieprawidłowa wersja workflow zgłoszenia.")
+            definition = version.definition_json or {}
+        steps = {str(step.get("id") or ""): step for step in
+                 ((definition.get("workflow") or {}).get("steps") or [])
+                 if isinstance(step, Mapping) and step.get("id") and step.get("active", True) is not False}
+        target_step = str(target_step or "").strip()
+        target = steps.get(target_step)
+        if target is None:
+            raise WorkflowTransitionError("Wybierz aktywny etap z workflow tej wersji formularza.")
+        old_step = str(submission.workflow_step or submission.workflow_stage or "")
+        if target_step == old_step:
+            raise WorkflowTransitionError("Wybierz etap inny niż aktualny.")
+        target_status = str(target.get("status") or target.get("status_code") or "").strip()
+        if not target_status:
+            raise WorkflowTransitionError("Wybrany etap nie ma skonfigurowanego statusu.")
+        old_status = str(submission.process_status or "")
+        now = datetime.now(timezone.utc)
+        submission.workflow_step = target_step
+        submission.workflow_stage = target_step
+        submission.process_status = target_status
+        if not submission.legacy_process_status:
+            submission.legacy_process_status = old_status
+        outcome = final_outcome_for_status(target_status)
+        if (target.get("final") or target.get("stage_type") == "final") and outcome == FinalOutcome.ACTIVE:
+            outcome = FinalOutcome.COMPLETED
+        submission.final_outcome = outcome.value
+        submission.updated_at = now
+        from models import SubmissionStepDeadline
+        for deadline in db.execute(select(SubmissionStepDeadline).where(
+            SubmissionStepDeadline.submission_id == submission.id,
+            SubmissionStepDeadline.status == "active",
+        )).scalars():
+            deadline.status = "completed"
+            deadline.completed_at = now
+        data = dict(submission.data_json or {})
+        data.pop("_form_version_reconciliation", None)
+        upgrade = dict(data.get("_form_version_upgrade") or {})
+        upgrade.pop("workflow_reconciliation", None)
+        if upgrade:
+            data["_form_version_upgrade"] = upgrade
+        submission.data_json = data
+        db.add(SubmissionWorkflowEvent(
+            submission_id=submission.id, public_submission_id=submission.submission_id,
+            form_slug=submission.form_slug, previous_status=old_status,
+            new_status=target_status, previous_step=old_step, new_step=target_step,
+            actor_id=actor.id, actor_email=str(getattr(actor, "email", "") or ""),
+            actor_role=str(getattr(actor, "role", "") or "admin"),
+            reason=reason, source="manual_stage_change", created_at=now,
+            side_effects={"workflow_actions_executed": False, "documents_changed": False},
+        ))
+        db.flush()
+        return self.audit_log_service.stage_pending(
+            submission, event_type="WORKFLOW_STAGE_CHANGED_MANUALLY",
+            submission_id=submission.submission_id, form_slug=submission.form_slug,
+            old_value={"step": old_step, "status": old_status},
+            new_value={"step": target_step, "status": target_status},
+            actor=str(getattr(actor, "email", "") or "admin"),
+            metadata={"reason": reason, "actor_id": actor.id,
+                      "workflow_actions_executed": False},
+            required_permission="can_edit_workflow",
+            operation_key=f"manual-stage:{submission.id}:{old_step}:{target_step}:{now.isoformat()}",
+        )
+
     @staticmethod
     def _decision_requires_complete_data(submission, decision_code: str) -> bool:
         has_upgrade = bool((submission.data_json or {}).get("_form_version_upgrade"))

@@ -178,6 +178,11 @@ class SubmissionService:
         except Exception:
             self.compliance_service.remove_incomplete_submission(submission_id)
             raise
+        if attachments:
+            submission = self.submission_repository.get_by_id(submission_id)
+            if not submission:
+                raise RuntimeError("Nie znaleziono zgłoszenia po zapisaniu załączników.")
+
         self._prepare_pdf_generation_retry(
             submission,
             pdf_filename=pdf_filename,

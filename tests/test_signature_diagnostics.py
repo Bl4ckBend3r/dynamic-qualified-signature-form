@@ -71,7 +71,7 @@ def test_diagnostic_confirms_signed_attributes_and_signer_certificate(signed_pdf
     )
 
     signature = report["signatures"][0]
-    assert report["provider_allowed"] is True
+    assert report["provider_allowed"] is None
     assert report["original_comparison"]["identical"] is True
     assert signature["byte_range_digest_matches_message_digest"] is True
     assert signature["sid_matches_signer_certificate"] is True
@@ -157,7 +157,7 @@ def test_diagnostic_rejects_bad_signature_value_even_when_message_digest_matches
 
     signature = report["signatures"][0]
     assert report["detected_signature_type"] == "profil_zaufany"
-    assert report["provider_allowed"] is True
+    assert report["provider_allowed"] is None
     assert report["reason_code"] == "SIGNATURE_CRYPTOGRAPHIC_FAILURE"
     assert report["conclusion"] == "CMS_SIGNATURE_VALUE_INVALID"
     assert signature["byte_range_digest_matches_message_digest"] is True

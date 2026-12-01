@@ -72,7 +72,7 @@ class SignedDocumentService:
         update_target: dict | None,
     ) -> dict[str, Any]:
         signature_type = verification.get("signature_type") or "unknown"
-        signature_error = "" if is_valid else verification.get("reason", "Niepoprawny podpis dokumentu.")
+        signature_error = "" if is_valid else verification.get("reason", "Nie wykryto podpisu dokumentu.")
 
         if document_id == "declaration":
             return {

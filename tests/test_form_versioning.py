@@ -42,6 +42,14 @@ def _valid_pdf_bytes() -> bytes:
     return output.getvalue()
 
 
+def test_legacy_signature_allowlist_change_does_not_require_new_document_signature():
+    old = {"id": "declaration", "kind": "generated_pdf",
+           "template_html": "<p>Document</p>", "allowed_signatures": ["mszafir"]}
+    current = {**old, "allowed_signatures": ["profil_zaufany"]}
+
+    assert not FormVersionService._document_signing_config_changed(old, current)
+
+
 def _definition(field_name: str = "email", title: str = "Formularz") -> dict:
     return {
         "title": title,

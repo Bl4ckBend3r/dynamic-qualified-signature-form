@@ -1301,23 +1301,13 @@ class FormVersionService:
         from services.documents.document_workflow_service import document_policy
         policy = document_policy({}, document)
         return {key: document.get(key) for key in ("kind", "template_source", "template_html", "template",
-            "template_metadata", "builder_active_document", "builder_document", "fields", "allowed_signatures")} | {"lifecycle": {key: policy[key] for key in
+            "template_metadata", "builder_active_document", "builder_document", "fields")} | {"lifecycle": {key: policy[key] for key in
             ("generate", "upload_required", "participant_signature", "office_signature")}}
 
     @staticmethod
     def _document_signing_config_changed(previous, current):
-        old_config = FormVersionService._document_signing_config(previous)
-        new_config = FormVersionService._document_signing_config(current)
-
-        old_allowed = set(old_config.pop("allowed_signatures", []) or [])
-        new_allowed = set(new_config.pop("allowed_signatures", []) or [])
-
-        if old_config != new_config:
-            return True
-
-        # Rozszerzenie listy dopuszczalnych podpisów nie zmienia
-        # treści dokumentu i nie może wymuszać ponownego podpisania.
-        return not old_allowed.issubset(new_allowed)
+        return (FormVersionService._document_signing_config(previous)
+                != FormVersionService._document_signing_config(current))
 
     def missing_fields_form_definition(
         self,

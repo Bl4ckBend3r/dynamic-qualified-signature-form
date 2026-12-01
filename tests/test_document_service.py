@@ -1,9 +1,14 @@
 import json
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
 from flask import Flask, render_template_string
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
+from models import Base, FormSubmission, SubmissionFile
+from services.audit_log_service import AuditLogService
 from services.document_service import DocumentService, normalize_selected_items
 from services.document_naming_service import resolve_pdf_storage_path
 from testing_support import InMemoryStorage
@@ -234,3 +239,128 @@ def test_production_template_resolution_uses_builder_inline_run_renderer(documen
         '<strong><em><span class="document-text-underline">'
         f"{phrase}</span></em></strong>"
     ) in template
+
+
+def test_manual_office_comparison_repairs_only_independently_proven_source(monkeypatch):
+    import services.document_service as module
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    source = b"%PDF-1.7 accepted participant revision"
+    final = source + b"\nsecond signed revision"
+    digest = sha256(source).hexdigest()
+    path = "output/form/participant/accepted.pdf"
+    stored = {path: source}
+    events = []
+    app = Flask(__name__)
+    app.extensions["services"] = SimpleNamespace(audit_log_service=AuditLogService(
+        SimpleNamespace(append=lambda entry: events.append(entry))))
+    monkeypatch.setattr(module, "compare_hashed_signed_prefix", lambda payload, size, checksum: (
+        (True, "OK", "hashed_incremental_signature")
+        if sha256(payload[:size]).hexdigest() == checksum and size < len(payload)
+        else (False, "DOCUMENT_SOURCE_HASH_MISMATCH", "")))
+    with Session(engine) as db:
+        submission = FormSubmission(submission_id="public-1", form_slug="form", form_name="Form")
+        db.add(submission)
+        db.flush()
+        file = SubmissionFile(
+            submission_id=submission.id, public_submission_id=submission.submission_id,
+            form_slug="form", document_id="agreement", document_type="signed_agreement",
+            filename="accepted.pdf", storage_path=path, training_key="training-a",
+            workflow_step_at_upload="paper", uploaded_by_source="participant",
+            signed=True, status="signed", size_bytes=len(source), checksum_sha256="0" * 64,
+            signature_validation_result={"result_code": "VALID_SIGNATURE",
+                                         "upload_sha256": digest, "storage_sha256": digest},
+        )
+        db.add(file)
+        db.commit()
+        source_id, submission_pk = file.id, submission.id
+
+    def files(_):
+        with Session(engine) as db:
+            item = db.get(SubmissionFile, source_id)
+            return [{column.name: getattr(item, column.name) for column in item.__table__.columns}]
+
+    service = DocumentService(
+        storage=SimpleNamespace(read_bytes=lambda key: stored[key]),
+        submission_repository=SimpleNamespace(session_factory=lambda: Session(engine)),
+        submission_document_service=SimpleNamespace(list_documents=files),
+    )
+    row = {"id": submission_pk, "submission_id": "public-1", "form_slug": "form"}
+    options = dict(document_id="agreement", step_id="paper", training_key="training-a",
+                   source_file_id=source_id, allow_metadata_repair=True,
+                   actor={"id": 7, "email": "admin@example.org"})
+    with app.app_context():
+        assert service.compare_office_signed_revision(row, "accepted.pdf", final, **options) == (
+            True, "VALID", "OK", "repaired_hashed_incremental_signature")
+        assert service.compare_office_signed_revision(
+            row, "accepted.pdf", final, **{**options, "training_key": "training-b"})[:3] == (
+                False, "ERROR", "DOCUMENT_SOURCE_METADATA_MISSING")
+    with Session(engine) as db:
+        item = db.get(SubmissionFile, source_id)
+        assert item.checksum_sha256 == digest and item.size_bytes == len(source)
+        assert "_audit_pending" not in (db.get(FormSubmission, submission_pk).data_json or {})
+    assert [event["event_type"] for event in events] == ["OFFICE_SOURCE_METADATA_REPAIRED"]
+
+
+def test_manual_office_comparison_rejects_unproven_hash_and_uses_saved_hash_prefix(monkeypatch):
+    import services.document_service as module
+
+    source = b"%PDF-1.7 original participant"
+    final = source + b"\noffice revision"
+    digest = sha256(source).hexdigest()
+    candidate = dict(id=1, submission_id=3, public_submission_id="public-1", form_slug="form",
+        filename="accepted.pdf", document_id="agreement", document_type="signed_agreement",
+        workflow_step_at_upload="paper", training_key="training-a", uploaded_by_source="participant",
+        status="signed", signed=True, storage_path="path", size_bytes=len(source),
+        checksum_sha256="0" * 64, signature_validation_result={"result_code": "VALID_SIGNATURE"})
+    storage = SimpleNamespace(read_bytes=lambda _: source)
+    service = DocumentService(storage=storage,
+        submission_document_service=SimpleNamespace(list_documents=lambda _: [candidate]))
+    monkeypatch.setattr(module, "compare_hashed_signed_prefix", lambda payload, size, checksum: (
+        (True, "OK", "hashed_incremental_signature")
+        if sha256(payload[:size]).hexdigest() == checksum and size < len(payload)
+        else (False, "DOCUMENT_SOURCE_HASH_MISMATCH", "")))
+    row = {"id": 3, "submission_id": "public-1", "form_slug": "form"}
+    options = dict(document_id="agreement", step_id="paper", training_key="training-a",
+                   allow_metadata_repair=True, actor={"id": 7})
+    assert service.compare_office_signed_revision(row, "accepted.pdf", final, **options)[:3] == (
+        False, "ERROR", "DOCUMENT_SOURCE_HASH_MISMATCH")
+    candidate["checksum_sha256"] = digest
+    storage.read_bytes = lambda _: b"%PDF-1.7 other revision"
+    assert service.compare_office_signed_revision(row, "accepted.pdf", final, **options) == (
+        True, "VALID", "OK", "hashed_incremental_signature")
+    assert service.compare_office_signed_revision(row, "accepted.pdf", b"%PDF-1.7 unrelated", **options)[:3] == (
+        False, "ERROR", "DOCUMENT_SOURCE_HASH_MISMATCH")
+
+
+def test_manual_office_comparison_requires_exact_source_id_when_revisions_share_name(monkeypatch):
+    import services.document_service as module
+
+    older = b"%PDF-1.7 older"
+    current = b"%PDF-1.7 current"
+    records = []
+    for file_id, content in ((4, older), (9, current)):
+        records.append(dict(id=file_id, submission_id=3, public_submission_id="public-1",
+            form_slug="form", filename="same.pdf", document_id="agreement",
+            document_type="signed_agreement", workflow_step_at_upload="paper",
+            training_key="training-a", uploaded_by_source="participant", status="signed",
+            signed=True, storage_path=f"path/{file_id}", size_bytes=len(content),
+            checksum_sha256=sha256(content).hexdigest(),
+            signature_validation_result={"result_code": "VALID_SIGNATURE"}))
+    service = DocumentService(
+        storage=SimpleNamespace(read_bytes=lambda path: {"path/4": older, "path/9": current}[path]),
+        submission_document_service=SimpleNamespace(list_documents=lambda _: records))
+    monkeypatch.setattr(module, "compare_pdf_revision", lambda source, final: (
+        (True, "OK", "incremental_bytes_and_pdf") if final.startswith(source)
+        else (False, "DOCUMENT_REVISION_MISMATCH", "")))
+    row = {"id": 3, "submission_id": "public-1", "form_slug": "form"}
+    options = dict(document_id="agreement", step_id="paper", training_key="training-a")
+    assert service.compare_office_signed_revision(row, "same.pdf", current + b" office", **options)[:3] == (
+        False, "ERROR", "DOCUMENT_SOURCE_METADATA_MISSING")
+    assert service.compare_office_signed_revision(
+        row, "same.pdf", current + b" office", source_file_id=9, **options)[:3] == (
+            True, "VALID", "OK")
+    assert service.compare_office_signed_revision(
+        row, "same.pdf", current + b" office", source_file_id=4, **options)[:3] == (
+            False, "INVALID", "DOCUMENT_REVISION_MISMATCH")

@@ -1,4 +1,4 @@
-from signature_verifier import _build_default_result, _classify_signature, _match_any, verify_signed_pdf
+from signature_verifier import _verify_signed_pdf_legacy, _build_default_result, _classify_signature, _match_any, verify_signed_pdf
 import pytest
 
 
@@ -140,7 +140,9 @@ def signed_pdf_factory(tmp_path, monkeypatch):
         key = (ec.generate_private_key(ec.SECP256R1()) if key_kind == 'ecdsa'
                else rsa.generate_private_key(public_exponent=65537, key_size=2048))
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,
-            {'mszafir': 'TEST COPE SZAFIR', 'profil_zaufany': 'TEST Profil Zaufany', 'qualified_other': 'TEST EUROCERT'}[provider])])
+            {'mszafir': 'TEST COPE SZAFIR', 'profil_zaufany': 'TEST Profil Zaufany',
+             'qualified_other': 'TEST EUROCERT', 'other': 'TEST Unknown Provider',
+             'personal': 'TEST Podpis Osobisty'}[provider])])
         now = datetime.now(timezone.utc)
         issuer_key = key
         issuer_name = subject
@@ -194,11 +196,108 @@ def signed_pdf_factory(tmp_path, monkeypatch):
     return sign
 
 
+@pytest.mark.parametrize('provider', ['mszafir', 'qualified_other', 'personal', 'other', 'profil_zaufany'])
+def test_signature_presence_ignores_provider_and_certificate(signed_pdf_factory, tmp_path, provider):
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from signature_verifier import signature_verification_result
+
+    source = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(source)
+    signed = signed_pdf_factory(source.getvalue(), provider)
+    path = tmp_path / 'signed.pdf'
+    path.write_bytes(signed)
+    result = verify_signed_pdf(path)
+    assert result['result'] == signature_verification_result(result) == 'SIGNATURE_PRESENT'
+    assert result['cryptographic_valid'] is None
+    assert result['certificate_chain_valid'] is None
+
+
+def test_signature_presence_rejects_empty_field_and_unreadable_pdf(tmp_path):
+    from pyhanko.sign.fields import SigFieldSpec, append_signature_field
+    from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+    from pypdf import PdfWriter
+    from io import BytesIO
+
+    source = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(source)
+    unsigned = tmp_path / 'unsigned.pdf'
+    unsigned.write_bytes(source.getvalue())
+    assert verify_signed_pdf(unsigned)['result'] == 'NO_SIGNATURE'
+    with unsigned.open('rb') as stream:
+        output = BytesIO()
+        incremental = IncrementalPdfFileWriter(stream)
+        append_signature_field(incremental, SigFieldSpec('Empty'))
+        incremental.write(output)
+    unsigned.write_bytes(output.getvalue())
+    assert verify_signed_pdf(unsigned)['result'] == 'NO_SIGNATURE'
+    unsigned.write_bytes(b'%PDF-1.7\ntruncated')
+    assert verify_signed_pdf(unsigned)['result'] == 'VERIFICATION_ERROR'
+
+
+def test_signature_presence_requires_structural_byte_range(signed_pdf_factory, tmp_path):
+    from io import BytesIO
+    from pypdf import PdfWriter
+
+    source = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(source)
+    signed = signed_pdf_factory(source.getvalue(), 'other')
+    assert b'/ByteRange' in signed
+    path = tmp_path / 'bad-range.pdf'
+    path.write_bytes(signed.replace(b'/ByteRange', b'/BadRangeX', 1))
+    assert verify_signed_pdf(path)['result'] == 'NO_SIGNATURE'
+
+
+def test_document_signing_service_uses_presence_result(signed_pdf_factory, tmp_path):
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from services.documents.document_signing_service import DocumentSigningService
+
+    source = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(source)
+    signed = signed_pdf_factory(source.getvalue(), 'personal')
+    service = DocumentSigningService()
+    assert service.verify_uploaded_pdf(signed, tmp_path)['result'] == 'SIGNATURE_PRESENT'
+    assert service.verify_uploaded_pdf(source.getvalue(), tmp_path)['result'] == 'NO_SIGNATURE'
+
+
+def test_signature_presence_does_not_validate_cms_or_require_signature_count(signed_pdf_factory, tmp_path):
+    import re
+    from io import BytesIO
+    from pypdf import PdfWriter
+
+    source = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(source)
+    first = signed_pdf_factory(source.getvalue(), 'other', field_name='First')
+    contents = re.search(rb'/Contents\s*<([0-9a-fA-F]+)>', first)
+    assert contents
+    changed = bytearray(first)
+    offset = contents.start(1) + 20
+    changed[offset] = ord('0') if changed[offset] != ord('0') else ord('1')
+    path = tmp_path / 'changed-cms.pdf'
+    path.write_bytes(changed)
+    assert verify_signed_pdf(path)['result'] == 'SIGNATURE_PRESENT'
+
+    second = signed_pdf_factory(first, 'personal', field_name='Second')
+    path.write_bytes(second)
+    assert verify_signed_pdf(path)['result'] == 'SIGNATURE_PRESENT'
+
+
 @pytest.mark.parametrize('provider', ['mszafir'])
 def test_real_signed_pdf_valid_and_tampered(signed_pdf_factory, tmp_path, provider):
     from io import BytesIO
     from pypdf import PdfWriter
-    from signature_verifier import signature_verification_result
+    from signature_verifier import _legacy_signature_verification_result
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
     writer.add_metadata({'/Title': 'Original document'})
@@ -207,7 +306,7 @@ def test_real_signed_pdf_valid_and_tampered(signed_pdf_factory, tmp_path, provid
     signed = signed_pdf_factory(output.getvalue(), provider, field_name='Group.Signature1')
     path = tmp_path / 'signed.pdf'
     path.write_bytes(signed)
-    result = verify_signed_pdf(path)
+    result = _verify_signed_pdf_legacy(path)
     assert result['validation_status'] == 'VALID', result
     assert result['cryptographic_valid'] is True
     assert result['document_integrity_valid'] is True
@@ -218,23 +317,71 @@ def test_real_signed_pdf_valid_and_tampered(signed_pdf_factory, tmp_path, provid
     assert result['signatures'][0]['pkcs7_signature_mechanism']
     assert result['signatures'][0]['signed_attrs_present'] is True
     assert result['signatures'][0]['message_digest_matches'] is True
-    assert signature_verification_result(result, [provider]) == 'VALID_SIGNATURE'
-    assert signature_verification_result(result, []) == 'SIGNATURE_TYPE_NOT_ALLOWED'
+    assert _legacy_signature_verification_result(result, [provider]) == 'VALID_SIGNATURE'
+    assert _legacy_signature_verification_result(result, []) == 'VALID_SIGNATURE'
     # Alter a signed, same-length object without damaging the PDF parser.
     changed = signed.replace(b'/MediaBox [ 0.0 0.0 200 200 ]', b'/MediaBox [ 0.0 0.0 201 200 ]', 1)
     if changed == signed:
         changed = signed.replace(b'200', b'201', 1)
     assert changed != signed
     path.write_bytes(changed)
-    result = verify_signed_pdf(path)
-    assert signature_verification_result(result, [provider]) == 'INVALID_SIGNATURE', result
+    result = _verify_signed_pdf_legacy(path)
+    assert _legacy_signature_verification_result(result, [provider]) == 'INVALID_SIGNATURE', result
     assert result['reason_code'] == 'DOCUMENT_INTEGRITY_FAILURE'
+
+
+@pytest.mark.parametrize('provider', ['mszafir', 'qualified_other', 'personal', 'other'])
+@pytest.mark.parametrize('form_policy', [[], ['profil_zaufany'], ['mszafir']])
+def test_verified_signature_is_accepted_for_every_form_policy(
+    signed_pdf_factory, tmp_path, provider, form_policy
+):
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from signature_verifier import _legacy_signature_verification_result
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    output = BytesIO()
+    writer.write(output)
+    path = tmp_path / 'signed.pdf'
+    path.write_bytes(signed_pdf_factory(output.getvalue(), provider))
+    result = _verify_signed_pdf_legacy(path)
+
+    assert result['signature_count'] == 1
+    assert result['signatures'][0]['trusted'] is True
+    assert _legacy_signature_verification_result(result, form_policy) == 'VALID_SIGNATURE'
+    if provider == 'personal':
+        assert result['signature_type'] == 'personal'
+    if provider == 'other':
+        assert result['signature_type'] == 'unknown'
+
+
+def test_valid_final_signature_covers_pdf_with_invalid_earlier_signature():
+    from signature_verifier import _legacy_signature_verification_result
+
+    valid = dict(integrity_ok=True, cryptographically_valid=True, trusted=True,
+                 revoked=False, docmdp_ok=True, timestamp_status='NOT_PRESENT')
+    invalid = {**valid, 'cryptographically_valid': False}
+    report = dict(validation_status='VALID', is_signed=True,
+                  signatures=[invalid, valid], signature_type='unknown')
+
+    assert _legacy_signature_verification_result(report, []) == 'VALID_SIGNATURE'
+    report['signatures'] = [valid, invalid]
+    assert _legacy_signature_verification_result(report, []) == 'INVALID_SIGNATURE'
+
+
+def test_summary_flags_without_verified_signature_entries_do_not_pass():
+    from signature_verifier import _legacy_signature_verification_result
+
+    report = dict(validation_status='VALID', is_signed=True,
+                  cryptographically_valid=True, integrity_ok=True, trusted=True)
+    assert _legacy_signature_verification_result(report) == 'VERIFICATION_ERROR'
 
 
 def test_verifier_exception_is_technical_error(signed_pdf_factory, monkeypatch, tmp_path):
     from io import BytesIO
     from pypdf import PdfWriter
-    from signature_verifier import signature_verification_result
+    from signature_verifier import _legacy_signature_verification_result
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
     data = BytesIO()
@@ -244,15 +391,15 @@ def test_verifier_exception_is_technical_error(signed_pdf_factory, monkeypatch, 
     def fail(*args, **kwargs):
         raise TimeoutError('Test verifier unavailable')
     monkeypatch.setattr('signature_verifier.validate_pdf_signature', fail)
-    result = verify_signed_pdf(path)
-    assert signature_verification_result(result, ['mszafir']) == 'VERIFICATION_ERROR'
+    result = _verify_signed_pdf_legacy(path)
+    assert _legacy_signature_verification_result(result, ['mszafir']) == 'VERIFICATION_ERROR'
     assert result['validation_status'] == 'ERROR'
 
 
 def test_signed_pdf_without_trust_configuration_is_not_accepted(signed_pdf_factory, monkeypatch, tmp_path):
     from io import BytesIO
     from pypdf import PdfWriter
-    from signature_verifier import signature_verification_result
+    from signature_verifier import _legacy_signature_verification_result
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
     output = BytesIO()
@@ -260,17 +407,17 @@ def test_signed_pdf_without_trust_configuration_is_not_accepted(signed_pdf_facto
     path = tmp_path / 'unknown-root.pdf'
     path.write_bytes(signed_pdf_factory(output.getvalue()))
     monkeypatch.delenv('SIGNATURE_TRUST_ROOTS')
-    result = verify_signed_pdf(path)
+    result = _verify_signed_pdf_legacy(path)
     assert result['reason_code'] == 'CERTIFICATE_TRUST_CONFIGURATION_MISSING'
     assert result['cryptographic_valid'] is None
     assert result['certificate_chain_valid'] is None
-    assert signature_verification_result(result, ['mszafir']) == 'VERIFICATION_ERROR'
+    assert _legacy_signature_verification_result(result, ['mszafir']) == 'VERIFICATION_ERROR'
 
 
 def test_trust_store_failure_preserves_signature_detection(signed_pdf_factory, monkeypatch, tmp_path):
     from io import BytesIO
     from pypdf import PdfWriter
-    from signature_verifier import signature_verification_result
+    from signature_verifier import _legacy_signature_verification_result
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
     output = BytesIO()
@@ -282,10 +429,10 @@ def test_trust_store_failure_preserves_signature_detection(signed_pdf_factory, m
         raise OSError('Test trust store unavailable')
 
     monkeypatch.setattr('signature_verifier._validation_context', fail)
-    result = verify_signed_pdf(path)
+    result = _verify_signed_pdf_legacy(path)
     assert result['is_signed'] and result['signature_count'] == 1
     assert result['reason_code'] == 'TRUST_CONTEXT_ERROR'
-    assert signature_verification_result(result, ['mszafir']) == 'VERIFICATION_ERROR'
+    assert _legacy_signature_verification_result(result, ['mszafir']) == 'VERIFICATION_ERROR'
 
 
 def test_validation_context_requires_explicit_roots(monkeypatch):
@@ -350,7 +497,7 @@ def test_root_intermediate_and_cms_leaf_build_valid_chain(
     monkeypatch.setenv('SIGNATURE_TRUST_ROOTS', str(material['root_path']))
     monkeypatch.setenv('SIGNATURE_INTERMEDIATE_CERTS', str(material['intermediate_path']))
 
-    result = verify_signed_pdf(material['signed_path'])
+    result = _verify_signed_pdf_legacy(material['signed_path'])
 
     assert result['document_integrity_valid'] is True
     assert result['cryptographic_valid'] is True
@@ -369,7 +516,7 @@ def test_missing_intermediate_is_trust_failure_not_crypto_failure(
     monkeypatch.setenv('SIGNATURE_TRUST_ROOTS', str(material['root_path']))
     monkeypatch.delenv('SIGNATURE_INTERMEDIATE_CERTS', raising=False)
 
-    result = verify_signed_pdf(material['signed_path'])
+    result = _verify_signed_pdf_legacy(material['signed_path'])
 
     assert result['document_integrity_valid'] is True
     assert result['cryptographic_valid'] is True
@@ -385,7 +532,7 @@ def test_wrong_root_is_trust_failure_not_crypto_failure(
     monkeypatch.setenv('SIGNATURE_TRUST_ROOTS', str(material['wrong_root_path']))
     monkeypatch.setenv('SIGNATURE_INTERMEDIATE_CERTS', str(material['intermediate_path']))
 
-    result = verify_signed_pdf(material['signed_path'])
+    result = _verify_signed_pdf_legacy(material['signed_path'])
 
     assert result['document_integrity_valid'] is True
     assert result['cryptographic_valid'] is True
@@ -421,7 +568,7 @@ def test_invalid_cms_signature_with_intact_pdf(signed_pdf_factory, tmp_path):
     from io import BytesIO
     from pypdf import PdfWriter
     from pyhanko.pdf_utils.reader import PdfFileReader
-    from signature_verifier import signature_verification_result
+    from signature_verifier import _legacy_signature_verification_result
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
     output = BytesIO()
@@ -434,23 +581,23 @@ def test_invalid_cms_signature_with_intact_pdf(signed_pdf_factory, tmp_path):
     changed = signed[:offset] + (b'0' if signed[offset:offset + 1] != b'0' else b'1') + signed[offset + 1:]
     path = tmp_path / 'invalid-cms.pdf'
     path.write_bytes(changed)
-    result = verify_signed_pdf(path)
+    result = _verify_signed_pdf_legacy(path)
     assert result['integrity_ok']
     assert not result['cryptographically_valid']
     assert result['reason_code'] == 'SIGNATURE_CRYPTOGRAPHIC_FAILURE'
-    assert signature_verification_result(result, ['mszafir']) == 'INVALID_SIGNATURE'
+    assert _legacy_signature_verification_result(result, ['mszafir']) == 'INVALID_SIGNATURE'
 
 
 @pytest.mark.parametrize('result', [{}, {'validation_status': 'VALID'}, {'is_signed': True, 'validation_status': 'VALID'}])
 def test_incomplete_verifier_result_is_not_a_cryptographic_failure(result):
-    from signature_verifier import signature_verification_result
-    assert signature_verification_result(result, ['mszafir']) == 'VERIFICATION_ERROR'
+    from signature_verifier import _legacy_signature_verification_result
+    assert _legacy_signature_verification_result(result, ['mszafir']) == 'VERIFICATION_ERROR'
 
 
 def test_unsupported_pdf_signature_subfilter(signed_pdf_factory, tmp_path):
     from io import BytesIO
     from pypdf import PdfWriter
-    from signature_verifier import signature_verification_result
+    from signature_verifier import _legacy_signature_verification_result
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
     output = BytesIO()
@@ -460,44 +607,44 @@ def test_unsupported_pdf_signature_subfilter(signed_pdf_factory, tmp_path):
     assert changed != signed and len(changed) == len(signed)
     path = tmp_path / 'unsupported.pdf'
     path.write_bytes(changed)
-    result = verify_signed_pdf(path)
+    result = _verify_signed_pdf_legacy(path)
     assert result['reason_code'] == 'UNSUPPORTED_SIGNATURE_FORMAT'
-    assert signature_verification_result(result, ['mszafir']) == 'UNSUPPORTED_SIGNATURE'
+    assert _legacy_signature_verification_result(result, ['mszafir']) == 'UNSUPPORTED_SIGNATURE'
     assert result['cryptographic_valid'] is None
 
 
 def test_eurocert_detection_does_not_select_mszafir_or_profile(signed_pdf_factory, tmp_path):
     from io import BytesIO
     from pypdf import PdfWriter
-    from signature_verifier import resolve_signature_policy, signature_verification_result
+    from signature_verifier import resolve_signature_policy, _legacy_signature_verification_result
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
     output = BytesIO()
     writer.write(output)
     path = tmp_path / 'other-provider.pdf'
     path.write_bytes(signed_pdf_factory(output.getvalue(), 'qualified_other'))
-    result = verify_signed_pdf(path)
+    result = _verify_signed_pdf_legacy(path)
     assert result['cryptographic_valid'] is True
     assert result['provider'] == 'eurocert'
     assert result['detected_signature_type'] == 'qualified_other'
     policy = resolve_signature_policy(result, ['mszafir', 'profil_zaufany'])
-    assert policy['provider_allowed'] is False
+    assert policy['provider_allowed'] is None
     assert policy['verifier_backend'] == 'pyhanko_pdf_cms'
-    assert signature_verification_result(result, ['mszafir', 'profil_zaufany']) == 'SIGNATURE_TYPE_NOT_ALLOWED'
-    assert signature_verification_result(result, ['qualified']) == 'VALID_SIGNATURE'
+    assert _legacy_signature_verification_result(result, ['mszafir', 'profil_zaufany']) == 'VALID_SIGNATURE'
+    assert _legacy_signature_verification_result(result, ['qualified']) == 'VALID_SIGNATURE'
 
 
-def test_policy_checks_each_signature():
+def test_legacy_policy_fields_are_empty_for_every_signature():
     from signature_verifier import resolve_signature_policy
     result = {'signature_type': 'mszafir', 'signatures': [{'signature_type': 'mszafir'}, {'signature_type': 'profil_zaufany'}]}
-    assert resolve_signature_policy(result, ['mszafir'])['provider_allowed'] is True
-    assert resolve_signature_policy(result, ['mszafir', 'profil_zaufany'])['provider_allowed'] is True
+    assert resolve_signature_policy(result, ['mszafir'])['provider_allowed'] is None
+    assert resolve_signature_policy(result, ['mszafir', 'profil_zaufany'])['provider_allowed'] is None
 
 
 def test_multiple_incremental_signatures_are_reported_and_a_valid_later_signature_wins(signed_pdf_factory, tmp_path):
     from io import BytesIO
     from pypdf import PdfWriter
-    from signature_verifier import signature_verification_result
+    from signature_verifier import _legacy_signature_verification_result
 
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
@@ -508,12 +655,80 @@ def test_multiple_incremental_signatures_are_reported_and_a_valid_later_signatur
     path = tmp_path / 'twice-signed.pdf'
     path.write_bytes(second)
 
-    result = verify_signed_pdf(path)
+    result = _verify_signed_pdf_legacy(path)
 
     assert result['signature_count'] == 2
     assert len(result['signatures']) == 2
     assert all(item['coverage'] for item in result['signatures'])
-    assert signature_verification_result(result, ['mszafir']) == 'VALID_SIGNATURE'
+    assert _legacy_signature_verification_result(result, ['mszafir']) == 'VALID_SIGNATURE'
+
+
+def test_profile_personal_and_unknown_provider_signatures_in_one_pdf(signed_pdf_factory, tmp_path):
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from signature_verifier import _legacy_signature_verification_result
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    output = BytesIO()
+    writer.write(output)
+    first = signed_pdf_factory(output.getvalue(), 'profil_zaufany', 'Signature1')
+    second = signed_pdf_factory(first, 'personal', 'Signature2')
+    third = signed_pdf_factory(second, 'other', 'Signature3')
+    path = tmp_path / 'mixed.pdf'
+    path.write_bytes(third)
+
+    result = _verify_signed_pdf_legacy(path)
+
+    assert result['signature_count'] == 3
+    assert len(result['signatures']) == 3
+    assert all(item['trusted'] is True for item in result['signatures'])
+    assert _legacy_signature_verification_result(result, []) == 'VALID_SIGNATURE'
+
+
+def test_valid_later_signature_covers_tampered_first_revision(signed_pdf_factory, tmp_path):
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from signature_verifier import _legacy_signature_verification_result
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    output = BytesIO()
+    writer.write(output)
+    first = signed_pdf_factory(output.getvalue(), 'mszafir', 'Signature1')
+    changed = first.replace(b'/MediaBox [ 0.0 0.0 200 200 ]',
+                            b'/MediaBox [ 0.0 0.0 201 200 ]', 1)
+    assert changed != first
+    second = signed_pdf_factory(changed, 'other', 'Signature2')
+    path = tmp_path / 'mixed-tampered.pdf'
+    path.write_bytes(second)
+
+    result = _verify_signed_pdf_legacy(path)
+
+    assert result['signature_count'] == 2
+    assert result['signatures'][0]['integrity_ok'] is False
+    assert result['signatures'][1]['integrity_ok'] is True
+    assert _legacy_signature_verification_result(result) == 'VALID_SIGNATURE'
+
+
+def test_trusted_profile_as_later_signature_in_mixed_pdf(signed_pdf_factory, tmp_path):
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from signature_verifier import _legacy_signature_verification_result
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    output = BytesIO()
+    writer.write(output)
+    first = signed_pdf_factory(output.getvalue(), 'other', 'Signature1')
+    second = signed_pdf_factory(first, 'profil_zaufany', 'Signature2')
+    path = tmp_path / 'mixed-later-profile.pdf'
+    path.write_bytes(second)
+
+    result = _verify_signed_pdf_legacy(path)
+
+    assert result['signature_count'] == 2
+    assert _legacy_signature_verification_result(result) == 'VALID_SIGNATURE', result
 
 
 @pytest.mark.parametrize('key_kind, mechanism_hint', [
@@ -532,7 +747,7 @@ def test_pyhanko_algorithm_dispatch_is_used(signed_pdf_factory, tmp_path, key_ki
     path = tmp_path / f'{key_kind}.pdf'
     path.write_bytes(signed_pdf_factory(output.getvalue(), key_kind=key_kind))
 
-    result = verify_signed_pdf(path)
+    result = _verify_signed_pdf_legacy(path)
 
     assert result['result'] == 'VALID_SIGNATURE', result
     mechanism = result['signatures'][0]['pkcs7_signature_mechanism'].lower()
@@ -540,7 +755,7 @@ def test_pyhanko_algorithm_dispatch_is_used(signed_pdf_factory, tmp_path, key_ki
 
 
 def test_mapping_uses_granular_status_instead_of_bottom_line():
-    from signature_verifier import signature_verification_result
+    from signature_verifier import _legacy_signature_verification_result
 
     base = {
         'is_signed': True,
@@ -558,12 +773,12 @@ def test_mapping_uses_granular_status_instead_of_bottom_line():
         }],
         'reason_code': 'CERTIFICATE_TRUST_FAILURE',
     }
-    assert signature_verification_result(base, ['mszafir']) == 'VERIFICATION_ERROR'
+    assert _legacy_signature_verification_result(base, ['mszafir']) == 'VERIFICATION_ERROR'
     base['signatures'][0].update(trusted=True, bottom_line=False)
     base['validation_status'] = 'VALID'
-    assert signature_verification_result(base, ['mszafir']) == 'VALID_SIGNATURE'
+    assert _legacy_signature_verification_result(base, ['mszafir']) == 'VALID_SIGNATURE'
     base['signatures'][0]['timestamp_status'] = 'INDETERMINATE'
-    assert signature_verification_result(base, ['mszafir']) == 'VERIFICATION_ERROR'
+    assert _legacy_signature_verification_result(base, ['mszafir']) == 'VERIFICATION_ERROR'
 
 
 def test_default_signature_result_is_unsigned():
@@ -607,14 +822,14 @@ def test_classify_signature_prefers_trusted_profile_seal_role_over_eurocert_prov
     assert result["provider"] == "eurocert"
     assert result["signature_type"] == "profil_zaufany"
     policy = resolve_signature_policy(result, ["profil_zaufany"])
-    assert policy["provider_allowed"] is True
+    assert policy["provider_allowed"] is None
 
 
 def test_classify_signature_rejects_unknown_provider():
     result = _classify_signature("Unknown Certificate Authority")
 
     assert result["provider"] == "other"
-    assert result["signature_type"] == "unsupported"
+    assert result["signature_type"] == "unknown"
     assert result["is_allowed_signature"] is False
 
 
@@ -626,7 +841,7 @@ def test_verify_signed_pdf_without_signature_field_returns_unsigned(monkeypatch,
 
     monkeypatch.setattr(signature_verifier, "_extract_pdf_signature", lambda path: None)
 
-    result = verify_signed_pdf(pdf_path)
+    result = _verify_signed_pdf_legacy(pdf_path)
 
     assert result["is_signed"] is False
     assert result["is_allowed_signature"] is False
@@ -675,7 +890,7 @@ def test_minimal_profile_rejects_signed_byte_range_modification(
     path = tmp_path / "changed.pdf"
     path.write_bytes(changed)
 
-    result = verify_signed_pdf(path)
+    result = _verify_signed_pdf_legacy(path)
 
     assert result["document_integrity_valid"] is False
     assert result["result"] == "INVALID_SIGNATURE"
@@ -698,7 +913,7 @@ def test_minimal_profile_rejects_changed_signature_value(
     path = tmp_path / "changed-signature.pdf"
     path.write_bytes(changed)
 
-    result = verify_signed_pdf(path)
+    result = _verify_signed_pdf_legacy(path)
 
     assert result["document_integrity_valid"] is True
     assert result["cryptographic_valid"] is False
@@ -746,7 +961,7 @@ def test_minimal_profile_accepts_archival_revision_after_signature(
         original, validation_certificate=certificate.public_bytes(Encoding.DER)
     ))
 
-    result = verify_signed_pdf(signed_path)
+    result = _verify_signed_pdf_legacy(signed_path)
 
     assert result["result"] == "VALID_SIGNATURE"
     assert result["byte_range_valid"] is True
@@ -766,7 +981,7 @@ def test_minimal_profile_rejects_page_change_after_signature(
     signed_path = tmp_path / "changed-page.pdf"
     signed_path.write_bytes(_append_pdf_revision(material["signed_path"].read_bytes(), change_page=True))
 
-    result = verify_signed_pdf(signed_path)
+    result = _verify_signed_pdf_legacy(signed_path)
 
     assert result["document_integrity_valid"] is True
     assert result["cryptographic_valid"] is True
@@ -798,17 +1013,100 @@ def test_profile_backend_disagreement_blocks_positive_result(
         "document_integrity_valid": True, "certificate_chain_valid": True,
     })
 
-    result = verify_signed_pdf(material["signed_path"])
+    result = _verify_signed_pdf_legacy(material["signed_path"])
 
     assert result["backend_disagreement"] is True
     
-    assert result["reason_code"] == "VALID_SIGNATURE"
-    assert result["validation_status"] == "VALID"
-    assert result["result"] == "VALID_SIGNATURE"
+    assert result["reason_code"] == "BACKEND_DISAGREEMENT"
+    assert result["validation_status"] == "INDETERMINATE"
+    assert result["result"] == "VERIFICATION_ERROR"
     assert result["backend_disagreement"] is True
     assert result["secondary_backend"]["result"] == "INVALID_SIGNATURE"
 
-    assert result["result"] == "VALID_SIGNATURE"
+    assert signature_verifier._legacy_signature_verification_result(result) == "VERIFICATION_ERROR"
+
+
+def test_real_profile_backend_diagnostic_explains_disagreement(
+    certificate_chain_signed_pdf_factory, monkeypatch
+):
+    material = certificate_chain_signed_pdf_factory
+    monkeypatch.setenv("SIGNATURE_TRUST_ROOTS", str(material["root_path"]))
+    monkeypatch.setenv("SIGNATURE_INTERMEDIATE_CERTS", str(material["intermediate_path"]))
+    monkeypatch.setenv("TRUSTED_PROFILE_PYHANKO_DIAGNOSTIC", "true")
+
+    result = _verify_signed_pdf_legacy(material["signed_path"])
+
+    assert result.get("backend_disagreement") is False, result.get("secondary_backend")
+
+
+def test_profile_uses_pyhanko_when_minimal_backend_cannot_verify_algorithm(
+    certificate_chain_signed_pdf_factory, monkeypatch
+):
+    import signature_verifier
+
+    material = certificate_chain_signed_pdf_factory
+    monkeypatch.setenv("SIGNATURE_TRUST_ROOTS", str(material["root_path"]))
+    monkeypatch.setenv("SIGNATURE_INTERMEDIATE_CERTS", str(material["intermediate_path"]))
+    monkeypatch.setattr(signature_verifier.TrustedProfileMinimalBackend, "verify",
+                        lambda self, data: {"signature_count": 1,
+                            "reason_code": "UNSUPPORTED_SIGNATURE_ALGORITHM"})
+
+    result = _verify_signed_pdf_legacy(material["signed_path"])
+
+    assert result["backend_fallback_from"] == "trusted_profile_minimal_cms"
+    assert result["primary_backend_reason_code"] == "UNSUPPORTED_SIGNATURE_ALGORITHM"
+    assert signature_verifier._legacy_signature_verification_result(result) == "VALID_SIGNATURE"
+
+
+def test_profile_ignores_secondary_parser_failure_after_independent_validation(
+    certificate_chain_signed_pdf_factory, monkeypatch
+):
+    import signature_verifier
+
+    material = certificate_chain_signed_pdf_factory
+    monkeypatch.setenv("SIGNATURE_TRUST_ROOTS", str(material["root_path"]))
+    monkeypatch.setenv("SIGNATURE_INTERMEDIATE_CERTS", str(material["intermediate_path"]))
+    monkeypatch.setenv("TRUSTED_PROFILE_PYHANKO_DIAGNOSTIC", "true")
+    monkeypatch.setattr(signature_verifier.PyHankoSignatureBackend, "verify", lambda self, data: {
+        "validation_status": "ERROR", "reason_code": "VERIFIER_EXCEPTION",
+    })
+
+    result = _verify_signed_pdf_legacy(material["signed_path"])
+
+    assert result["secondary_backend_issue"]["reason_code"] == "VERIFIER_EXCEPTION"
+    assert result["backend_disagreement"] is False
+    assert signature_verifier._legacy_signature_verification_result(result) == "VALID_SIGNATURE"
+
+
+def test_profile_trust_conflict_remains_unverifiable(
+    certificate_chain_signed_pdf_factory, monkeypatch
+):
+    import signature_verifier
+
+    material = certificate_chain_signed_pdf_factory
+    monkeypatch.setenv("SIGNATURE_TRUST_ROOTS", str(material["root_path"]))
+    monkeypatch.setenv("SIGNATURE_INTERMEDIATE_CERTS", str(material["intermediate_path"]))
+    monkeypatch.setenv("TRUSTED_PROFILE_PYHANKO_DIAGNOSTIC", "true")
+    monkeypatch.setattr(signature_verifier.PyHankoSignatureBackend, "verify", lambda self, data: {
+        "validation_status": "UNTRUSTED", "reason_code": "REVOCATION_STATUS_UNKNOWN",
+        "is_signed": True, "signatures": [{"integrity_ok": True,
+            "cryptographically_valid": True, "trusted": False,
+            "revoked": False, "docmdp_ok": True}],
+    })
+
+    result = _verify_signed_pdf_legacy(material["signed_path"])
+
+    assert result["backend_disagreement"] is True
+    assert "REVOCATION_STATUS_UNKNOWN" in result["backend_disagreement_reason"]
+    assert signature_verifier._legacy_signature_verification_result(result) == "VERIFICATION_ERROR"
+
+
+def test_backend_error_with_concrete_integrity_failure_is_not_a_fallback():
+    from signature_verifier import _backend_cannot_verify
+
+    result = {"validation_status": "ERROR", "reason_code": "VERIFIER_EXCEPTION",
+              "signatures": [{"integrity_ok": False, "verification_error": False}]}
+    assert _backend_cannot_verify(result) is False
 
 
 def test_minimal_profile_rejects_malformed_pkcs1_padding():
@@ -856,7 +1154,7 @@ def test_minimal_profile_rejects_wrong_intermediate(
     monkeypatch.setenv("SIGNATURE_INTERMEDIATE_CERTS", str(material["wrong_root_path"]))
     monkeypatch.setenv("TRUSTED_PROFILE_PYHANKO_DIAGNOSTIC", "false")
 
-    result = verify_signed_pdf(material["signed_path"])
+    result = _verify_signed_pdf_legacy(material["signed_path"])
 
     assert result["cryptographic_valid"] is True
     assert result["certificate_chain_valid"] is False
@@ -893,19 +1191,19 @@ def test_minimal_profile_rejects_expired_chain_at_validation_time(
     assert error.value.reason_code == "CERTIFICATE_EXPIRED"
 
 
-def test_minimal_profile_applies_allowed_signatures_after_technical_validation(
+def test_minimal_profile_ignores_legacy_allowed_signatures_after_technical_validation(
     certificate_chain_signed_pdf_factory, monkeypatch
 ):
-    from signature_verifier import signature_verification_result
+    from signature_verifier import _legacy_signature_verification_result
 
     material = certificate_chain_signed_pdf_factory
     monkeypatch.setenv("SIGNATURE_TRUST_ROOTS", str(material["root_path"]))
     monkeypatch.setenv("SIGNATURE_INTERMEDIATE_CERTS", str(material["intermediate_path"]))
     monkeypatch.setenv("TRUSTED_PROFILE_PYHANKO_DIAGNOSTIC", "false")
-    result = verify_signed_pdf(material["signed_path"])
+    result = _verify_signed_pdf_legacy(material["signed_path"])
 
-    assert signature_verification_result(result, ["profil_zaufany"]) == "VALID_SIGNATURE"
-    assert signature_verification_result(result, ["mszafir"]) == "SIGNATURE_TYPE_NOT_ALLOWED"
+    assert _legacy_signature_verification_result(result, ["profil_zaufany"]) == "VALID_SIGNATURE"
+    assert _legacy_signature_verification_result(result, ["mszafir"]) == "VALID_SIGNATURE"
 
 
 def test_trusted_profile_router_falls_back_to_cms_signer_when_pyhanko_detection_is_empty(
@@ -923,7 +1221,7 @@ def test_trusted_profile_router_falls_back_to_cms_signer_when_pyhanko_detection_
             self.embedded_signatures = []
 
     monkeypatch.setattr(signature_verifier, "PdfFileReader", EmptyPyHankoReader)
-    result = verify_signed_pdf(material["signed_path"])
+    result = _verify_signed_pdf_legacy(material["signed_path"])
 
     assert result["verifier_backend"] == "trusted_profile_minimal_cms"
     assert result["detected_signature_type"] == "profil_zaufany"
@@ -943,7 +1241,7 @@ def test_mszafir_stays_on_pyhanko_backend(signed_pdf_factory, monkeypatch, tmp_p
     path = tmp_path / "mszafir.pdf"
     path.write_bytes(signed_pdf_factory(output.getvalue(), "mszafir", "Signature1"))
 
-    result = verify_signed_pdf(path)
+    result = _verify_signed_pdf_legacy(path)
 
     assert result["verifier_backend"] == "pyhanko_pdf_cms"
     assert result["result"] == "VALID_SIGNATURE"

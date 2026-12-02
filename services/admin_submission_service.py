@@ -6,13 +6,14 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import logging
 
-from models import Form, FormField, FormSubmission
+from models import Form, FormField, FormSubmission, SubmissionTraining
 from models import SubmissionFile, SubmissionWorkflowEvent
 from form_loader import FIELD_STAGE_INITIAL, extract_submission_data, form_definition_for_stage
 from services.form_submission_mapper import FORM_FIELD_MAP, FORM_SUBMISSION_COLUMNS, STATUS_DEFAULTS, build_submission_from_form, validate_required_submission_fields
 from uuid import uuid4
 from services.admin_form_service import normalize_admin_form_definition
 from services.training_service import format_admin_value, parse_training_snapshots
+from services.training_catalog_service import TrainingCatalogService
 from services.workflow_service import current_workflow_step, workflow_status_label
 from services.status_catalog import WORKFLOW_STATUS_LABELS
 from services.file_metadata import resolve_pdf_storage_path
@@ -792,6 +793,79 @@ def is_empty_admin_value(value: Any) -> bool:
     if isinstance(value, (list, dict)):
         return not value
     return False
+
+
+def build_training_filter_options(db, form: Form) -> list[dict[str, str]]:
+    """Include current catalog entries and historical IDs belonging to this form."""
+    from sqlalchemy import select
+
+    catalog = TrainingCatalogService().get_available_trainings_for_form(form, active_only=False)
+    rows = db.execute(
+        select(SubmissionTraining)
+        .join(FormSubmission, FormSubmission.id == SubmissionTraining.submission_id)
+        .where(FormSubmission.form_slug == form.slug, FormSubmission.deleted_at.is_(None))
+    ).scalars().all()
+    historical = {}
+    for row in rows:
+        historical.setdefault(row.training_id, row)
+    legacy = {}
+    submissions = db.execute(
+        select(FormSubmission).where(FormSubmission.form_slug == form.slug,
+                                     FormSubmission.deleted_at.is_(None))
+    ).scalars()
+    for submission in submissions:
+        for snapshot in parse_training_snapshots(submission.selected_trainings):
+            training_id = str(snapshot.get("id") or "").strip()
+            if training_id:
+                legacy.setdefault(training_id, str(snapshot.get("name") or training_id))
+    options = {}
+    for item in catalog:
+        training_id = str(item.get("id") or "")
+        if training_id and (not item.get("archived") or training_id in historical):
+            options[training_id] = str(item.get("name") or training_id)
+    for training_id, row in historical.items():
+        if training_id not in options:
+            options[training_id] = str(
+                row.training_name_snapshot or (row.training_snapshot or {}).get("name") or training_id
+            )
+    for training_id, name in legacy.items():
+        options.setdefault(training_id, name)
+    return [
+        {"id": training_id, "name": name}
+        for training_id, name in sorted(options.items(), key=lambda item: (item[1].casefold(), item[0]))
+    ]
+
+
+def filter_submissions_by_training(db, submissions: list[FormSubmission], form: Form, training_id: str) -> list[FormSubmission]:
+    """Match selected training IDs, excluding cancelled or withdrawn participation."""
+    from sqlalchemy import select
+
+    training_id = str(training_id or "").strip()
+    if not training_id or not submissions:
+        return submissions
+    inactive = {
+        "cancelled", "cancelled_before_signed_agreement", "unselected",
+        "removed", "rejected", "inactive_without_signed_agreement",
+    }
+    rows = db.execute(
+        select(SubmissionTraining.submission_id, SubmissionTraining.status, SubmissionTraining.unselected_at)
+        .join(FormSubmission, FormSubmission.id == SubmissionTraining.submission_id)
+        .where(FormSubmission.form_slug == form.slug, FormSubmission.deleted_at.is_(None),
+               SubmissionTraining.training_id == training_id)
+    ).all()
+    recorded_ids = {row.submission_id for row in rows}
+    selected_ids = {
+        row.submission_id for row in rows
+        if row.status not in inactive and row.unselected_at is None
+    }
+    return [
+        submission for submission in submissions
+        if submission.id in selected_ids or (
+            submission.id not in recorded_ids
+            and any(str(item.get("id") or "") == training_id
+                    for item in parse_training_snapshots(submission.selected_trainings))
+        )
+    ]
 
 
 def filter_submissions(

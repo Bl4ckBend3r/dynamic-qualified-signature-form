@@ -10,7 +10,7 @@
 </div>
 <div class="admin-filter-summary admin-submissions-summary"><span>Znaleziono: <strong>{{ pagination.total }}</strong></span></div>
 {% if read_only %}<div class="admin-alert admin-alert-info"><strong>Ograniczony zakres działań.</strong> Dostępne operacje wynikają z ról przypisanych do tego formularza.</div>{% endif %}
-{% set advanced_filter_active = filters.get('field') or filters.get('value') or filters.get('value_to') or filters.get('sort') not in (none, '', 'created_at') or filters.get('direction') not in (none, '', 'desc') or filters.get('checklist_status') or filters.get('queue') or filters.get('assignee') or filters.get('priority') %}
+{% set advanced_filter_active = filters.get('training_id') or filters.get('field') or filters.get('value') or filters.get('value_to') or filters.get('sort') not in (none, '', 'created_at') or filters.get('direction') not in (none, '', 'desc') or filters.get('checklist_status') or filters.get('queue') or filters.get('assignee') or filters.get('priority') %}
 <form id="submission-advanced-filters" method="get" class="admin-card admin-submission-filters">
     <div class="admin-submission-filters__heading">
     <div>
@@ -28,7 +28,8 @@
     <details class="admin-filter-more" {% if advanced_filter_active %}open{% endif %} data-advanced-filters>
         <summary aria-expanded="{{ 'true' if advanced_filter_active else 'false' }}" aria-controls="submission-additional-filters">Więcej filtrów</summary>
         <div id="submission-additional-filters" class="admin-submission-filters__additional">
-            
+            <label><span>Szkolenie</span><select name="training_id"><option value="">Wszystkie szkolenia</option>{% for training in training_options %}<option value="{{ training.id }}" {% if filters.get('training_id') == training.id %}selected{% endif %}>{{ training.name }}</option>{% endfor %}</select></label>
+
 <label>
   <span>ID zgłoszenia</span>
   <input name="submission_id"

@@ -56,7 +56,9 @@ from services.admin_submission_service import (
     build_status_filter_options,
     build_submission_detail_sections,
     build_filter_fields,
+    build_training_filter_options,
     filter_submissions,
+    filter_submissions_by_training,
     paginate_submissions,
     format_submission_value,
     sort_submissions,
@@ -508,6 +510,9 @@ def submissions_list(form_id: int):
             request.args,
             timezone_name=current_app.config.get("APP_TIMEZONE", "Europe/Warsaw"),
         )
+        submissions = filter_submissions_by_training(
+            db, submissions, form, request.args.get("training_id")
+        )
         checklist_status = str(request.args.get("checklist_status") or "").strip()
         if checklist_status in {"incomplete", "blocking_failure", "ready"}:
             checklist_service = current_app.extensions["services"].verification_checklist_service
@@ -518,6 +523,7 @@ def submissions_list(form_id: int):
         submissions = sort_submissions(submissions, request.args.get("sort") or "created_at", request.args.get("direction") or "desc")
         status_options = build_status_filter_options(form, submissions)
         filter_fields = build_filter_fields(fields, submissions)
+        training_options = build_training_filter_options(db, form)
         submissions, pagination = paginate_submissions(
             submissions, request.args.get("page"), request.args.get("per_page")
         )
@@ -546,6 +552,7 @@ def submissions_list(form_id: int):
             filters=request.args,
             submission_value=submission_value,
             filter_fields=filter_fields,
+            training_options=training_options,
             officer_decisions=OFFICER_DECISIONS,
             can_edit_application_decision=can_edit_application_decision,
             decision_options_by_submission=decision_options_by_submission,

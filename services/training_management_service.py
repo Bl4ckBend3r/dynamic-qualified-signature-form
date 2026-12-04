@@ -8,7 +8,7 @@ import secrets
 from statistics import mean, median
 from typing import Iterable, Mapping
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from models import (
     FormSubmission,
@@ -365,6 +365,42 @@ class TrainingManagementService:
         session.closed_at = _utcnow() if status == "closed" else None
         db.add(TrainingParticipantActionHistory(form_id=session.form_id, training_id=session.training_id, action="attendance_session_status", previous_value=previous, new_value=status, actor_user_id=actor_id, metadata_json={"session_id": session.id}))
 
+    def delete_attendance_session(self, db, form, training_id: str, session_id: int, *, actor_id: int) -> None:
+        session = db.execute(
+            select(TrainingAttendanceSession).where(
+                TrainingAttendanceSession.id == session_id,
+                TrainingAttendanceSession.form_id == form.id,
+                TrainingAttendanceSession.training_id == training_id,
+            ).with_for_update()
+        ).scalar_one_or_none()
+        if session is None:
+            raise TrainingManagementError("Nie znaleziono listy obecności.")
+        records = db.execute(
+            select(TrainingAttendanceRecord)
+            .where(TrainingAttendanceRecord.session_id == session.id)
+            .with_for_update()
+        ).scalars().all()
+        db.add(TrainingParticipantActionHistory(
+            form_id=form.id,
+            training_id=training_id,
+            action="attendance_session_deleted",
+            previous_value=session.status,
+            new_value="deleted",
+            actor_user_id=actor_id,
+            metadata_json={
+                "session_id": session.id,
+                "name": session.name,
+                "session_date": session.session_date.isoformat(),
+                "records": [
+                    {"participant_id": record.submission_training_id, "status": record.status,
+                     "confirmed_at": record.confirmed_at.isoformat() if record.confirmed_at else None}
+                    for record in records
+                ],
+            },
+        ))
+        db.execute(delete(TrainingAttendanceRecord).where(TrainingAttendanceRecord.session_id == session.id))
+        db.delete(session)
+
     def attendance_links(self, db, session: TrainingAttendanceSession, *, ttl_days: int = 14) -> list[tuple[TrainingAttendanceRecord, FormSubmission, str]]:
         rows = db.execute(
             select(TrainingAttendanceRecord, FormSubmission)
@@ -421,13 +457,61 @@ class TrainingManagementService:
         if submission is None or submission.deleted_at is not None:
             raise TrainingManagementError("Nie znaleziono aktywnego zgłoszenia.")
         attendance_session = db.get(TrainingAttendanceSession, session_id)
+        return self._apply_attendance_update(db, form, attendance_session, record, status, actor_id=actor_id)
+
+    @staticmethod
+    def _apply_attendance_update(db, form, attendance_session, record, status: str, *, actor_id: int):
         previous = record.status
         record.status = status
-        record.confirmation_method = "manual"
-        record.confirmed_at = _utcnow()
+        record.confirmation_method = "manual" if status != "pending" else ""
+        record.confirmed_at = _utcnow() if status != "pending" else None
         record.updated_by_user_id = actor_id
-        db.add(TrainingParticipantActionHistory(form_id=form.id, training_id=attendance_session.training_id, submission_training_id=participant_id, action="attendance_manual_update", previous_value=previous, new_value=status, actor_user_id=actor_id, metadata_json={"session_id": session_id}))
+        db.add(TrainingParticipantActionHistory(form_id=form.id, training_id=attendance_session.training_id, submission_training_id=record.submission_training_id, action="attendance_manual_update", previous_value=previous, new_value=status, actor_user_id=actor_id, metadata_json={"session_id": attendance_session.id}))
         return record
+
+    def update_attendance_bulk(
+        self, db, form, session_id: int, participant_ids: Iterable[int], status: str,
+        *, filters: Mapping, include_pii: bool, actor_id: int,
+    ) -> int:
+        if status not in ATTENDANCE_STATUSES:
+            raise TrainingManagementError("Nieprawidłowy status obecności.")
+        try:
+            ids = [int(value) for value in participant_ids]
+        except (TypeError, ValueError) as exc:
+            raise TrainingManagementError("Nieprawidłowy wybór uczestników.") from exc
+        if not ids or len(ids) != len(set(ids)) or any(value <= 0 for value in ids):
+            raise TrainingManagementError("Wybierz uczestników bez powtórzeń.")
+        session = db.get(TrainingAttendanceSession, session_id)
+        if session is None or session.form_id != form.id:
+            raise TrainingManagementError("Nie znaleziono listy obecności.")
+        visible_ids = {
+            item["id"] for item in self.participants(
+                db, form, session.training_id, include_pii=include_pii, filters=filters,
+            )
+        }
+        if not set(ids) <= visible_ids:
+            raise TrainingManagementError("Wybrani uczestnicy nie należą do bieżącego widoku.")
+        records = db.execute(
+            select(TrainingAttendanceRecord)
+            .join(SubmissionTraining, SubmissionTraining.id == TrainingAttendanceRecord.submission_training_id)
+            .join(FormSubmission, FormSubmission.id == SubmissionTraining.submission_id)
+            .where(
+                TrainingAttendanceRecord.session_id == session_id,
+                TrainingAttendanceRecord.submission_training_id.in_(ids),
+                SubmissionTraining.training_id == session.training_id,
+                FormSubmission.form_slug == form.slug,
+                FormSubmission.deleted_at.is_(None),
+            )
+            .with_for_update()
+        ).scalars().all()
+        if len(records) != len(ids):
+            raise TrainingManagementError("Nie znaleziono wszystkich rekordów obecności.")
+        changed = 0
+        for record in records:
+            if record.status != status:
+                self._apply_attendance_update(db, form, session, record, status, actor_id=actor_id)
+                changed += 1
+        return changed
 
     def create_survey(
         self, db, form, training_id: str, *, name: str, description: str,

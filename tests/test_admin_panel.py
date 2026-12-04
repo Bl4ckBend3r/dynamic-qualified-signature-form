@@ -48,6 +48,7 @@ from models import (
     SubmissionInternalNote,
     SubmissionTraining,
     TrainingAttendanceRecord,
+    TrainingAttendanceSession,
     TrainingParticipantActionHistory,
     SubmissionWorkflowEvent,
     SystemMailSettings,
@@ -1009,6 +1010,237 @@ def test_public_attendance_link_is_idempotent_and_not_authorized_by_participant_
         assert records[0].confirmation_method == "email_link"
         expected_timestamp = format_business_datetime(records[0].confirmed_at, "%d.%m.%Y, %H:%M")
         assert f"Potwierdzono: {expected_timestamp}" in repeated_html
+
+
+def test_bulk_attendance_route_keeps_filters_csrf_permissions_and_history(admin_app, admin_client):
+    create_user(admin_app)
+    form_id = create_form(admin_app, slug="training_bulk_attendance", definition_json=_training_management_definition())
+    factory = create_session_factory(admin_app.config["DATABASE_URL"])
+    with factory() as db:
+        form = db.get(Form, form_id)
+        participant_ids = []
+        for index, name in enumerate(("Jan", "Anna"), start=1):
+            submission = FormSubmission(
+                submission_id=f"TR-BULK-ATT-{index}", form_slug=form.slug,
+                form_name=form.name, imiona=name, nazwisko="Testowy", email=f"person{index}@example.org",
+            )
+            db.add(submission)
+            db.flush()
+            participant = SubmissionTraining(
+                submission_id=submission.id, training_id="excel", training_name_snapshot="Excel",
+                training_price_snapshot="1000.00", training_snapshot={}, status="selected",
+            )
+            db.add(participant)
+            db.flush()
+            participant_ids.append(participant.id)
+        attendance_session = admin_app.extensions["services"].training_management_service.create_attendance_session(
+            db, form, "excel", name="Termin A", session_date=date(2026, 10, 12), actor_id=None,
+        )
+        db.commit()
+        session_id = attendance_session.id
+    login(admin_client)
+    base = f"/admin/forms/{form_id}/training-management/excel"
+    bulk = f"{base}/attendance/{session_id}/bulk"
+    page = admin_client.get(f"{base}?query=Anna#attendance").get_data(as_text=True)
+    assert 'data-attendance-select-all' in page
+    assert 'data-attendance-select-none' in page
+    assert '<details class="training-attendance-create">' in page
+    assert 'data-attendance-search' in page
+    assert 'data-attendance-filter="pending"' in page
+    assert 'data-attendance-count="excused"' in page
+    attendance_section = page.split('id="attendance"', 1)[1].split('</section>', 1)[0]
+    assert "TR-BULK-ATT-" not in attendance_section
+    assert 'data-attendance-action' in attendance_section
+    assert 'data-attendance-state-label>Oczekuje</span>' in attendance_section
+    assert f'name="participant_ids" value="{participant_ids[1]}"' in page
+    assert f'name="participant_ids" value="{participant_ids[0]}"' not in page
+    payload = {
+        "csrf_token": admin_csrf(admin_client), "status": "absent", "filter_query": "Anna",
+        "participant_ids": str(participant_ids[1]),
+    }
+    assert admin_client.post(bulk, data={key: value for key, value in payload.items() if key != "csrf_token"}).status_code == 400
+    assert admin_client.post(bulk, data={**payload, "participant_ids": str(participant_ids[0])}).status_code == 400
+    response = admin_client.post(bulk, data=payload)
+    assert response.status_code == 302
+    assert "query=Anna" in response.location
+    with factory() as db:
+        records = {row.submission_training_id: row.status for row in db.execute(
+            select(TrainingAttendanceRecord).where(TrainingAttendanceRecord.session_id == session_id)
+        ).scalars()}
+        assert records == {participant_ids[0]: "pending", participant_ids[1]: "absent"}
+        history = db.execute(select(TrainingParticipantActionHistory).where(
+            TrainingParticipantActionHistory.action == "attendance_manual_update"
+        )).scalars().all()
+        assert len(history) == 1 and history[0].submission_training_id == participant_ids[1]
+
+    json_headers = {"Accept": "application/json"}
+    changed = admin_client.post(bulk, data={
+        "csrf_token": admin_csrf(admin_client), "status": "excused",
+        "participant_ids": [str(value) for value in participant_ids],
+    }, headers=json_headers)
+    assert changed.status_code == 200
+    assert changed.json == {
+        "ok": True, "status": "excused", "participant_ids": participant_ids, "changed": 2,
+    }
+    reset = admin_client.post(bulk, data={
+        "csrf_token": admin_csrf(admin_client), "status": "pending",
+        "participant_ids": str(participant_ids[0]),
+    }, headers=json_headers)
+    assert reset.status_code == 200 and reset.json["status"] == "pending"
+    invalid = admin_client.post(bulk, data={
+        "csrf_token": admin_csrf(admin_client), "status": "invalid",
+        "participant_ids": str(participant_ids[0]),
+    }, headers=json_headers)
+    assert invalid.status_code == 400 and invalid.json["ok"] is False
+    individual = admin_client.post(f"{base}/attendance/{session_id}/participants/{participant_ids[0]}", data={
+        "csrf_token": admin_csrf(admin_client), "status": "present",
+    }, headers=json_headers)
+    assert individual.status_code == 200 and individual.json["status"] == "present"
+    with factory() as db:
+        records = {row.submission_training_id: row.status for row in db.execute(
+            select(TrainingAttendanceRecord).where(TrainingAttendanceRecord.session_id == session_id)
+        ).scalars()}
+        assert records == {participant_ids[0]: "present", participant_ids[1]: "excused"}
+
+    viewer_id = create_user(admin_app, email="attendance-viewer@example.org", role="form_manager")
+    grant_rbac(admin_app, viewer_id, ["can_view_submissions"], form_id=form_id)
+    viewer = admin_app.test_client()
+    login(viewer, email="attendance-viewer@example.org")
+    assert viewer.post(bulk, data={**payload, "csrf_token": admin_csrf(viewer)}).status_code == 403
+
+
+def test_attendance_session_delete_requires_csrf_permission_and_scope(admin_app, admin_client):
+    create_user(admin_app)
+    form_id = create_form(admin_app, slug="attendance_delete", definition_json=_training_management_definition())
+    factory = create_session_factory(admin_app.config["DATABASE_URL"])
+    with factory() as db:
+        form = db.get(Form, form_id)
+        session = admin_app.extensions["services"].training_management_service.create_attendance_session(
+            db, form, "excel", name="Termin do usunięcia", session_date=date(2026, 10, 12), actor_id=None,
+        )
+        db.commit()
+        session_id = session.id
+    login(admin_client)
+    base = f"/admin/forms/{form_id}/training-management/excel"
+    delete_url = f"{base}/attendance/{session_id}/delete"
+    page = admin_client.get(base).get_data(as_text=True)
+    assert 'data-admin-confirm-message="Usunąć sesję Termin do usunięcia' in page
+    assert 'class="admin-button-danger compact" type="submit">Usuń sesję' in page
+    assert '<select name="status" aria-label="Status sesji"' not in page
+    assert 'aria-label="Zmień status sesji"' in page
+    assert admin_client.post(delete_url).status_code == 400
+    assert admin_client.post(f"/admin/forms/{form_id}/training-management/python/attendance/{session_id}/delete",
+                             data={"csrf_token": admin_csrf(admin_client)}).status_code == 404
+    with factory() as db:
+        assert db.get(TrainingAttendanceSession, session_id) is not None
+
+    viewer_id = create_user(admin_app, email="session-delete-viewer@example.org", role="form_manager")
+    grant_rbac(admin_app, viewer_id, ["can_view_submissions"], form_id=form_id)
+    viewer = admin_app.test_client()
+    login(viewer, email="session-delete-viewer@example.org")
+    assert viewer.post(delete_url, data={"csrf_token": admin_csrf(viewer)}).status_code == 403
+    assert admin_client.post(delete_url, data={"csrf_token": admin_csrf(admin_client)}).status_code == 302
+    with factory() as db:
+        assert db.get(TrainingAttendanceSession, session_id) is None
+        assert db.execute(select(TrainingParticipantActionHistory).where(
+            TrainingParticipantActionHistory.action == "attendance_session_deleted"
+        )).scalar_one().actor_user_id is not None
+
+
+def test_attendance_card_responsive_accessible_and_delete_confirmed_in_browser(admin_app, admin_client):
+    playwright_api = pytest.importorskip("playwright.sync_api")
+    create_user(admin_app)
+    form_id = create_form(admin_app, slug="attendance_card_ui", definition_json=_training_management_definition())
+    factory = create_session_factory(admin_app.config["DATABASE_URL"])
+    with factory() as db:
+        form = db.get(Form, form_id)
+        submission = FormSubmission(submission_id="hidden-uuid-123", form_slug=form.slug, form_name=form.name,
+                                    imiona="Anna", nazwisko="Nowak", email="anna@example.org")
+        db.add(submission)
+        db.flush()
+        db.add(SubmissionTraining(submission_id=submission.id, training_id="excel", training_name_snapshot="Excel",
+                                  training_price_snapshot="1000.00", training_snapshot={}, status="selected"))
+        db.flush()
+        session = admin_app.extensions["services"].training_management_service.create_attendance_session(
+            db, form, "excel", name="Warsztaty", session_date=date(2026, 10, 12), actor_id=None,
+        )
+        admin_app.extensions["services"].training_management_service.update_attendance(
+            db, form, session.id, db.query(SubmissionTraining).filter_by(submission_id=submission.id).one().id,
+            "present", actor_id=None,
+        )
+        db.commit()
+        session_id = session.id
+    login(admin_client)
+
+    with playwright_api.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 390, "height": 800})
+
+        def serve(route):
+            url = urlsplit(route.request.url)
+            response = admin_client.get(url.path + (f"?{url.query}" if url.query else ""))
+            route.fulfill(status=response.status_code, content_type=response.content_type, body=response.data)
+
+        page.route("http://localhost/**", serve)
+        page.goto(f"http://localhost/admin/forms/{form_id}/training-management/excel#attendance")
+        card = page.locator("[data-attendance-session]")
+        assert card.get_by_role("heading", name="Warsztaty").count() == 1
+        assert card.get_by_role("button", name="Usuń sesję").count() == 1
+        assert card.get_by_role("button", name="Obecny", exact=True).count() >= 1
+        assert card.locator("[data-attendance-choice]").get_attribute("aria-label") == "Zaznacz Anna Nowak"
+        assert "hidden-uuid-123" not in card.inner_text()
+        assert card.locator("[data-attendance-inline] button[value='present']").get_attribute("aria-pressed") == "true"
+        assert card.locator("[data-attendance-inline] button[value='absent']").get_attribute("aria-pressed") == "false"
+        theme_backgrounds = {}
+        for theme in ("light", "dark"):
+            page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+            page.wait_for_timeout(200)
+            theme_backgrounds[theme] = card.locator("[data-attendance-inline] button[value='present']").evaluate(
+                "el => getComputedStyle(el).backgroundColor"
+            )
+            for width in (390, 1280):
+                page.set_viewport_size({"width": width, "height": 800})
+                assert card.evaluate("el => { const box = el.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth; }")
+                assert card.locator("[data-attendance-inline] button[value='present']").evaluate(
+                    "el => getComputedStyle(el).borderRadius === '999px'"
+                )
+                if width == 1280:
+                    bar_layout = card.locator(".training-attendance-session__bar").evaluate("""el => {
+                        const actions = [...el.querySelectorAll('button, a')];
+                        return actions.map(item => ({label: item.textContent.trim(), top: item.getBoundingClientRect().top,
+                            height: item.getBoundingClientRect().height}));
+                    }""")
+                    assert max(item["top"] for item in bar_layout) - min(item["top"] for item in bar_layout) < 2, bar_layout
+                    assert max(item["height"] for item in bar_layout) - min(item["height"] for item in bar_layout) < 2, bar_layout
+                assert card.locator("[data-attendance-inline]").evaluate("""el => {
+                    const active = getComputedStyle(el.querySelector('[aria-pressed="true"]'));
+                    const inactive = getComputedStyle(el.querySelector('[aria-pressed="false"]'));
+                    return active.backgroundColor !== inactive.backgroundColor;
+                }""")
+                assert card.locator(".training-attendance-bulk .training-attendance-choice-group button").first.evaluate(
+                    "el => getComputedStyle(el).borderRadius === '999px'"
+                )
+                inactive_button = card.locator("[data-attendance-inline] button[value='absent']")
+                initial_background = inactive_button.evaluate("el => getComputedStyle(el).backgroundColor")
+                inactive_button.hover()
+                page.wait_for_function("""initial => getComputedStyle(
+                    document.querySelector('[data-attendance-inline] button[value="absent"]')
+                ).backgroundColor !== initial""", arg=initial_background)
+                inactive_button.focus()
+                page.keyboard.press("Tab")
+                assert card.locator("[data-attendance-inline] button[value='excused']").evaluate(
+                    "el => el.matches(':focus-visible') && getComputedStyle(el).outlineWidth === '2px'"
+                )
+        assert theme_backgrounds["light"] != theme_backgrounds["dark"]
+        card.get_by_role("button", name="Usuń sesję").click()
+        dialog = page.locator("#admin-global-confirm-dialog")
+        assert dialog.is_visible()
+        assert "Warsztaty" in dialog.inner_text()
+        dialog.get_by_role("button", name="Anuluj").click()
+        assert not dialog.is_visible()
+        browser.close()
+    with factory() as db:
+        assert db.get(TrainingAttendanceSession, session_id) is not None
 
 
 def test_public_attendance_invalid_token_has_safe_styled_message(admin_client):

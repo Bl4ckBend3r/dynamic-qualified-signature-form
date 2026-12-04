@@ -93,6 +93,217 @@
     justify-content: flex-end;
 }
 
+.training-detail-ui .training-attendance-create {
+    margin-bottom: 16px;
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    background: var(--color-surface-muted);
+}
+.training-detail-ui .training-attendance-create > summary {
+    cursor: pointer;
+    padding: 12px 16px;
+    color: var(--color-text);
+    font-weight: 700;
+}
+.training-detail-ui .training-attendance-create .training-attendance-form { margin: 0 12px 12px; }
+.training-detail-ui .training-attendance-session { padding: 0; overflow: hidden; container-type: inline-size; }
+.training-detail-ui .training-attendance-session__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px 10px;
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-surface-muted);
+}
+.training-detail-ui .training-attendance-session__title h3 { margin: 0 0 4px; font-size: 1.12rem; }
+.training-detail-ui .training-attendance-session__title p { margin: 0; color: var(--color-text-muted); }
+.training-detail-ui .training-attendance-session__badge { flex: 0 0 auto; }
+.training-detail-ui .training-attendance-session__bar {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--color-border);
+}
+.training-detail-ui .training-attendance-session__status-actions,
+.training-detail-ui .training-attendance-session__utilities { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 6px; }
+.training-detail-ui .training-attendance-session__bar form { margin: 0; }
+.training-detail-ui .training-attendance-session__status-actions { padding-right: 10px; border-right: 1px solid var(--color-border); }
+.training-detail-ui .training-attendance-session__status-actions .is-active {
+    border-color: var(--color-border-strong);
+    background: var(--color-surface-muted);
+    color: var(--color-text);
+    font-weight: 800;
+}
+.training-detail-ui .training-attendance-session__delete {
+    margin-left: auto;
+    padding-left: 12px;
+    border-left: 1px solid var(--color-border);
+    flex: 0 0 auto;
+}
+.training-detail-ui .training-attendance-session__bar .compact {
+    height: 36px;
+    min-height: 36px;
+    margin: 0;
+    padding: 0 10px;
+    white-space: nowrap;
+}
+@container (max-width: 720px) {
+    .training-detail-ui .training-attendance-session__bar { flex-wrap: wrap; }
+    .training-detail-ui .training-attendance-session__status-actions { padding-right: 0; border-right: 0; }
+    .training-detail-ui .training-attendance-session__delete { margin-left: 0; padding-left: 0; border-left: 0; }
+}
+@container (max-width: 500px) {
+    .training-detail-ui .training-attendance-session__delete {
+        width: 100%;
+        padding-top: 8px;
+        border-top: 1px solid var(--color-border);
+    }
+}
+.training-detail-ui .training-attendance-session > :is(.training-attendance-tools, .training-attendance-bulk, .training-attendance-error, .training-attendance-message, .admin-table-wrap) {
+    margin-left: 16px;
+    margin-right: 16px;
+}
+
+.training-detail-ui .training-attendance-tools {
+    display: grid;
+    grid-template-columns: minmax(190px, 250px) minmax(0, 1fr);
+    align-items: end;
+    gap: 12px;
+    margin-top: 12px;
+    margin-bottom: 12px;
+}
+.training-detail-ui .training-attendance-tools > label { display: grid; gap: 4px; min-width: min(100%, 220px); }
+.training-detail-ui .training-attendance-tools input {
+    min-height: 36px;
+    padding: 6px 10px;
+    color: var(--color-text);
+    background: var(--color-input-bg);
+    border: 1px solid var(--color-border);
+    border-radius: 7px;
+}
+.training-detail-ui .training-attendance-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.training-detail-ui .training-attendance-filters button {
+    min-height: 34px;
+    padding: 5px 9px;
+    border: 1px solid var(--color-border);
+    border-radius: 7px;
+    color: var(--color-text);
+    background: var(--color-surface);
+    cursor: pointer;
+}
+.training-detail-ui .training-attendance-choice-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    width: max-content;
+    max-width: 100%;
+    gap: 2px;
+    margin: 0;
+    padding: 3px;
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+    background: var(--color-surface-muted);
+}
+.training-detail-ui .training-attendance-choice-group button {
+    min-height: 32px;
+    padding: 5px 10px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    color: var(--color-text-muted);
+    background: transparent;
+    box-shadow: none;
+    font-size: .82rem;
+    font-weight: 650;
+    line-height: 1.2;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color .15s ease, color .15s ease, box-shadow .15s ease;
+    margin: 0;
+}
+.training-detail-ui .training-attendance-choice-group button:hover:not(:disabled) {
+    color: var(--color-text);
+    background: var(--color-surface-hover);
+}
+.training-detail-ui .training-attendance-choice-group button:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+    position: relative;
+    z-index: 1;
+}
+.training-detail-ui .training-attendance-choice-group button:active:not(:disabled) { transform: translateY(1px); }
+.training-detail-ui .training-attendance-choice-group button:disabled { opacity: .48; cursor: not-allowed; }
+.training-detail-ui .training-attendance-filters button.is-active {
+    border-color: var(--color-border-strong);
+    background: var(--color-surface-muted);
+    font-weight: 700;
+}
+.training-detail-ui .training-attendance-filters [data-attendance-count] {
+    margin-inline-start: 3px;
+    font-weight: 700;
+}
+.training-detail-ui .training-attendance-choice-group button[value="present"].is-active,
+.training-detail-ui .attendance-state--present { background: var(--color-success-bg); color: var(--color-success); }
+.training-detail-ui .training-attendance-choice-group button[value="absent"].is-active,
+.training-detail-ui .attendance-state--absent { background: var(--color-danger-bg); color: var(--color-danger); }
+.training-detail-ui .training-attendance-choice-group button[value="excused"].is-active,
+.training-detail-ui .attendance-state--excused { background: var(--color-warning-bg); color: var(--color-warning); }
+.training-detail-ui .training-attendance-choice-group button.is-active {
+    border-color: currentColor;
+    box-shadow: 0 1px 3px color-mix(in srgb, currentColor 14%, transparent);
+    font-weight: 800;
+}
+.training-detail-ui .attendance-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 8px;
+    border-radius: 7px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+.training-detail-ui .attendance-state--pending { background: var(--color-surface-muted); color: var(--color-text-muted); }
+.training-detail-ui .training-attendance-table th,
+.training-detail-ui .training-attendance-table td { padding: 6px 8px; vertical-align: middle; }
+.training-detail-ui .training-attendance-table th:first-child,
+.training-detail-ui .training-attendance-table td:first-child { width: 44px; text-align: center; }
+.training-detail-ui .training-attendance-table th:nth-child(2) { width: 26%; }
+.training-detail-ui .training-attendance-table th:nth-child(3) { width: 150px; }
+.training-detail-ui .training-attendance-name { font-weight: 650; }
+.training-detail-ui .training-attendance-error { color: var(--color-danger); }
+.training-detail-ui .training-attendance-message { color: var(--color-success); }
+.training-detail-ui .training-attendance-error,
+.training-detail-ui .training-attendance-message { margin: 6px 0; font-size: .9rem; }
+.training-detail-ui [hidden] { display: none !important; }
+
+.training-detail-ui .training-attendance-bulk {
+    margin-top: 0;
+    margin-bottom: 12px;
+    padding: 9px 10px;
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    background: var(--color-surface-muted);
+}
+
+.training-detail-ui .training-attendance-bulk__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 7px;
+}
+
+.training-detail-ui .training-attendance-bulk__label { color: var(--color-text-muted); margin-left: 6px; }
+.training-detail-ui [data-attendance-selected] { padding: 5px 8px; border-radius: 7px; background: var(--color-surface); font-weight: 700; }
+
+.training-detail-ui .training-attendance-table input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--color-primary);
+    cursor: pointer;
+}
+
 .training-detail-ui .training-message-form,
 .training-detail-ui .training-survey-meta {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -410,6 +621,19 @@
 }
 
 @media (max-width: 700px) {
+    .training-detail-ui .training-attendance-session__header { align-items: flex-start; }
+    .training-detail-ui .training-attendance-tools { grid-template-columns: minmax(0, 1fr); }
+    .training-detail-ui .training-attendance-table thead { display: none; }
+    .training-detail-ui .training-attendance-table,
+    .training-detail-ui .training-attendance-table tbody,
+    .training-detail-ui .training-attendance-table tr,
+    .training-detail-ui .training-attendance-table td { display: block; width: 100%; }
+    .training-detail-ui .training-attendance-table tr[data-attendance-row] {
+        padding: 10px;
+        border-bottom: 1px solid var(--color-border);
+    }
+    .training-detail-ui .training-attendance-table td { padding: 4px 0; }
+    .training-detail-ui .training-attendance-tools > label { width: 100%; }
     .training-detail-ui .training-page-title {
         flex-direction: column;
     }

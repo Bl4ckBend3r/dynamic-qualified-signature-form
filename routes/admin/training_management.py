@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+from collections import Counter
 from copy import deepcopy
 from datetime import date, datetime
 from io import BytesIO, StringIO
@@ -8,7 +9,7 @@ import json
 import re
 from zoneinfo import ZoneInfo
 
-from flask import abort, current_app, flash, g, redirect, render_template, request, send_file, url_for
+from flask import abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file, url_for
 from sqlalchemy import select
 
 from models import (
@@ -49,13 +50,14 @@ _PARTICIPANT_CSV_HEADERS = (
 )
 
 
-def _participant_filters(*, include_pii: bool) -> dict[str, str]:
+def _participant_filters(*, include_pii: bool, source=None, prefix: str = "") -> dict[str, str]:
+    source = request.args if source is None else source
     return {
-        "status": request.args.get("status", ""),
-        "agreement": request.args.get("agreement", ""),
-        "attendance": request.args.get("attendance", ""),
-        "survey_sent": request.args.get("survey_sent", ""),
-        "query": request.args.get("query", "") if include_pii else "",
+        "status": source.get(prefix + "status", ""),
+        "agreement": source.get(prefix + "agreement", ""),
+        "attendance": source.get(prefix + "attendance", ""),
+        "survey_sent": source.get(prefix + "survey_sent", ""),
+        "query": source.get(prefix + "query", "") if include_pii else "",
     }
 
 
@@ -593,6 +595,13 @@ def training_management_detail(form_id: int, training_id: str):
                 )
             ).scalars().all()
         }
+        attendance_counts = {
+            item.id: Counter(
+                attendance_records[(item.id, participant["id"])].status
+                for participant in participants
+                if (item.id, participant["id"]) in attendance_records
+            ) for item in sessions
+        }
         surveys = db.execute(select(TrainingSurvey).where(TrainingSurvey.form_id == form.id, TrainingSurvey.training_id == training_id).order_by(TrainingSurvey.id.desc())).scalars().all()
         knowledge_tests = {}
         for item in surveys:
@@ -608,7 +617,7 @@ def training_management_detail(form_id: int, training_id: str):
         ).scalars().all()
         templates = db.execute(select(MailTemplate).where(MailTemplate.form_id == form.id, MailTemplate.is_active.is_(True)).order_by(MailTemplate.name)).scalars().all()
         permissions = {key: has_permission(db, key, form=form) for key in ("can_view_sensitive_data", "can_send_email", "can_manage_documents", "can_export_data")}
-        return render_template("admin/trainings/detail.html", form=form, training=training, participants=participants, sessions=sessions, attendance_records=attendance_records, surveys=satisfaction_surveys, knowledge_tests=knowledge_tests, test_kpis=test_kpis, comparison=comparison, history=history, templates=templates, permissions=permissions)
+        return render_template("admin/trainings/detail.html", form=form, training=training, participants=participants, sessions=sessions, attendance_records=attendance_records, attendance_counts=attendance_counts, surveys=satisfaction_surveys, knowledge_tests=knowledge_tests, test_kpis=test_kpis, comparison=comparison, history=history, templates=templates, permissions=permissions)
 
 
 @bp.post("/forms/<int:form_id>/training-management/<training_id>/participants/<int:participant_id>/remove")
@@ -731,6 +740,24 @@ def training_attendance_status(form_id: int, training_id: str, session_id: int):
     return redirect(url_for("admin.training_management_detail", form_id=form_id, training_id=training_id))
 
 
+@bp.post("/forms/<int:form_id>/training-management/<training_id>/attendance/<int:session_id>/delete")
+@login_required
+def training_attendance_delete(form_id: int, training_id: str, session_id: int):
+    validate_csrf()
+    with db_session_factory()() as db:
+        form = ensure_form_access(db, form_id, permission="can_view_submissions")
+        _require_permission(db, form, "can_manage_documents")
+        try:
+            _training_service().delete_attendance_session(
+                db, form, training_id, session_id, actor_id=g.admin_user.id,
+            )
+        except TrainingManagementError:
+            abort(404)
+        db.commit()
+    flash("Usunięto sesję obecności.", "success")
+    return redirect(url_for("admin.training_management_detail", form_id=form_id, training_id=training_id) + "#attendance")
+
+
 @bp.post("/forms/<int:form_id>/training-management/<training_id>/attendance/<int:session_id>/send")
 @login_required
 def training_attendance_send(form_id: int, training_id: str, session_id: int):
@@ -764,16 +791,58 @@ def training_attendance_send(form_id: int, training_id: str, session_id: int):
 @login_required
 def training_attendance_update(form_id: int, training_id: str, session_id: int, participant_id: int):
     validate_csrf()
+    wants_json = request.headers.get("Accept", "").startswith("application/json")
     with db_session_factory()() as db:
         form = ensure_form_access(db, form_id, permission="can_view_submissions")
         _require_permission(db, form, "can_manage_documents")
         _session_for_form(db, form, training_id, session_id)
         try:
-            _training_service().update_attendance(db, form, session_id, participant_id, request.form.get("status", ""), actor_id=g.admin_user.id)
+            record = _training_service().update_attendance(db, form, session_id, participant_id, request.form.get("status", ""), actor_id=g.admin_user.id)
             db.commit()
         except TrainingManagementError as exc:
+            if wants_json:
+                return jsonify(ok=False, error=str(exc)), 400
             flash(str(exc), "error")
+        else:
+            if wants_json:
+                return jsonify(ok=True, status=record.status, participant_ids=[participant_id])
     return redirect(url_for("admin.training_management_detail", form_id=form_id, training_id=training_id))
+
+
+@bp.post("/forms/<int:form_id>/training-management/<training_id>/attendance/<int:session_id>/bulk")
+@login_required
+def training_attendance_bulk(form_id: int, training_id: str, session_id: int):
+    validate_csrf()
+    wants_json = request.headers.get("Accept", "").startswith("application/json")
+    with db_session_factory()() as db:
+        form = ensure_form_access(db, form_id, permission="can_view_submissions")
+        _require_permission(db, form, "can_manage_documents")
+        _session_for_form(db, form, training_id, session_id)
+        filters = _participant_filters(
+            include_pii=has_permission(db, "can_view_sensitive_data", form=form),
+            source=request.form, prefix="filter_",
+        )
+        try:
+            participant_ids = request.form.getlist("participant_ids")
+            status = request.form.get("status", "")
+            count = _training_service().update_attendance_bulk(
+                db, form, session_id, participant_ids,
+                status, filters=filters,
+                include_pii=has_permission(db, "can_view_sensitive_data", form=form),
+                actor_id=g.admin_user.id,
+            )
+        except TrainingManagementError as exc:
+            if wants_json:
+                return jsonify(ok=False, error=str(exc)), 400
+            abort(400, description=str(exc))
+        db.commit()
+        if wants_json:
+            return jsonify(ok=True, status=status, participant_ids=[int(value) for value in participant_ids], changed=count)
+        flash(f"Zaktualizowano obecność {count} uczestników.", "success")
+    return redirect(url_for(
+        "admin.training_management_detail", form_id=form_id, training_id=training_id,
+        **{key: value for key, value in filters.items() if value},
+    ) + "#attendance")
 
 
 @bp.get("/forms/<int:form_id>/training-management/<training_id>/attendance/<int:session_id>.csv")

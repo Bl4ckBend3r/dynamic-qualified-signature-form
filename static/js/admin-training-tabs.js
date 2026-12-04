@@ -180,4 +180,123 @@
         "hashchange",
         syncWithUrl
     );
+
+    const statusLabels = {
+        present: ["Obecny", "✓"], absent: ["Nieobecny", "×"],
+        excused: ["Usprawiedliwiony", "○"], pending: ["Oczekuje", "…"],
+    };
+    page.querySelectorAll("[data-attendance-session]").forEach((card) => {
+        const bulk = card.querySelector("[data-attendance-bulk]");
+        if (!bulk) return;
+        const rows = [...card.querySelectorAll("[data-attendance-row]")];
+        const search = card.querySelector("[data-attendance-search]");
+        const filters = [...card.querySelectorAll("[data-attendance-filter]")];
+        const selected = bulk.querySelector("[data-attendance-selected]");
+        const error = card.querySelector("[data-attendance-error]");
+        const message = card.querySelector("[data-attendance-message]");
+        const empty = card.querySelector("[data-attendance-empty]");
+        let activeFilter = "all";
+        let busy = false;
+
+        const update = () => {
+            const query = search.value.trim().toLocaleLowerCase();
+            const counts = {all: 0, present: 0, absent: 0, excused: 0, pending: 0};
+            let visible = 0;
+            rows.forEach((row) => {
+                const matchesSearch = row.dataset.search.includes(query);
+                if (matchesSearch) {
+                    counts.all += 1;
+                    counts[row.dataset.status] += 1;
+                }
+                row.hidden = !matchesSearch || (activeFilter !== "all" && row.dataset.status !== activeFilter);
+                if (row.hidden) row.querySelector("[data-attendance-choice]").checked = false;
+                else visible += 1;
+            });
+            card.querySelectorAll("[data-attendance-count]").forEach((node) => {
+                node.textContent = counts[node.dataset.attendanceCount];
+            });
+            const count = rows.filter((row) => !row.hidden && row.querySelector("[data-attendance-choice]").checked).length;
+            selected.textContent = `Zaznaczono: ${count}`;
+            bulk.querySelectorAll("[data-attendance-submit]").forEach((button) => {
+                button.disabled = busy || count === 0;
+            });
+            if (empty) empty.hidden = visible !== 0;
+        };
+
+        const setStatus = (row, status) => {
+            row.dataset.status = status;
+            const state = row.querySelector("[data-attendance-state]");
+            state.className = `attendance-state attendance-state--${status}`;
+            state.querySelector("[aria-hidden]").textContent = statusLabels[status][1];
+            state.querySelector("[data-attendance-state-label]").textContent = statusLabels[status][0];
+            row.querySelectorAll("[data-attendance-action]").forEach((button) => {
+                const active = button.value === status;
+                button.classList.toggle("is-active", active);
+                button.setAttribute("aria-pressed", String(active));
+            });
+        };
+
+        const save = async (form, status) => {
+            busy = true;
+            error.hidden = true;
+            message.textContent = "Zapisywanie…";
+            card.querySelectorAll("[data-attendance-action]").forEach((button) => { button.disabled = true; });
+            update();
+            try {
+                const data = new FormData(form);
+                data.set("status", status);
+                const response = await fetch(form.action, {
+                    method: "POST", body: data, credentials: "same-origin",
+                    headers: {Accept: "application/json"},
+                });
+                const result = await response.json().catch(() => null);
+                if (!response.ok || !result?.ok) throw new Error(result?.error || "Nie udało się zapisać obecności.");
+                const updated = new Set(result.participant_ids.map(String));
+                rows.forEach((row) => {
+                    if (updated.has(row.dataset.participantId)) {
+                        setStatus(row, result.status);
+                        row.querySelector("[data-attendance-choice]").checked = false;
+                    }
+                });
+                message.textContent = "Zmiany zapisane.";
+            } catch (failure) {
+                error.textContent = failure.message || "Nie udało się zapisać obecności.";
+                error.hidden = false;
+                message.textContent = "";
+            } finally {
+                busy = false;
+                card.querySelectorAll("[data-attendance-action]").forEach((button) => { button.disabled = false; });
+                update();
+            }
+        };
+
+        filters.forEach((button) => button.addEventListener("click", () => {
+            activeFilter = button.dataset.attendanceFilter;
+            filters.forEach((item) => {
+                const active = item === button;
+                item.classList.toggle("is-active", active);
+                item.setAttribute("aria-pressed", String(active));
+            });
+            update();
+        }));
+        search.addEventListener("input", update);
+        card.querySelectorAll("[data-attendance-choice]").forEach((choice) => choice.addEventListener("change", update));
+        bulk.querySelector("[data-attendance-select-all]").addEventListener("click", () => {
+            rows.forEach((row) => { if (!row.hidden) row.querySelector("[data-attendance-choice]").checked = true; });
+            update();
+        });
+        bulk.querySelector("[data-attendance-select-none]").addEventListener("click", () => {
+            rows.forEach((row) => { row.querySelector("[data-attendance-choice]").checked = false; });
+            update();
+        });
+        bulk.addEventListener("submit", (event) => {
+            event.preventDefault();
+            if (!busy && event.submitter?.value) save(bulk, event.submitter.value);
+        });
+        card.querySelectorAll("[data-attendance-inline]").forEach((form) => form.addEventListener("submit", (event) => {
+            event.preventDefault();
+            if (!busy && event.submitter?.value) save(form, event.submitter.value);
+        }));
+        update();
+    });
 })();

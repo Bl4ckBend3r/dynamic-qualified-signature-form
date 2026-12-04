@@ -1,5 +1,6 @@
 from datetime import date, datetime, timezone
 
+import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -11,10 +12,11 @@ from models import (
     SubmissionFile,
     SubmissionTraining,
     TrainingAttendanceRecord,
+    TrainingAttendanceSession,
     TrainingParticipantActionHistory,
     TrainingSurveyInvitation,
 )
-from services.training_management_service import TrainingManagementService
+from services.training_management_service import TrainingManagementError, TrainingManagementService
 
 
 def _definition():
@@ -108,6 +110,105 @@ def test_attendance_token_is_hashed_and_confirmation_is_idempotent():
         assert db.execute(select(TrainingAttendanceRecord).where(TrainingAttendanceRecord.session_id == session.id)).scalars().all() == [record]
         assert record.status == "present"
         assert record.confirmation_method == "email_link"
+
+
+def test_bulk_attendance_respects_session_filters_and_writes_history_atomically():
+    with _db() as db:
+        form, _version, _submission, first, other_training = _seed(db)
+        second_submission = FormSubmission(
+            submission_id="SUB-2", form_slug=form.slug, form_name=form.name,
+            imiona="Anna", nazwisko="Nowak", email="anna@example.org",
+        )
+        db.add(second_submission)
+        db.flush()
+        second = SubmissionTraining(
+            submission_id=second_submission.id, training_id="excel", training_name_snapshot="Excel",
+            training_price_snapshot="1000.00", training_snapshot={}, status="selected",
+        )
+        db.add(second)
+        db.flush()
+        service = TrainingManagementService()
+        session = service.create_attendance_session(
+            db, form, "excel", name="Pierwszy termin", session_date=date(2026, 10, 12), actor_id=None,
+        )
+        db.flush()
+        records = {row.submission_training_id: row for row in db.execute(
+            select(TrainingAttendanceRecord).where(TrainingAttendanceRecord.session_id == session.id)
+        ).scalars()}
+        with pytest.raises(TrainingManagementError):
+            service.update_attendance_bulk(
+                db, form, session.id, [first.id, other_training.id], "present",
+                filters={}, include_pii=True, actor_id=None,
+            )
+        assert all(record.status == "pending" for record in records.values())
+        with pytest.raises(TrainingManagementError):
+            service.update_attendance_bulk(
+                db, form, session.id, [first.id, second.id], "present",
+                filters={"status": "agreement_signed_by_office"}, include_pii=True, actor_id=None,
+            )
+        assert all(record.status == "pending" for record in records.values())
+        assert service.update_attendance_bulk(
+            db, form, session.id, [first.id, second.id], "present",
+            filters={}, include_pii=True, actor_id=None,
+        ) == 2
+        db.commit()
+        assert all(record.status == "present" for record in records.values())
+        history = db.execute(select(TrainingParticipantActionHistory).where(
+            TrainingParticipantActionHistory.action == "attendance_manual_update"
+        )).scalars().all()
+        assert len(history) == 2
+        assert {item.submission_training_id for item in history} == {first.id, second.id}
+        assert all(item.metadata_json["session_id"] == session.id for item in history)
+        assert service.update_attendance_bulk(
+            db, form, session.id, [first.id], "present", filters={}, include_pii=True, actor_id=None,
+        ) == 0
+        assert service.update_attendance_bulk(
+            db, form, session.id, [first.id], "pending", filters={}, include_pii=True, actor_id=None,
+        ) == 1
+        assert records[first.id].status == "pending"
+        assert records[first.id].confirmed_at is None
+        assert records[first.id].confirmation_method == ""
+
+
+def test_delete_attendance_session_revokes_links_and_preserves_audit():
+    with _db() as db:
+        form, _version, submission, participant, _other = _seed(db)
+        service = TrainingManagementService()
+        first = service.create_attendance_session(
+            db, form, "excel", name="Termin usuwany", session_date=date(2026, 10, 12), actor_id=None,
+        )
+        second = service.create_attendance_session(
+            db, form, "excel", name="Termin zachowany", session_date=date(2026, 10, 13), actor_id=None,
+        )
+        first.status = "active"
+        db.flush()
+        record, _submission, token = service.attendance_links(db, first)[0]
+        service.update_attendance(db, form, first.id, participant.id, "present", actor_id=None)
+        db.flush()
+        assert service.resolve_attendance_token(db, token) is not None
+        with pytest.raises(TrainingManagementError):
+            service.delete_attendance_session(db, form, "python", first.id, actor_id=None)
+        assert db.get(TrainingAttendanceSession, first.id) is not None
+        service.delete_attendance_session(db, form, "excel", first.id, actor_id=None)
+        db.commit()
+        assert db.get(TrainingAttendanceSession, first.id) is None
+        assert db.get(TrainingAttendanceSession, second.id) is not None
+        assert db.execute(select(TrainingAttendanceRecord).where(
+            TrainingAttendanceRecord.session_id == first.id
+        )).scalars().all() == []
+        assert service.resolve_attendance_token(db, token) is None
+        assert db.get(SubmissionTraining, participant.id) is not None
+        assert db.get(FormSubmission, submission.id) is not None
+        deleted = db.execute(select(TrainingParticipantActionHistory).where(
+            TrainingParticipantActionHistory.action == "attendance_session_deleted"
+        )).scalar_one()
+        assert deleted.metadata_json["name"] == "Termin usuwany"
+        assert deleted.metadata_json["records"][0]["participant_id"] == participant.id
+        assert deleted.metadata_json["records"][0]["status"] == "present"
+        assert deleted.metadata_json["records"][0]["confirmed_at"] is not None
+        assert db.execute(select(TrainingParticipantActionHistory).where(
+            TrainingParticipantActionHistory.action == "attendance_manual_update"
+        )).scalar_one().submission_training_id == participant.id
 
 
 def test_archived_submission_blocks_attendance_and_survey_tokens():

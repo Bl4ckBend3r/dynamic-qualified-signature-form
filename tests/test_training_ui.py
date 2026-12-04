@@ -1,4 +1,97 @@
 from pathlib import Path
+import json
+import pytest
+
+
+def test_bulk_attendance_selection_updates_count_without_navigation():
+    playwright_api = pytest.importorskip("playwright.sync_api")
+    html_content = """
+        <div class="training-detail-page">
+          <nav data-training-tabs><a data-training-tab href="#attendance">Obecność</a></nav>
+          <section class="training-section" id="attendance">
+           <article data-attendance-session>
+            <input data-attendance-search>
+            <button data-attendance-filter="all">Wszyscy</button>
+            <button data-attendance-filter="pending">Oczekuje</button>
+            <span data-attendance-count="all"></span><span data-attendance-count="pending"></span>
+            <span data-attendance-count="present"></span><span data-attendance-count="absent"></span>
+            <span data-attendance-count="excused"></span>
+            <form id="attendance-bulk-1" data-attendance-bulk action="http://localhost/bulk">
+              <button type="button" data-attendance-select-all>Zaznacz wszystkich</button>
+              <button type="button" data-attendance-select-none>Odznacz wszystkich</button>
+              <span data-attendance-selected></span>
+              <button type="submit" value="excused" data-attendance-submit>Usprawiedliwiony</button>
+            </form>
+            <p data-attendance-error hidden></p><p data-attendance-message></p>
+            <div data-attendance-row data-status="pending" data-search="anna" data-participant-id="1">
+              <input type="checkbox" form="attendance-bulk-1" name="participant_ids" value="1" data-attendance-choice="1">
+              <span data-attendance-state><span aria-hidden="true">…</span><span data-attendance-state-label>Oczekuje</span></span>
+              <form data-attendance-inline action="http://localhost/single"><button name="status" value="present" data-attendance-action>Obecny</button></form>
+            </div>
+            <div data-attendance-row data-status="present" data-search="jan" data-participant-id="2">
+              <input type="checkbox" form="attendance-bulk-1" name="participant_ids" value="2" data-attendance-choice="1">
+              <span data-attendance-state><span aria-hidden="true">✓</span><span data-attendance-state-label>Obecny</span></span>
+              <form data-attendance-inline action="http://localhost/single"><button name="status" value="absent" data-attendance-action>Nieobecny</button></form>
+            </div>
+            <div data-attendance-empty hidden></div>
+           </article>
+          </section>
+        </div>
+    """
+    fail = {"enabled": False}
+    posts = []
+
+    def serve(route):
+        if route.request.method == "GET":
+            route.fulfill(status=200, content_type="text/html", body=html_content)
+            return
+        posts.append(route.request.post_data)
+        if fail["enabled"]:
+            route.fulfill(status=400, content_type="application/json", body=json.dumps({"ok": False, "error": "Błąd zapisu"}))
+        else:
+            payload = ({"ok": True, "status": "absent", "participant_ids": [2]}
+                       if route.request.url.endswith("/single") else
+                       {"ok": True, "status": "excused", "participant_ids": [1]})
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(payload))
+
+    with playwright_api.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.route("http://localhost/**", serve)
+        page.goto("http://localhost/")
+        page.add_script_tag(path="static/js/admin-training-tabs.js")
+        submit = page.locator("[data-attendance-submit]")
+        count = page.locator("[data-attendance-selected]")
+        assert submit.is_disabled() and count.inner_text() == "Zaznaczono: 0"
+        page.locator("[data-attendance-select-all]").click()
+        assert submit.is_enabled() and count.inner_text() == "Zaznaczono: 2"
+        page.locator("[data-attendance-choice]").first.uncheck()
+        assert count.inner_text() == "Zaznaczono: 1"
+        page.locator("[data-attendance-select-none]").click()
+        assert submit.is_disabled() and count.inner_text() == "Zaznaczono: 0"
+        page.locator("[data-attendance-filter='pending']").click()
+        assert page.locator("[data-participant-id='2']").is_hidden()
+        page.locator("[data-attendance-filter='all']").click()
+        search = page.locator("[data-attendance-search]")
+        search.fill("anna")
+        page.locator("[data-attendance-select-all]").click()
+        assert count.inner_text() == "Zaznaczono: 1"
+        submit.click()
+        page.locator("[data-attendance-message]").get_by_text("Zmiany zapisane.").wait_for()
+        assert page.locator("[data-attendance-row]").first.get_attribute("data-status") == "excused"
+        assert page.locator("[data-attendance-count='excused']").inner_text() == "1"
+        assert "participant_ids" in posts[0] and "status" in posts[0]
+        search.fill("")
+        page.locator("[data-attendance-inline] button").last.click()
+        page.wait_for_function("document.querySelector('[data-participant-id=\"2\"]').dataset.status === 'absent'")
+        assert page.locator("[data-participant-id='2'] [data-attendance-action]").get_attribute("aria-pressed") == "true"
+        fail["enabled"] = True
+        page.locator("[data-attendance-inline] button").first.click()
+        page.wait_for_function("document.querySelector('[data-attendance-error]').textContent.includes('Błąd zapisu')")
+        assert page.locator("[data-attendance-error]").inner_text() == "Błąd zapisu"
+        assert page.locator("[data-attendance-row]").first.get_attribute("data-status") == "excused"
+        assert page.url == "http://localhost/"
+        browser.close()
 
 
 def _read_css_with_imports(path, visited=None):

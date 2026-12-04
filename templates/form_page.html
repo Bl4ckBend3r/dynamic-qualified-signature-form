@@ -43,7 +43,7 @@ endblock %} {% block extra_js %}
       />
     </div>
     {% endif %} {% if form_definition.description %}
-    <p class="form-description">{{ form_definition.description }}</p>
+    <div class="form-description">{{ form_definition.description|form_description_html }}</div>
     {% endif %}
   </div>
 

@@ -1,5 +1,17 @@
 /* FORMS SHOWCASE */
 
+.form-description {
+    overflow-wrap: anywhere;
+    line-height: 1.55;
+}
+.form-description > :first-child { margin-top: 0; }
+.form-description > :last-child { margin-bottom: 0; }
+.form-description-align-left { text-align: left; }
+.form-description-align-center { text-align: center; }
+.form-description-align-right { text-align: right; }
+.form-description-align-justify { text-align: justify; }
+.form-description ul, .form-description ol { padding-inline-start: 1.5em; }
+
 .card-header {
     display: flex;
     flex-direction: column;

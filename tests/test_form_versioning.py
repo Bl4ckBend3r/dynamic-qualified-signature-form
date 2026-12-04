@@ -116,6 +116,18 @@ def _seed_active_versioned_submission(db, service, *, status="SUBMITTED"):
     return form, first, submission
 
 
+def test_form_description_survives_version_snapshot_and_json_export(tmp_path):
+    _url, Session = _database(tmp_path)
+    description = '<p class="form-description-align-center"><strong>Opis</strong></p><ol><li>Etap</li></ol>'
+    with Session.begin() as db:
+        form = _form_with_field(db, slug="rich-description")
+        form.description = description
+        version = FormVersionService().create_initial_version(db, form, actor_id=None, status=FORM_VERSION_PUBLISHED)
+        assert version.definition_json["description"] == description
+        exported = json.loads(json.dumps(version.definition_json))
+        assert FormConfigService().normalize_form_config(exported)["description"] == description
+
+
 def test_conditional_checkbox_rule_survives_clone_and_publish(tmp_path):
     _url, Session = _database(tmp_path)
     service = FormVersionService()

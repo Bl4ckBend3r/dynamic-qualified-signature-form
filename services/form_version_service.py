@@ -248,7 +248,8 @@ class FormVersionService:
 
         form.name = str(snapshot_value("name", form.name) or "")
         form.title = str(snapshot_value("title", form.title) or "")
-        form.description = str(snapshot_value("description", "") or "")
+        from services.instruction_html_service import sanitize_form_description_html
+        form.description = sanitize_form_description_html(snapshot_value("description", ""))
         form.user_instruction = str(snapshot_value("user_instruction", "") or "") or None
         form.user_instruction_config = deepcopy(snapshot_value("user_instruction_config", {}) or {})
         form.label_text = str(snapshot_value("label_text", "") or "")

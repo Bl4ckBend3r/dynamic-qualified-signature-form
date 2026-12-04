@@ -4014,6 +4014,70 @@ def test_form_edit_saves_logo_alignment(admin_app, admin_client):
         assert db.get(Form, form_id).logo_alignment == "right"
 
 
+def test_form_description_editor_persists_and_renders_in_preview(admin_app, admin_client):
+    create_user(admin_app)
+    form_id = create_form(admin_app, slug="rich_description", name="Opis")
+    login(admin_client)
+    edit_url = f"/admin/forms/{form_id}/edit"
+    editor_html = admin_client.get(edit_url).get_data(as_text=True)
+    assert 'contenteditable="true" role="textbox"' in editor_html
+    assert 'data-description-toolbar' in editor_html
+    token = editor_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    description = '<p class="form-description-align-justify"><strong>Opis</strong></p><ul><li>Punkt</li></ul>'
+    response = admin_client.post(edit_url, data={
+        "csrf_token": token, "name": "Opis", "slug": "rich_description", "title": "Opis",
+        "description": description, "workflow_json": "{}", "is_active": "on", "is_public": "on",
+    })
+    assert response.status_code == 302
+    with create_session_factory(admin_app.config["DATABASE_URL"])() as db:
+        form = db.get(Form, form_id)
+        assert form.description == description
+        assert form.definition_json["description"] == description
+        version = FormVersion(form_id=form_id, version_major=1, version_minor=0,
+                              version_label="1.0", status="draft",
+                              definition_json={"title": "Opis", "description": form.description, "fields": []})
+        db.add(version)
+        db.commit()
+        version_id = version.id
+    assert description in admin_client.get(edit_url).get_data(as_text=True)
+    assert f'<div class="form-description">{description}</div>' in admin_client.get(
+        f"/admin/forms/{form_id}/versions/{version_id}/preview"
+    ).get_data(as_text=True)
+
+
+def test_form_description_toolbar_formats_selection_in_browser(admin_app, admin_client):
+    playwright_api = pytest.importorskip("playwright.sync_api")
+    create_user(admin_app)
+    form_id = create_form(admin_app, slug="rich_description_browser", name="Opis")
+    login(admin_client)
+
+    with playwright_api.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.route("http://localhost/**", lambda route: route.fulfill(
+            status=(response := admin_client.get(urlsplit(route.request.url).path)).status_code,
+            content_type=response.content_type, body=response.data,
+        ))
+        page.goto(f"http://localhost/admin/forms/{form_id}/edit")
+        editor = page.locator("[data-description-editor]")
+        editor.fill("Ważny opis")
+        page.evaluate("""() => {
+            const node = document.querySelector('[data-description-editor]').firstChild;
+            const range = document.createRange(); range.selectNodeContents(node);
+            const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+        }""")
+        page.get_by_role("button", name="Pogrubienie", exact=True).click()
+        page.get_by_role("button", name="Wyśrodkuj", exact=True).click()
+        saved = page.locator("[data-description-value]").input_value()
+        assert "<b>Ważny opis</b>" in saved or "<strong>Ważny opis</strong>" in saved
+        assert "text-align: center" in saved or 'align="center"' in saved
+        for theme in ("light", "dark"):
+            page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+            page.set_viewport_size({"width": 390, "height": 800})
+            assert editor.evaluate("el => el.getBoundingClientRect().right <= innerWidth")
+        browser.close()
+
+
 def test_upload_form_detects_fields(admin_app, admin_client):
     create_user(admin_app)
     login(admin_client)

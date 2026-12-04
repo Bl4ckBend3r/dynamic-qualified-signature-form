@@ -29,6 +29,32 @@ from services.admin_form_service import (
     validate_admin_form_config,
 )
 from services.training_catalog_service import TrainingCatalogService
+from services.instruction_html_service import sanitize_form_description_html
+
+
+def test_form_description_json_round_trip_and_html_safety():
+    description = (
+        '<p style="text-align: center" onclick="evil()"><strong>Ważne</strong> '
+        '<em>szkolenie</em> <u>2026</u><br>Druga linia</p>'
+        '<ol><li>Pierwszy</li><li>Drugi</li></ol>'
+        '<script>alert(1)</script><a href="javascript:alert(2)">link</a>'
+    )
+    expected = (
+        '<p class="form-description-align-center"><strong>Ważne</strong> '
+        '<em>szkolenie</em> <u>2026</u><br>Druga linia</p>'
+        '<ol><li>Pierwszy</li><li>Drugi</li></ol>link'
+    )
+    assert sanitize_form_description_html(description) == expected
+    imported = parse_uploaded_form_definition(json.dumps({
+        "title": "Wniosek", "description": description, "fields": [],
+    }).encode(), "formularz.json")
+    normalized = normalize_admin_form_definition(imported)
+    assert normalized["description"] == expected
+    assert normalize_admin_form_definition(json.loads(json.dumps(normalized)))["description"] == expected
+    assert sanitize_form_description_html("Tekst < 5\nDruga linia") == "<p>Tekst &lt; 5</p><p>Druga linia</p>"
+    for alignment in ("left", "center", "right", "justify"):
+        aligned = f'<p class="form-description-align-{alignment}">Treść</p>'
+        assert sanitize_form_description_html(aligned) == aligned
 
 
 def test_new_submission_notification_admin_round_trip_and_validation():

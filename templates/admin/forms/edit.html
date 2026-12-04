@@ -240,13 +240,12 @@
             >
         </label>
 
-        <label class="admin-form-wide">
-            <span>Opis</span>
-
-            <textarea
-                name="description"
-            >{{ form.description }}</textarea>
-        </label>
+        <div class="admin-form-wide">
+            <label for="form-description-editor">Opis</label>
+            <div class="instruction-format-toolbar" role="toolbar" aria-label="Formatowanie opisu formularza" data-description-toolbar></div>
+            <div id="form-description-editor" class="form-description form-description-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Opis formularza" data-description-editor>{{ form.description|form_description_html }}</div>
+            <textarea name="description" data-description-value hidden>{{ form.description }}</textarea>
+        </div>
 
         <label>
             <span>Etykieta formularza</span>
@@ -2242,6 +2241,46 @@ function enhanceRichTextFields(root = document) {
     });
 }
 
+function enhanceFormDescription() {
+    const editor = document.querySelector("[data-description-editor]");
+    const value = document.querySelector("[data-description-value]");
+    const toolbar = document.querySelector("[data-description-toolbar]");
+    if (!editor || !value || !toolbar) return;
+    const sync = () => { value.value = editor.innerHTML; };
+    const actions = [
+        ["bold", "B", "Pogrubienie"], ["italic", "I", "Kursywa"], ["underline", "U", "Podkreślenie"],
+        ["justifyLeft", "≡←", "Wyrównaj do lewej"], ["justifyCenter", "≡↔", "Wyśrodkuj"],
+        ["justifyRight", "≡→", "Wyrównaj do prawej"], ["justifyFull", "≡", "Wyjustuj"],
+        ["formatBlock", "¶", "Akapit"], ["insertLineBreak", "↵", "Nowa linia"],
+        ["insertUnorderedList", "• Lista", "Lista punktowana"], ["insertOrderedList", "1. Lista", "Lista numerowana"],
+        ["removeFormat", "Tx", "Usuń formatowanie"],
+    ];
+    actions.forEach(([command, label, title]) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "instruction-format-button";
+        button.textContent = label;
+        button.title = title;
+        button.setAttribute("aria-label", title);
+        button.addEventListener("mousedown", (event) => event.preventDefault());
+        button.addEventListener("click", () => {
+            editor.focus();
+            document.execCommand("styleWithCSS", false, false);
+            if (command === "insertLineBreak") document.execCommand("insertHTML", false, "<br>");
+            else document.execCommand(command, false, command === "formatBlock" ? "p" : null);
+            sync();
+        });
+        toolbar.appendChild(button);
+    });
+    editor.addEventListener("input", sync);
+    editor.addEventListener("paste", (event) => {
+        event.preventDefault();
+        document.execCommand("insertText", false, event.clipboardData.getData("text/plain"));
+        sync();
+    });
+    editor.closest("form")?.addEventListener("submit", sync);
+}
+
 function workflowStepSource(card) {
     try { return JSON.parse(card.querySelector("[data-workflow-step-source]")?.textContent || "{}"); }
     catch (_) { return {}; }
@@ -3875,6 +3914,7 @@ document.querySelector("form.admin-form")?.addEventListener("submit", function (
     }
 });
 enhanceRichTextFields();
+enhanceFormDescription();
 document.querySelectorAll("[data-agreement-template-test]").forEach((tester) => {
     const select = tester.querySelector("[data-agreement-preview-data]");
     const trainingField = tester.querySelector("[data-agreement-preview-training-field]");

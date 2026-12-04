@@ -53,6 +53,10 @@
         margin-bottom: 16px;
         text-align: justify;
       }
+      .description .form-description-align-left { text-align: left; }
+      .description .form-description-align-center { text-align: center; }
+      .description .form-description-align-right { text-align: right; }
+      .description .form-description-align-justify { text-align: justify; }
 
       .meta {
         margin-bottom: 18px;
@@ -139,7 +143,7 @@
     <h1>{{ form_definition.title }}</h1>
 
     {% if form_definition.description %}
-    <div class="description">{{ form_definition.description }}</div>
+    <div class="description">{{ form_definition.description|form_description_html }}</div>
     {% endif %}
 
     <div class="meta">

@@ -74,7 +74,7 @@
 }
 
 .public-ui :is(.btn-secondary:hover, .back-link a) {
-    color: var(--navy);
+    color: var(--color-primary-contrast);
 }
 
 .card {

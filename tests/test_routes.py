@@ -29,6 +29,17 @@ def test_form_page_loads(client):
     assert "Sprawdź dane przed wysłaniem" in html
 
 
+def test_public_form_description_keeps_safe_formatting(client, app):
+    app.testing_storage.form_definition = {
+        **app.testing_storage.form_definition,
+        "description": '<p style="text-align:right"><strong>Opis</strong><br>Linia</p>'
+                       '<ul><li>Punkt</li></ul><svg onload="alert(1)"></svg>',
+    }
+    html = client.get("/form/formularz_zgloszeniowy").get_data(as_text=True)
+    assert '<div class="form-description"><p class="form-description-align-right"><strong>Opis</strong><br>Linia</p><ul><li>Punkt</li></ul></div>' in html
+    assert "alert(1)" not in html
+
+
 def test_public_review_validates_without_saving_and_confirmation_is_single_use(client, app, valid_form_data):
     invalid = client.post("/form/formularz_zgloszeniowy/review", data={**valid_form_data, "email": "invalid"})
     assert invalid.status_code == 400

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from form_loader import FIELD_STAGE_INITIAL
 from services.field_availability_service import FieldAvailabilityService
+from services.instruction_html_service import sanitize_form_description_html
 from services.qualification_condition_service import QualificationConditionService
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,8 @@ TRIGGER_DESCRIPTIONS = {
 class FormConfigService:
     def normalize_form_config(self, raw_config: dict) -> dict:
         config = deepcopy(raw_config or {})
+        if "description" in config:
+            config["description"] = sanitize_form_description_html(config["description"])
         config["fields"] = self.normalize_fields_config(config.get("fields") or [])
         config["documents"] = self.normalize_documents_config(config)
         config["notifications"] = self.normalize_notifications_config(config)

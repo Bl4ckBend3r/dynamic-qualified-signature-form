@@ -40,6 +40,7 @@ from services.admin_form_service import (
     validate_admin_form_config,
 )
 from services.form_config_service import TRIGGER_DESCRIPTIONS
+from services.instruction_html_service import sanitize_form_description_html
 from services.form_builder_service import (
     FormBuilderError,
     LAYOUT_WIDTHS,
@@ -819,7 +820,8 @@ def forms_upload():
     slug = normalize_slug(slug)
     name = request.form.get("name", "").strip() or form_definition.get("name") or form_definition.get("title") or slug
     title = request.form.get("title", "").strip() or form_definition.get("title") or name
-    description = request.form.get("description", "").strip() or str(form_definition.get("description") or "").strip()
+    description = sanitize_form_description_html(request.form.get("description", "").strip() or form_definition.get("description"))
+    form_definition["description"] = description
     is_active = request.form.get("is_active", "on") == "on"
     is_public = request.form.get("is_public", "on") == "on"
     user_instruction = str(form_definition.pop("user_instruction", "") or "").strip() or None
@@ -1144,7 +1146,8 @@ def form_edit(form_id: int):
             form.user_instruction = instruction_config["description"] or None
             form.user_instruction_config = instruction_config
             form.slug = new_slug
-            form.description = request.form.get("description", "").strip()
+            form.description = sanitize_form_description_html(request.form.get("description", ""))
+            updated_definition["description"] = form.description
             if not editable_version:
                 apply_form_access_mode(form, request.form.get("access_mode"))
             form.label_text = request.form.get("label_text", "").strip()

@@ -589,7 +589,21 @@ def submissions_export(form_id: int):
         field_names = ["submission_id", "created_at", "process_status", *[field.name for field in fields]]
         output = StringIO(newline="")
         writer = csv.DictWriter(output, fieldnames=field_names, extrasaction="ignore")
+        headers = {
+            "submission_id": "Numer zgłoszenia",
+            "created_at": "Data zgłoszenia",
+            "process_status": "Status zgłoszenia",
+        }
+
+        for field in fields:
+            headers[field.name] = _csv_safe(
+                field.label or field.name
+            )
+
+        writer.writerow(headers)
         writer.writeheader()
+
+        writer.writerow(headers)
         for submission in submissions:
             row = {
                 "submission_id": _csv_safe(submission.submission_id),
@@ -597,11 +611,16 @@ def submissions_export(form_id: int):
                 "process_status": _csv_safe(submission.process_status),
             }
             for field in fields:
-                row[field.name] = _csv_safe(
+                value = (
                     submission_value(submission, field.name)
                     if can_view_sensitive or field.name not in classified
                     else "Dane ukryte — brak uprawnienia"
                 )
+
+                if field.type == "checkbox" and isinstance(value, list):
+                    value = "; ".join(str(item) for item in value)
+
+                row[field.name] = _csv_safe(value)
             writer.writerow(row)
         payload = output.getvalue().encode("utf-8-sig")
         return send_file(

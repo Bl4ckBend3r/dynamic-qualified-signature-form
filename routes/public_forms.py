@@ -274,7 +274,7 @@ def form_page(slug: str):
                 if form_version
                 else ""
             ),
-            draft_enabled=True,
+            draft_enabled=False,
             form_action=form_action,
             share_access_token=share_access_token,
         )

@@ -614,6 +614,14 @@ class DocumentWorkflowService:
             submission.declaration_signature_error = "Wybór szkoleń zmienił treść deklaracji. Wygeneruj i podpisz nową deklarację."
             states["declaration"] = DocumentState.PENDING.value
             submission.document_states = states
+            if declaration_steps:
+                from services.process_service import ProcessStatus
+                from services.workflow_state_service import final_outcome_for_status
+                step = declaration_steps[0]
+                status = str(step.get("status") or ProcessStatus.DECLARATION_WAITING_FOR_SIGNATURE.value)
+                submission.workflow_step = submission.workflow_stage = step["id"]
+                submission.process_status = status
+                submission.final_outcome = final_outcome_for_status(status).value
 
     @property
     def repository(self):
@@ -1137,12 +1145,6 @@ class DocumentWorkflowService:
                 if item.get("completed") and not existing:
                     item.pop("completed", None)
                     item.pop("generated_filename", None)
-                signed = next((file for file in reversed(existing) if file.get("signed")), None)
-                if signed:
-                    item.update(uploaded_filename=signed["filename"],
-                                completed=not policy["office_signature"])
-                    item["substate"] = "awaiting_office_signature" if policy["office_signature"] else "completed"
-                    continue
                 if self.needs_data(document, item):
                     item["substate"] = "collect_data"
                     continue
@@ -1178,6 +1180,12 @@ class DocumentWorkflowService:
                         )
                         raise
 
+                    continue
+                signed = next((file for file in reversed(existing) if file.get("signed")), None)
+                if signed:
+                    item.update(uploaded_filename=signed["filename"],
+                                completed=not policy["office_signature"])
+                    item["substate"] = "awaiting_office_signature" if policy["office_signature"] else "completed"
                     continue
                 if item.get("generated_filename") and any(file.get("filename") == item["generated_filename"]
                     for file in existing):
@@ -1469,12 +1477,13 @@ class DocumentWorkflowService:
                 and current_app.config.get("DATABASE_URL")
             )
             filename_suffix = "" if atomic_office_candidate else f"-{uuid4().hex[:8]}"
-            filename = f"{row['submission_id']}-{step_key}-{document_key}-{signer}-{digest[:16]}{filename_suffix}.{extension}"
+            instance_key = f"-{sha256(str(instance).encode('utf-8')).hexdigest()[:12]}" if atomic_office_candidate else ""
+            filename = f"{row['submission_id']}-{step_key}-{document_key}-{signer}{instance_key}-{digest[:16]}{filename_suffix}.{extension}"
             if atomic_office_candidate and any(
                 file.get("filename") == filename and file.get("status") == "rejected"
                 for file in metadata
             ):
-                filename = f"{row['submission_id']}-{step_key}-{document_key}-{signer}-{digest[:16]}-{uuid4().hex[:8]}.{extension}"
+                filename = f"{row['submission_id']}-{step_key}-{document_key}-{signer}{instance_key}-{digest[:16]}-{uuid4().hex[:8]}.{extension}"
             if signer == "participant":
                 filename = build_uploaded_document_filename(
                     row, document_id,
@@ -1886,32 +1895,20 @@ class DocumentWorkflowService:
                 form_values = dict(row)
             if self._is_collection_document(document):
                 collection_field = document.get("repeat_over") or "selected_trainings"
+                selected_collection = parse_training_snapshots(row.get(collection_field))
                 if (
-                    not parse_training_snapshots(row.get(collection_field))
+                    not selected_collection
                     and not item.get("files")
                     and not item.get("generated_filename")
                     and not item.get("uploaded_filename")
                     and not item.get("office_filename")
                 ):
                     waiting_for_collection_selection = True
-                    collection_field = document.get("repeat_over") or "selected_trainings"
-                    selected_collection = parse_training_snapshots(row.get(collection_field))
-
-                    if (
-                        signer == "participant"
-                        and policy["generate"]
-                        and selected_collection
-                        and not item.get("completed")
-                        and not any(
-                            (instance or {}).get("generated_filename")
-                            for instance in (item.get("instances") or {}).values()
-                        )
-                    ):
-                        generation_actions.append({
-                            "document_id": document["id"],
-                            "label": participant_document_label(document),
-                        })
-                for source in item.get("files") or []:
+                sources = item.get("files") or [
+                    {"training_key": training["id"], "label": training["name"]}
+                    for training in selected_collection
+                ]
+                for source in sources:
                     key = source.get("training_key") or ""
                     target = (item.get("instances") or {}).get(key) or {}
                     filename = (target.get("office_filename") or target.get("uploaded_filename") or
@@ -1938,6 +1935,10 @@ class DocumentWorkflowService:
                                     and not target.get("generated_filename")
                                     and not target.get("completed")
                                    ),
+                                  "pending_generation": bool(
+                                      policy["generate"] and not target.get("generated_filename")
+                                      and not target.get("completed")
+                                  ),
                                   "can_upload": can_upload,
                                   "verification_result": target.get("verification_result") or "",
                                 "verification_message": (
@@ -1953,6 +1954,14 @@ class DocumentWorkflowService:
                                       "Oczekuje na podpis urzędu" if target.get("uploaded_filename") and policy["office_signature"] else
                                       "Oczekuje na podpis" if filename else "Brak dokumentu",
                                   "accept": ".pdf,application/pdf"})
+                if signer == "participant" and any(
+                    file["document_id"] == document["id"] and file["can_generate"]
+                    for file in files
+                ):
+                    generation_actions.append({
+                        "document_id": document["id"],
+                        "label": participant_document_label(document),
+                    })
                 continue
             filename = (item.get("uploaded_filename") or item.get("generated_filename") or "") if signer == "office" else (
                 item.get("office_filename") or item.get("uploaded_filename") or item.get("generated_filename") or "")
@@ -2001,6 +2010,15 @@ class DocumentWorkflowService:
             f"{sum(bool(group_document_policy(step, document)['participant_signature']) for document in documents)} wymaga podpisu elektronicznego.")
         can_generate = any(file["can_generate"] for file in files)
         aggregate_status = document_step_status(row, step)
+        if signer == "participant" and any(
+            file["can_generate"] and file["document_id"] in {"agreement", "training_agreement"}
+            for file in files
+        ):
+            aggregate_status = {**aggregate_status,
+                "title": "Umowa do wygenerowania",
+                "message": "Wygeneruj brakujące umowy dla nowych szkoleń.",
+                "next_action": "Wygeneruj brakujące umowy.",
+                "substate": "ready"}
         aggregate_substate = (
             "collect_data"
             if form_definition is not None

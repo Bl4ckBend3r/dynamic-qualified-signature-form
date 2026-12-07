@@ -11,6 +11,7 @@ from flask import current_app, has_app_context
 
 from models import Form, FormSubmission, SubmissionFile, SubmissionTraining, SubmissionWorkflowEvent
 from services.process_service import ProcessStatus
+from services.workflow_state_service import final_outcome_for_status
 from services.training_catalog_service import TrainingCatalogService
 from services.training_service import (
     format_price_pln,
@@ -140,6 +141,7 @@ class SubmissionTrainingService:
         if protected - set(selected_ids):
             raise TrainingSelectionError("Nie można odznaczyć zablokowanego szkolenia.")
         previous = str(submission.selected_trainings or "[]")
+        previously_selected = {row.training_id for row in rows if row.status in ACTIVE_STATUSES or row.is_locked}
         previous_status, previous_step = submission.process_status, submission.workflow_step
         self.save(db, submission, field, selected_ids, availability, advance_workflow=False)
         if parse_training_snapshots(previous) != parse_training_snapshots(submission.selected_trainings):
@@ -147,6 +149,11 @@ class SubmissionTrainingService:
             if float(states.get("document_operation_until") or 0) > time.time():
                 raise TrainingSelectionError("Dokument jest już przetwarzany. Odśwież status za chwilę.")
             document_workflow.training_selection_changed(db, submission, definition, field)
+            newly_selected = {
+                item["id"] for item in parse_training_snapshots(submission.selected_trainings)
+            } - previously_selected
+            if newly_selected:
+                self._resume_agreement_stage(submission, definition)
             data = dict(submission.data_json or {})
             data[str(field.get("name") or "selected_trainings")] = submission.selected_trainings
             submission.data_json = data
@@ -156,6 +163,41 @@ class SubmissionTrainingService:
                 previous_step=previous_step, new_step=submission.workflow_step,
                 actor_role="participant", source="training_selection_saved",
                 reason="Wybór szkoleń został zapisany."))
+
+    @staticmethod
+    def _resume_agreement_stage(submission, definition):
+        """Reopen the contract stage after a final outcome, in the same selection transaction."""
+        from services.documents.document_workflow_service import is_document_step, step_documents
+
+        steps = (definition.get("workflow") or {}).get("steps") or []
+        current = next((step for step in steps if step.get("id") == submission.workflow_step), {})
+        if not current.get("final") and submission.process_status not in {
+            ProcessStatus.PROCESS_COMPLETED.value, ProcessStatus.AGREEMENT_SIGNED_BY_OFFICE.value,
+        }:
+            return
+        agreement_step = next((step for step in steps if is_document_step(step) and any(
+            document.get("id") in {"agreement", "training_agreement"}
+            for document in step_documents(definition, step)
+        )), None)
+        if agreement_step is None:
+            documents = definition.get("documents") or []
+            configured_agreement = any(
+                document.get("id") in {"agreement", "training_agreement"}
+                and document.get("enabled", True)
+                for document in (documents.values() if isinstance(documents, Mapping) else documents)
+                if isinstance(document, Mapping)
+            )
+            if not configured_agreement and str(submission.agreement_required or "").strip().lower() != "tak":
+                return
+            agreement_step = next((step for step in steps if
+                step.get("document_id") in {"agreement", "training_agreement"}
+                and step.get("type") in {"generate_document", "generate_documents"}
+            ), None)
+        status = str((agreement_step or {}).get("status") or ProcessStatus.AGREEMENT_READY.value)
+        if agreement_step:
+            submission.workflow_step = submission.workflow_stage = agreement_step["id"]
+        submission.process_status = status
+        submission.final_outcome = final_outcome_for_status(status).value
 
     def synchronize_legacy(self, db, submission) -> None:
         rows = {
@@ -192,8 +234,19 @@ class SubmissionTrainingService:
             row.locked_by_event = "legacy_signed_agreement"
             row.agreement_id = str(agreement.get("id") or training_id)
         if str(submission.process_status or "") == ProcessStatus.AGREEMENT_SIGNED_BY_OFFICE.value:
-            for row in rows.values():
-                if row.is_locked:
+            office_keys = {
+                str(file.training_key or "")
+                for file in db.query(SubmissionFile).filter(
+                    SubmissionFile.submission_id == submission.id,
+                    SubmissionFile.document_type == "agreement_signed_by_office",
+                    SubmissionFile.status == "signed",
+                ).all()
+            }
+            locked_rows = [row for row in rows.values() if row.is_locked]
+            for row in locked_rows:
+                if str(row.agreement_id or row.training_id) in office_keys or row.training_id in office_keys or (
+                    not office_keys and len(locked_rows) == 1
+                ):
                     row.status = "agreement_signed_by_office"
         db.flush()
 
@@ -409,9 +462,13 @@ class SubmissionTrainingService:
         if field.get("required") and not selected:
             raise TrainingSelectionError("Wybierz co najmniej jedno szkolenie.")
         availability = availability or {}
+        previously_selected = {
+            key for key, row in rows.items()
+            if row.status in ACTIVE_STATUSES or row.is_locked
+        }
         unavailable = [
             catalog[key]["name"]
-            for key in selected - protected
+            for key in selected - protected - previously_selected
             if availability.get(key, {}).get("available_seats") == 0
         ]
         if unavailable:
@@ -513,20 +570,21 @@ class SubmissionTrainingService:
             .all()
         }
         now = datetime.now(timezone.utc)
+        changed = False
         for agreement in agreements:
             training_id = str(
                 agreement.get("training_id") or agreement.get("id") or ""
             ).strip()
             row = rows.get(training_id)
-            if row is None:
+            if row is None or row.is_locked or row.status != "selected":
                 continue
             row.agreement_id = str(agreement.get("id") or training_id)
-            if not row.is_locked and row.status == "selected":
-                row.status = "agreement_generated"
-                row.agreement_generated_at = row.agreement_generated_at or now
+            row.status = "agreement_generated"
+            row.agreement_generated_at = row.agreement_generated_at or now
             row.updated_at = now
-        if any(not row.is_locked and row.status == "agreement_generated" for row in rows.values()):
-            submission.process_status = ProcessStatus.AGREEMENT_READY.value
+            changed = True
+        if changed:
+            submission.process_status = ProcessStatus.AGREEMENT_WAITING_FOR_BENEFICIARY_SIGNATURE.value
         db.flush()
 
     def mark_agreement_downloaded(

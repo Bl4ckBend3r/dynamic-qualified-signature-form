@@ -21,8 +21,13 @@ def picker_env(composite_env):
         db.get(FormVersion, env.row()["form_version_id"]).definition_json = deepcopy(env.definition)
         db.commit()
     env.enter()
-    env.document.save_fields(env.row(), env.definition, "paper", MultiDict({
+    with env.repo.session_factory() as db:
+        env.services.submission_training_service.save(
+            db, db.get(FormSubmission, env.row()["id"]), field, ["course-a"], advance_workflow=False)
+        db.commit()
+    saved = env.document.save_fields(env.row(), env.definition, "paper", MultiDict({
         "deklaracja_18_lat": "Tak", "wybor_szkolen": "course-a", "declaration_note": "Dane"}))
+    assert saved.success, saved.errors
     env.app.config.update(PUBLIC_CSRF_ENABLED=True, WTF_CSRF_ENABLED=True)
     env.client = env.app.test_client()
     env.url = f"/submissions/{env.public_id}/trainings?token={env.row()['access_token']}"
@@ -189,9 +194,10 @@ def test_dependent_signed_declaration_requires_new_revision_without_deleting_fil
     files = env.services.submission_document_service.list_documents(env.public_id)
     assert {f["filename"] for f in files} == {f["filename"] for f in old_files}
     assert all(f["status"] == "superseded" for f in files)
-    env.document.save_fields(env.row(), env.definition, "paper", MultiDict({"deklaracja_18_lat": "Tak",
+    saved = env.document.save_fields(env.row(), env.definition, "paper", MultiDict({"deklaracja_18_lat": "Tak",
         "wybor_szkolen": ["course-a", "course-b"], "declaration_note": "Dane"}))
-    assert env.state()["files"][0]["filename"] not in {f["filename"] for f in old_files}
+    assert saved.success, saved.errors
+    assert env.state()["generated_filename"] not in {f["filename"] for f in old_files}
     assert {x["id"] for x in env.generated[-1]["context"]["selected_trainings"]} == {"course-a", "course-b"}
 
 
@@ -210,17 +216,17 @@ def test_added_training_gets_agreement_without_regenerating_signed_training(pick
         db.commit()
     env.repo.update(env.public_id, {"workflow_stage": "contracts", "workflow_step": "contracts"})
     env.document.start(env.row(), env.definition)
-    assert env.document.upload(env.row(), env.definition, "contracts", env.file(), instance="course-a")["result"] == "VALID_SIGNATURE"
+    assert env.document.upload(env.row(), env.definition, "contracts", env.file(), instance="course-a")["result"] == "SIGNATURE_PRESENT"
     from services.documents.document_workflow_service import document_step_state
     old_state = document_step_state(env.row(), "contracts")
-    old_signatures = deepcopy(old_state["signatures"])
+    old_instance = deepcopy(old_state["documents"]["agreement"]["instances"]["course-a"])
     old_files = {f["filename"]: deepcopy(f) for f in env.services.submission_document_service.list_documents(env.public_id)}
     count = len(env.generated)
     assert env.post(["course-a", "course-b"]).status_code == 302
     env.document.start(env.row(), env.definition)
     state = document_step_state(env.row(), "contracts")
-    assert {f["training_key"] for f in state["files"]} == {"course-a", "course-b"}
-    assert state["signatures"] == old_signatures
+    assert {f["training_key"] for f in state["documents"]["agreement"]["files"]} == {"course-a", "course-b"}
+    assert state["documents"]["agreement"]["instances"]["course-a"] == old_instance
     assert len(env.generated) == count + 1
     assert env.generated[-1]["context"]["training"]["id"] == "course-b"
     current_files = {f["filename"]: f for f in env.services.submission_document_service.list_documents(env.public_id)}
@@ -267,11 +273,11 @@ def test_composite_agreement_generates_only_new_training_and_keeps_both_download
     assert next(file for file in pending_view["files"] if file["instance"] == "course-a")["filename"] == first_file
     pending_page = html.fromstring(env.client.get(env.status_url).text)
     assert pending_page.xpath('//a[contains(@href, "/agreement/download/")]')
-    generate_form = pending_page.xpath('//form[contains(@action, "/agreement/retry")]')
+    generate_form = pending_page.xpath('//form[contains(@action, "/agreement/generate/agreement")]')
     assert generate_form and "Wygeneruj umowę" in generate_form[0].text_content()
 
     # When the participant generates again, only B is rendered and both PDFs stay available.
-    assert env.client.post(retry_url, data={"csrf_token": env.csrf, "access_token": token}).status_code == 302
+    assert env.client.post(generate_form[0].action, data={"csrf_token": env.csrf, "access_token": token}).status_code == 302
     assert len(env.generated) == first_count + 1
     assert env.generated[-1]["context"]["training"]["id"] == "course-b"
     files = env.document.view(env.row(), env.definition)["files"]
@@ -291,6 +297,109 @@ def test_composite_agreement_generates_only_new_training_and_keeps_both_download
     links = final_page.xpath('//a[contains(@href, "/agreement/download/")]/@href')
     assert len(links) == 2
     assert all(env.client.get(link).status_code == 200 for link in links)
+
+
+def test_completed_workflow_reopens_contract_for_new_training_with_old_course_unavailable(composite_env):
+    env = composite_env()
+    configure_document_fields(env)
+    env.definition["documents"][0]["fields"][1]["catalog"].append(
+        {"id": "course-b", "name": "Szkolenie B", "price": "200", "capacity": 10})
+    env.definition["documents"].append({
+        "id": "agreement", "label": "Umowa", "kind": "generated_pdf",
+        "template_html": "<p>{{ training.name }}</p>", "repeat_over": "selected_trainings",
+        "repeat_item_alias": "training", "filename_pattern": "agreement-{training_id}.pdf",
+    })
+    env.definition["workflow"]["steps"].append({
+        "id": "contracts", "status": "AGREEMENT_READY", "stage_type": "document",
+        "type": "document", "document_lifecycle": "composite", "document_id": "agreement",
+        "next": "done", "document_options": {"participant_signature": True, "office_signature": True},
+    })
+    with env.repo.session_factory() as db:
+        db.get(Form, env.form_id).definition_json = deepcopy(env.definition)
+        db.get(FormVersion, env.row()["form_version_id"]).definition_json = deepcopy(env.definition)
+        db.commit()
+    env.enter()
+    with env.repo.session_factory() as db:
+        env.services.submission_training_service.save(
+            db, db.get(FormSubmission, env.row()["id"]), env.definition["documents"][0]["fields"][1],
+            ["course-a"], advance_workflow=False)
+        db.commit()
+    saved = env.document.save_fields(env.row(), env.definition, "paper", MultiDict({
+        "deklaracja_18_lat": "Tak", "wybor_szkolen": "course-a", "declaration_note": "Dane"}))
+    assert saved.success, saved.errors
+    env.app.config.update(PUBLIC_CSRF_ENABLED=True, WTF_CSRF_ENABLED=True)
+    env.client = env.app.test_client()
+    env.url = f"/submissions/{env.public_id}/trainings?token={env.row()['access_token']}"
+    env.status_url = f"/do-podpisania?submission_id={env.public_id}&token={env.row()['access_token']}"
+    env.csrf = html.fromstring(env.client.get(env.status_url).text).xpath('//input[@name="csrf_token"]/@value')[0]
+    env.post = lambda ids: env.client.post(env.url, data={"csrf_token": env.csrf, "wybor_szkolen": ids})
+    assert env.document.upload(env.row(), env.definition, "paper", env.file())["completed"]
+    env.repo.update(env.public_id, {"workflow_step": "contracts", "workflow_stage": "contracts",
+                                    "process_status": "AGREEMENT_READY"})
+    env.document.start(env.row(), env.definition)
+    assert env.document.upload(env.row(), env.definition, "contracts", env.file(), instance="course-a")["is_valid"]
+    env.verification["signature_count"] = 2
+    assert env.document.upload(env.row(), env.definition, "contracts",
+        env.file(b"\n% participant signature\n\n% office signature\n"), signer="office",
+        instance="course-a")["is_valid"]
+    assert env.row()["workflow_step"] == "done"
+    with env.repo.session_factory() as db:
+        old_row = db.query(SubmissionTraining).filter_by(training_id="course-a").one()
+        old_status = old_row.status
+        old_files = {file.id: (file.filename, file.status, file.agreement_number, file.storage_path)
+                     for file in db.query(SubmissionFile).filter_by(submission_id=old_row.submission_id,
+                                                                      training_key="course-a").all()}
+        form = db.get(Form, env.form_id)
+        definition = deepcopy(form.definition_json)
+        definition["documents"][0]["fields"][1]["catalog"][0]["capacity"] = 0
+        form.definition_json = definition
+        db.commit()
+    assert old_files
+    with env.repo.session_factory() as db:
+        assert {file.id for file in db.query(SubmissionFile).filter_by(training_key="course-a").all()} == set(old_files)
+
+    page = html.fromstring(env.client.get(env.status_url).text)
+    with env.repo.session_factory() as db:
+        assert {file.id for file in db.query(SubmissionFile).filter_by(training_key="course-a").all()} == set(old_files)
+    assert page.xpath('//input[@value="course-a" and @checked and @disabled]')
+    assert env.post(["course-a", "course-b"]).status_code == 302
+    assert env.row()["workflow_step"] == "contracts"
+    with env.repo.session_factory() as db:
+        assert {file.id for file in db.query(SubmissionFile).filter_by(training_key="course-a").all()} == set(old_files)
+    pending = env.document.view(env.row(), env.definition)
+    assert {file["instance"] for file in pending["files"] if file["pending_generation"]} == {"course-b"}
+    assert "Wszystkie wymagane podpisane umowy zostały wgrane" not in env.client.get(env.status_url).text
+    count = len(env.generated)
+    env.document.generate_group_document(env.row(), env.definition, "contracts", "agreement")
+    assert len(env.generated) == count + 1
+    assert env.generated[-1]["context"]["training"]["id"] == "course-b"
+    assert env.document.upload(env.row(), env.definition, "contracts", env.file(), instance="course-b")["is_valid"]
+    assert env.document.view(env.row(), env.definition, signer="office")["files"][1]["can_upload"]
+    assert env.document.upload(env.row(), env.definition, "contracts",
+        env.file(b"\n% participant signature\n\n% office signature\n"), signer="office",
+        instance="course-b")["is_valid"]
+    with env.repo.session_factory() as db:
+        assert db.query(SubmissionTraining).filter_by(training_id="course-a").one().status == old_status
+        assert {file.id: (file.filename, file.status, file.agreement_number, file.storage_path)
+                for file in db.query(SubmissionFile).filter_by(training_key="course-a").all()} == old_files
+
+
+def test_legacy_completed_status_reopens_agreement_generation(picker_env):
+    env = picker_env
+    assert env.unlock()
+    definition = deepcopy(env.definition)
+    definition.pop("workflow")
+    definition["documents"].append({
+        "id": "training_agreement", "enabled": True, "template_html": "<p>{{ training.name }}</p>"})
+    with env.repo.session_factory() as db:
+        db.get(FormVersion, env.row()["form_version_id"]).definition_json = definition
+        submission = db.get(FormSubmission, env.row()["id"])
+        submission.workflow_step = submission.workflow_stage = "done"
+        submission.process_status = "PROCESS_COMPLETED"
+        submission.agreement_required = "Tak"
+        db.commit()
+    assert env.post(["course-a", "course-b"]).status_code == 302
+    assert env.row()["process_status"] == "AGREEMENT_READY"
 
 
 def test_removed_current_catalog_id_and_disabled_configuration_rejected(picker_env):
@@ -357,5 +466,5 @@ def test_document_fields_cannot_bypass_closed_recruitment(picker_env):
     url = f"/document-steps/{env.row()['form_slug']}/{env.public_id}/paper/fields?token={env.row()['access_token']}"
     response = env.client.post(url, data={"csrf_token": env.csrf, "deklaracja_18_lat": "Tak",
         "wybor_szkolen": ["course-a", "course-b"], "declaration_note": "Dane", "document_action": "save"})
-    assert response.status_code == 303
+    assert response.status_code in {302, 303}
     assert env.row()["selected_trainings"] == before

@@ -69,7 +69,7 @@
             <div class="submit-row"><button type="submit" class="btn-primary" data-bulk-agreement-submit disabled>Wyślij podpisane umowy</button></div>
             <script type="application/json" data-bulk-agreements>{{ result.uploadable_training_agreements|tojson }}</script>
         </form>
-    {% elif agreement_items|selectattr("filename")|list %}
+    {% elif result.all_required_agreements_uploaded %}
         <p class="status-message status-message--success">Wszystkie wymagane podpisane umowy zostały wgrane.</p>
     {% endif %}
 </section>

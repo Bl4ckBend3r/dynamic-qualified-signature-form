@@ -485,9 +485,23 @@ class SubmissionDocumentService:
         storage = self.storage
         storage_service = DocumentStorageService()
         created = []
+        existing_files = self.list_documents(str(submission.get("submission_id") or
+            (submission.get("row") or {}).get("submission_id") or ""))
         for candidate in self.sync_from_legacy_fields(submission):
             filename = Path(str(candidate.get("filename") or "")).name
             if not filename:
+                continue
+            if candidate["document_type"] in {
+                SubmissionDocumentType.TRAINING_AGREEMENT,
+                SubmissionDocumentType.SIGNED_TRAINING_AGREEMENT,
+            } and any(
+                file.get("filename") == filename
+                and str(file.get("training_key") or "") == str(candidate.get("training_key") or "")
+                and bool(file.get("signed")) == bool(candidate.get("signed"))
+                and file.get("document_id") in {"agreement", "training_agreement"}
+                and file.get("status") not in {"superseded", "rejected", "rejected_no_capacity"}
+                for file in existing_files
+            ):
                 continue
             existing = self.get_document_file(
                 candidate["submission_id"],

@@ -6,7 +6,6 @@ from datetime import date
 from typing import Any
 
 from services.document_service import DocumentType
-from services.process_service import ProcessStatus
 from services.training_service import training_key
 
 
@@ -97,15 +96,6 @@ class AgreementFlowService:
                 message="Wszystkie wybrane szkolenia mają już wygenerowane umowy.",
                 agreements=existing_agreements,
             )
-        generation_submission = submission
-        if existing_agreements:
-            generation_submission = {
-                **submission,
-                "row": {
-                    **submission["row"],
-                    "selected_trainings": json.dumps(pending_trainings, ensure_ascii=False),
-                },
-            }
         # Training agreements are always generated one file per selected training.
         generation_mode = "per_training"
         uses_explicit_training_document = bool(
@@ -132,27 +122,17 @@ class AgreementFlowService:
             document_service=document_service,
         )
         generated_agreements = document_service.generate_documents_for_collection(
-            generation_submission,
+            submission,
             resolved_form_config,
             document["id"],
             document.get("repeat_over") or "selected_trainings",
             document.get("repeat_item_alias") or "training",
             context_extra={"generated_date": resolved_date},
         )
-        agreements = [*existing_agreements, *generated_agreements]
-        if existing_agreements:
-            updates = {
-                "training_agreements": json.dumps(agreements, ensure_ascii=False),
-                "agreement_filename": str(agreements[0].get("filename") or ""),
-                "agreement_generated": "Tak",
-                "process_status": ProcessStatus.AGREEMENT_WAITING_FOR_BENEFICIARY_SIGNATURE.value,
-            }
-            document_service.submission_repository.update(submission["submission_id"], updates)
-            submission["row"].update(updates)
         return AgreementFlowResult(
             success=True,
-            message=f"Wygenerowano umowy: {len(generated_agreements)}.",
-            agreements=agreements,
+            message=f"Wygenerowano umowy: {len(pending_trainings)}.",
+            agreements=generated_agreements,
         )
     @staticmethod
     def form_config_with_participant_agreement_notification(form_config: dict) -> tuple[dict, str]:

@@ -136,6 +136,16 @@ def build_public_submission_status(
         bool(explicit_status) and status in DECLARATION_COMPLETED_STATUSES
     )
     training_agreements = _active_training_agreements(row)
+    selected_trainings = _training_agreements(row.get("selected_trainings"))
+    generated_training_ids = {
+        str(item.get("training_id") or item.get("id") or "").strip()
+        for item in training_agreements if str(item.get("filename") or "").strip()
+    }
+    awaiting_generation = agreement_required and any(
+        str(item.get("id") or item.get("training_id") or "").strip()
+        and str(item.get("id") or item.get("training_id") or "").strip() not in generated_training_ids
+        for item in selected_trainings
+    )
     pending_training_agreements = [
         item for item in training_agreements
         if item.get("filename") and not bool(item.get("signature_valid"))
@@ -149,10 +159,10 @@ def build_public_submission_status(
             "agreement_downloaded", "agreement_waiting_for_beneficiary_signature"
         }
     ]
-    agreement_completed = status in COMPLETED_STATUSES and not pending_training_agreements
+    agreement_completed = status in COMPLETED_STATUSES and not pending_training_agreements and not awaiting_generation
     beneficiary_signed = (
         is_agreement_signature_valid(row) or status in AGREEMENT_WAITING_FOR_OFFICE_STATUSES
-    ) and not pending_training_agreements
+    ) and not pending_training_agreements and not awaiting_generation
 
     application_status = _application_status(status, decision)
     declaration_status = _declaration_status(
@@ -185,6 +195,11 @@ def build_public_submission_status(
         declaration_generated=is_yes(row.get("declaration_generated")),
         agreement_generated=is_yes(row.get("agreement_generated")),
     )
+    if awaiting_generation and agreement_required and declaration_completed:
+        headline = "Umowa do wygenerowania"
+        description = "Wygeneruj brakujące umowy dla nowych szkoleń."
+        next_action = "Wygeneruj brakujące umowy."
+        variant = "warning"
     if explicit_flow and configured_step and not pdf_generation_failed:
         step_status = str(configured_step.get("status") or "")
         headline = str(configured_step.get("user_label") or WORKFLOW_STATUS_LABELS.get(step_status) or headline).strip()

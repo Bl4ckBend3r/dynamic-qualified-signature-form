@@ -562,6 +562,10 @@ class DocumentService:
             item_id = prepared["item_id"]
             render_row = prepared["render_row"]
             record = prepared["record"]
+            previous = previous_by_id.get(str(item_id), {})
+            if not revision_metadata and str(previous.get("filename") or "").strip():
+                generated_documents.append(dict(previous))
+                continue
             if composite and str(item_id) in existing_files:
                 existing = existing_files[str(item_id)]
                 record.update(previous_by_id.get(str(item_id), {}))

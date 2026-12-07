@@ -461,6 +461,10 @@ class DocumentViewService:
             "training_agreements": training_agreement_views,
             "agreement_items": training_agreement_views,
             "uploadable_training_agreements": [item for item in training_agreement_views if item["can_upload"]],
+            "all_required_agreements_uploaded": bool(training_agreement_views) and all(
+                not item["is_pending_generation"] and item["beneficiary_uploaded"]
+                for item in training_agreement_views
+            ),
         }
 
 

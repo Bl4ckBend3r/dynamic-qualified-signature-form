@@ -259,7 +259,7 @@ def test_training_agreement_metadata_failure_removes_written_pdf(tmp_path, monke
         assert db.query(SubmissionFile).count() == 0
 
 
-def test_regeneration_does_not_overwrite_existing_agreement_pdf(tmp_path):
+def test_repeated_generation_reuses_existing_agreement_pdf(tmp_path):
     service, repository, session_factory, storage, renderer, submission = build_service(
         tmp_path,
         [{"id": "excel", "name": "Excel", "price": "1200.00"}],
@@ -286,11 +286,12 @@ def test_regeneration_does_not_overwrite_existing_agreement_pdf(tmp_path):
         )
 
     assert first[0]["filename"] == "Jan_Kowalski-excel-umowa.pdf"
-    assert second[0]["filename"] == "Jan_Kowalski-excel-2-umowa.pdf"
-    assert len(storage.files) == 2
+    assert second[0]["filename"] == first[0]["filename"]
+    assert second[0]["agreement_number"] == first[0]["agreement_number"]
+    assert len(storage.files) == 1
     with session_factory() as db:
         files = db.query(SubmissionFile).order_by(SubmissionFile.id).all()
-        assert [item.filename for item in files] == [first[0]["filename"], second[0]["filename"]]
+        assert [item.filename for item in files] == [first[0]["filename"]]
     assert json.loads(repository.get_by_id("public-uuid")["training_agreements"]) == second
 
 

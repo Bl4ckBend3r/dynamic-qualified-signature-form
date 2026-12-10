@@ -150,6 +150,7 @@
 .upload-dropzone.has-file .upload-dropzone__filename {
     color: var(--success);
 }
+.upload-dropzone__error { margin: 8px 0 0; color: var(--color-danger); font-weight: 600; }
 
 .is-hidden {
     display: none;
@@ -353,6 +354,7 @@
 .participant-status-row .participant-training:has([data-training-disclosure-panel]:not([hidden])) { grid-column: 1 / -1; }
 .participant-status-row .training-picker-disclosure__panel { margin-top: 16px; }
 .participant-documents { margin: 24px 0; }
+.participant-documents--action { padding: 18px; border: 1px solid var(--color-border); border-radius: 12px; background: var(--surface-alt); }
 .participant-documents > h3 { margin: 0 0 16px; font-size: 1.3rem; }
 .participant-document-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--color-border); }
 .participant-document { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 16px; align-items: start; padding: 16px 0; border-bottom: 1px solid var(--color-border); }
@@ -370,13 +372,17 @@
 .participant-document summary:focus-visible,
 .participant-document-bulk summary:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 3px; }
 .participant-document__details p { margin: 8px 0; }
+.participant-document__history { margin: 10px 0 0; color: var(--muted); font-size: .9rem; }
 .participant-document__upload form { display: grid; gap: 8px; margin-top: 8px; }
-.participant-document__upload input[type="file"] { display: block; max-width: 100%; margin-top: 8px; }
+.participant-document__upload strong { display: block; margin-top: 10px; }
+.participant-document__upload input[type="file"]:not(.upload-dropzone__input) { display: block; max-width: 100%; margin-top: 8px; }
 .participant-document-bulk { margin-top: 16px; }
+.participant-document-bulk h4 { margin: 0 0 10px; }
 
 @media (max-width: 640px) {
     .participant-status-row { grid-template-columns: minmax(0, 1fr); }
     .participant-document { grid-template-columns: 40px minmax(0, 1fr); gap: 8px 16px; }
+    .participant-document__upload .upload-dropzone__inner { min-height: 145px; padding: 16px; }
     .participant-document__actions { grid-column: 2; justify-content: flex-start; }
     .participant-document__actions > a,
     .participant-document__actions > form,

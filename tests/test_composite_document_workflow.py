@@ -138,6 +138,22 @@ def configure_document_fields(env):
         db.commit()
 
 
+def test_group_instruction_uses_polish_plural_and_current_participant_actions():
+    from services.documents.document_workflow_service import default_group_instruction
+
+    def files(count, **action):
+        return [{"document_id": "agreement", "instance": str(index), "required": True,
+                 **action} for index in range(count)]
+
+    assert default_group_instruction(files(1, can_generate=True)) == (
+        "Na tym etapie wymagany jest 1 dokument. Wygeneruj dokument.")
+    assert default_group_instruction(files(2, can_upload=True, signature_required=True)) == (
+        "Na tym etapie wymagane są 2 dokumenty. Prześlij podpisane dokumenty.")
+    assert "5 dokumentów" in default_group_instruction(files(5, can_upload=True))
+    assert default_group_instruction(files(1, status="Oczekuje na podpis urzędu")) == (
+        "Dokument oczekuje na podpis urzędu. Nie musisz teraz przesyłać plików.")
+
+
 @pytest.mark.parametrize("answer,failure_action,expected_step", [
     ("Tak", "auto_reject", "paper"),
     ("Nie", "auto_reject", "auto_rejected"),

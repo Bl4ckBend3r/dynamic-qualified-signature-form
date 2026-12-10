@@ -23,7 +23,7 @@ from models import (
     TrainingSurveyQuestion,
     TrainingSurveyResponse,
 )
-from services.submission_training_service import ACTIVE_STATUSES, LOCKING_STATUSES, PARTICIPANT_STATUS_LABELS
+from services.submission_training_service import ACTIVE_STATUSES, LOCKING_STATUSES, PARTICIPANT_STATUS_LABELS, SubmissionTrainingService
 from services.training_catalog_service import TrainingCatalogService
 
 
@@ -173,6 +173,7 @@ class TrainingManagementService:
                 "status": participant.status,
                 "status_label": PARTICIPANT_STATUS_LABELS.get(participant.status, participant.status),
                 "agreement_status": agreement,
+                "agreement_stage_label": SubmissionTrainingService.agreement_stage_label(participant.status),
                 "selected_at": participant.selected_at,
                 "attendance": attendance,
                 "survey_sent": survey_sent,
@@ -240,6 +241,7 @@ class TrainingManagementService:
                     SubmissionFile.training_key == training_id,
                     SubmissionFile.document_type.like("%agreement%"),
                     SubmissionFile.signed.is_(True),
+                    SubmissionFile.status.notin_({"cancelled", "superseded", "rejected"}),
                 ).limit(1)
             ).first()
             if signed_file:

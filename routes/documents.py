@@ -404,6 +404,7 @@ def _enrich_training_agreement_states(submission: dict) -> None:
             for key in {str(row.agreement_id or ""), str(row.training_id or "")}
             if key
         }
+        active_agreements = []
         for agreement in agreements:
             if not isinstance(agreement, dict):
                 continue
@@ -411,26 +412,32 @@ def _enrich_training_agreement_states(submission: dict) -> None:
             row = by_key.get(key)
             if not row:
                 continue
+            if row.status == "selected" and not row.agreement_id:
+                # The JSON mirror can still contain an older generation.
+                continue
             signed_file = associated_files.get(row.agreement_file_id)
-            signed_filename = str(agreement.get("signed_filename") or getattr(signed_file, "filename", "") or "")
+            signed_filename = str(getattr(signed_file, "filename", "") or
+                                  (agreement.get("signed_filename") if row.is_locked else "") or "")
+            current_stage = get_services().submission_training_service.agreement_stage(row.status)
             agreement.update(
                 participant_status=row.status,
-                participant_status_label=get_services().submission_training_service.status_label(row.status, row.is_locked),
+                participant_status_label=get_services().submission_training_service.agreement_stage_label(row.status),
+                agreement_stage=current_stage,
                 is_locked=bool(row.is_locked),
                 locked_at=row.locked_at.isoformat() if row.locked_at else "",
                 agreement_downloaded=bool(row.agreement_downloaded_at),
-                signature_valid=bool(agreement.get("signature_valid") or row.is_locked or row.status in {
-                    "agreement_uploaded_by_beneficiary", "agreement_waiting_for_office_signature", "agreement_signed_by_office"
-                }),
+                signature_valid=current_stage in {"awaiting_office", "office_signed"},
                 signed_filename=signed_filename,
                 office_signed_filename=(
                     signed_filename
-                    if (str(row.agreement_id or row.training_id), signed_filename) in office_filenames
+                    if current_stage == "office_signed" and
+                    (str(row.agreement_id or row.training_id), signed_filename) in office_filenames
                     else ""
                 ),
             )
+            active_agreements.append(agreement)
         db.commit()
-        submission["row"]["training_agreements"] = agreements
+        submission["row"]["training_agreements"] = active_agreements
 
 
 def _open_training_selection_stage(submission_id: str, slug: str) -> bool:
@@ -517,6 +524,8 @@ def training_selection(submission_id: str):
                         definition=definition or {},
                         document_workflow=services.document_service.document_workflow,
                     )
+                    if (submission.data_json or {}).get("_form_version_upgrade"):
+                        services.form_version_service.refresh_submission_completion(db, submission)
                     db.commit()
                     flash("Wybór szkoleń został zapisany.", "success")
                     return redirect(
@@ -1393,13 +1402,21 @@ def build_documents_to_sign_result(
     declaration_config = services.document_service.get_document_by_id(form_config, DocumentType.DECLARATION) or {}
     declaration_label = declaration_config.get("participant_label") or declaration_config.get("label") or "Deklaracja"
     training_picker = _public_training_picker(submission_id, access_token)
+    agreement_stages = {}
+    session_factory = getattr(services.submission_repository, "session_factory", None)
+    if session_factory:
+        with session_factory() as db:
+            agreement_stages = services.submission_training_service.agreement_stages_for_submission(
+                db, submission_id)
     row = submission["row"]
     document_step = services.document_service.document_workflow.view(row, form_config)
     completed_document_files = services.document_service.document_workflow.completed_files(row, form_config)
     if document_step:
         return {"document_step": document_step, "status": document_step["status"], "submission_id": submission_id,
                 "form_title": submission["form_title"], "form_slug": submission["form_slug"], "access_token": access_token,
-                "completed_document_files": completed_document_files, "training_picker": training_picker}
+                "completed_document_files": completed_document_files, "training_picker": training_picker,
+                "agreement_stages": agreement_stages,
+                "agreement_stages_authoritative": bool(session_factory)}
     if requires_additional_fields(form_config, row):
         result = services.document_service.document_view_service.build_additional_fields_result(
             submission_id=submission_id,
@@ -1493,6 +1510,8 @@ def build_documents_to_sign_result(
         status_labeler=workflow_status_label,
         available_filenames=documents_view.get("available_filenames", set()),
     )
+    result["agreement_stages"] = agreement_stages
+    result["agreement_stages_authoritative"] = bool(session_factory)
     result["access_token"] = access_token
     result["training_picker"] = training_picker
     result["declaration_label"] = declaration_label

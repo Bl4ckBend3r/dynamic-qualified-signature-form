@@ -1,9 +1,5 @@
-{% if result and (result.document_list or result.document_step) %}
-<section class="participant-documents" aria-labelledby="participant-documents-title"{% if result.document_step %} data-composite-document data-substate="{{ result.document_step.substate }}"{% endif %}>
-    <h3 id="participant-documents-title">Dokumenty</h3>
-    {% if result.document_step and result.document_step.group %}<p class="participant-documents__progress">{{ result.document_step.ready_count }} z {{ result.document_step.required_count }} wymaganych dokumentów ukończone.</p>{% endif %}
-    <ul class="participant-document-list">
-    {% for row in result.document_list %}
+{% from "_document_upload_dropzone.html" import pdf_dropzone %}
+{% macro document_card(row, requires_action) %}
         {% set file = row.item %}
         <li class="participant-document" data-document-key="{{ row.document_id }}::{{ row.instance }}"{% if row.source == 'workflow' %} data-document-card="{{ file.document_id }}{% if file.instance %}::{{ file.instance }}{% endif %}"{% endif %}>
             <span class="participant-document__icon" aria-hidden="true">PDF</span>
@@ -11,7 +7,8 @@
                 <h4>{{ row.label }}</h4>
                 <p class="participant-document__meta">{{ row.kind }} <span aria-hidden="true">·</span> <span class="document-status document-status--{{ row.variant }}">{{ row.status }}</span></p>
                 {% if file.verification_message %}<p role="alert">{{ file.verification_message }}</p>{% endif %}
-                <details class="participant-document__details">
+                {% if requires_action and row.history %}<p class="participant-document__history"><strong>Poprzednie wersje:</strong> {% for old in row.history %}{{ old.filename }}{% if old.status %} — {{ old.status }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}</p>{% endif %}
+                {% if not requires_action %}<details class="participant-document__details">
                     <summary>Szczegóły dokumentu</summary>
                     {% if row.filename %}<p><strong>Nazwa pliku:</strong> {{ row.filename }}</p>{% endif %}
                     {% if file.number %}<p><strong>Numer umowy:</strong> {{ file.number }}</p>{% endif %}
@@ -19,59 +16,60 @@
                     {% if row.instance %}<p><strong>Instancja szkolenia:</strong> {{ row.instance }}</p>{% endif %}
                     <p><strong>UUID zgłoszenia:</strong> {{ result.submission_id }}</p>
                     {% if row.history %}<p><strong>Poprzednie wersje:</strong></p><ul>{% for old in row.history %}<li>{{ old.filename }}{% if old.status %} — {{ old.status }}{% endif %}</li>{% endfor %}</ul>{% endif %}
-                </details>
+                </details>{% endif %}
                 {% if row.source == 'legacy' and row.document_id == 'declaration' and result.can_upload_signed_declaration and result.declaration_upload_url %}
-                <details class="participant-document__upload"><summary>Wgraj podpisaną deklarację</summary>
+                <div class="participant-document__upload"><strong>Wgraj podpisaną deklarację</strong>
                     <form method="post" action="{{ result.declaration_upload_url }}" enctype="multipart/form-data">
                         <input type="hidden" name="csrf_token" value="{{ public_csrf_token() }}"><input type="hidden" name="access_token" value="{{ result.access_token }}">
-                        <label>Podpisany PDF <input type="file" name="signed_declaration_pdf" accept="application/pdf,.pdf" required></label>
+                        {{ pdf_dropzone('signed_declaration_pdf', 'Wybierz podpisaną deklarację') }}
                         <button class="btn-primary" type="submit">Wyślij deklarację</button>
                     </form>
-                </details>
+                </div>
                 {% elif row.source == 'legacy' and row.document_id == 'agreement' and row.instance and file.can_upload %}
-                <details class="participant-document__upload"><summary>Wgraj podpisaną umowę</summary>
+                <div class="participant-document__upload"><strong>Wgraj podpisaną umowę</strong>
                     <form method="post" action="{{ file.upload_url }}" enctype="multipart/form-data">
                         <input type="hidden" name="csrf_token" value="{{ public_csrf_token() }}"><input type="hidden" name="access_token" value="{{ result.access_token }}">
-                        <label>Podpisany PDF <input type="file" name="signed_agreement_pdf" accept="application/pdf,.pdf" required></label>
+                        {{ pdf_dropzone('signed_agreement_pdf', 'Wybierz podpisaną umowę') }}
                         <button class="btn-primary" type="submit">Wyślij umowę</button>
                     </form>
-                </details>
+                </div>
                 {% elif row.source == 'legacy' and row.document_id == 'agreement' and not row.instance and result.can_upload_signed_agreement %}
-                <details class="participant-document__upload"><summary>Wgraj podpisaną umowę</summary>
+                <div class="participant-document__upload"><strong>Wgraj podpisaną umowę</strong>
                     <form method="post" action="{{ result.agreement_upload_url }}" enctype="multipart/form-data">
                         <input type="hidden" name="csrf_token" value="{{ public_csrf_token() }}"><input type="hidden" name="access_token" value="{{ result.access_token }}">
-                        <label>Podpisany PDF <input type="file" name="signed_agreement_pdf" accept="application/pdf,.pdf" required></label>
+                        {{ pdf_dropzone('signed_agreement_pdf', 'Wybierz podpisaną umowę') }}
                         <button class="btn-primary" type="submit">Wyślij umowę</button>
                     </form>
-                </details>
+                </div>
                 {% elif row.source == 'workflow' and file.can_upload %}
-                <details class="participant-document__upload"><summary>Wgraj dokument</summary>
+                <div class="participant-document__upload"><strong>Wgraj dokument</strong>
                     {% if result.document_step.group %}
                     <form method="post" action="{{ url_for('documents.bulk_upload_document_step', slug=result.form_slug, submission_id=result.submission_id, step_id=result.document_step.step_id) }}" enctype="multipart/form-data">
                         <input type="hidden" name="document_ids" value="{{ file.document_id }}{% if file.instance %}::{{ file.instance }}{% endif %}">
                         <input type="hidden" name="csrf_token" value="{{ public_csrf_token() }}"><input type="hidden" name="access_token" value="{{ result.access_token }}">
-                        <label>Podpisany PDF <input type="file" name="document_files" accept="application/pdf,.pdf" required></label>
+                        {{ pdf_dropzone('document_files', 'Wybierz podpisany dokument') }}
                         <button class="btn-primary" type="submit">Wyślij dokument</button>
                     </form>
                     {% else %}
                     <form method="post" action="{{ url_for('documents.upload_document_step', slug=result.form_slug, submission_id=result.submission_id, step_id=result.document_step.step_id) }}" enctype="multipart/form-data" data-document-upload>
                         <input type="hidden" name="instance" value="{{ file.instance }}">
                         <input type="hidden" name="csrf_token" value="{{ public_csrf_token() }}"><input type="hidden" name="access_token" value="{{ result.access_token }}">
-                        <label>Podpisany PDF <input type="file" name="document_pdf" accept="application/pdf,.pdf" required></label>
+                        {{ pdf_dropzone('document_pdf', 'Wybierz podpisany dokument') }}
                         <button class="btn-primary" type="submit">Wyślij dokument</button>
                         <p data-document-upload-status aria-live="polite"></p>
                     </form>
                     {% endif %}
-                </details>
+                </div>
                 {% elif row.source == 'version_gap' and (file.kind == 'uploaded_file' or file.generated_filename and file.signature_required) %}
-                <details class="participant-document__upload"><summary>Wgraj dokument</summary>
+                <div class="participant-document__upload"><strong>Wgraj dokument</strong>
                     <form method="post" action="{{ url_for('documents.upload_version_document', slug=result.form_slug, submission_id=result.submission_id, document_id=file.document_id) }}" enctype="multipart/form-data">
                         <input type="hidden" name="training_key" value="{{ file.training_key|default('') }}">
                         <input type="hidden" name="csrf_token" value="{{ public_csrf_token() }}"><input type="hidden" name="access_token" value="{{ result.access_token }}">
-                        <label>{{ 'Podpisany PDF' if file.signature_required else 'Dokument' }} <input type="file" name="document_pdf" accept="{{ '.pdf,application/pdf' if file.signature_required else '.pdf,.doc,.docx,.png,.jpg,.jpeg' }}" required></label>
+                        {% if file.signature_required %}{{ pdf_dropzone('document_pdf', 'Wybierz podpisany dokument') }}
+                        {% else %}<label>Dokument <input type="file" name="document_pdf" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" required></label>{% endif %}
                         <button class="btn-primary" type="submit">Wyślij dokument</button>
                     </form>
-                </details>
+                </div>
                 {% endif %}
             </div>
             <div class="participant-document__actions">
@@ -81,7 +79,7 @@
                     {% if result.document_step.group %}<a class="btn-secondary" href="{{ url_for('documents.download_document_item', slug=result.form_slug, submission_id=result.submission_id, step_id=result.document_step.step_id, document_id=file.document_id, filename=row.filename, token=result.access_token) }}">Pobierz PDF</a>
                     {% else %}<a class="btn-secondary" href="{{ url_for('documents.download_document_step', slug=result.form_slug, submission_id=result.submission_id, step_id=result.document_step.step_id, filename=row.filename, token=result.access_token) }}">Pobierz PDF</a>{% endif %}
                 {% elif row.source == 'version_gap' and row.filename %}<a class="btn-secondary" href="{{ url_for('documents.download_version_document', slug=result.form_slug, submission_id=result.submission_id, document_id=file.document_id, filename=row.filename, token=result.access_token) }}">Pobierz PDF</a>{% endif %}
-                {% if not row.can_download and not result.needs_additional_fields %}<button type="button" class="btn-secondary" disabled aria-disabled="true">{{ 'Pobierz deklarację PDF' if row.document_id == 'declaration' else 'Pobierz PDF' }}</button>{% endif %}
+                {% if requires_action and not row.can_download and not result.needs_additional_fields %}<button type="button" class="btn-secondary" disabled aria-disabled="true">{{ 'Pobierz deklarację PDF' if row.document_id == 'declaration' else 'Pobierz PDF' }}</button>{% endif %}
                 {% if row.source == 'legacy' and row.document_id == 'declaration' and result.can_fill_declaration %}<a class="btn-primary" href="{{ url_for('documents.declaration_form', slug=result.form_slug, submission_id=result.submission_id, token=result.access_token) }}">Wypełnij deklarację</a>{% endif %}
                 {% if row.source == 'legacy' and row.document_id == 'agreement' and file.can_generate or row.source == 'legacy' and row.document_id == 'agreement' and not row.instance and result.can_generate_agreement %}
                 <form method="post" action="{{ result.generate_agreement_url }}"><input type="hidden" name="csrf_token" value="{{ public_csrf_token() }}"><input type="hidden" name="access_token" value="{{ result.access_token }}"><button class="btn-primary" type="submit">Wygeneruj umowę</button></form>
@@ -92,14 +90,30 @@
                 {% endif %}
             </div>
         </li>
-    {% endfor %}
-    </ul>
-    {% if result.uploadable_training_agreements %}<div class="participant-document-bulk"><details><summary>Prześlij kilka podpisanych umów</summary>{% include "_training_agreements_overview.html" %}</details></div>{% endif %}
+{% endmacro %}
+{% if result %}
+{% set action_rows = result.document_list|default([])|selectattr('needs_action')|list %}
+{% set archive_rows = result.document_list|default([])|rejectattr('needs_action')|list %}
+{% set document_fields = result.document_step and result.document_step.form_document_id and result.document_step.form_definition %}
+{% set retry_document = result.document_step and not result.document_step.group and result.document_step.can_retry %}
+{% if action_rows or document_fields or retry_document %}
+<section class="participant-documents participant-documents--action" aria-labelledby="participant-documents-action-title"{% if result.document_step %} data-composite-document data-substate="{{ result.document_step.substate }}"{% endif %}>
+    <h3 id="participant-documents-action-title">Dokumenty do uzupełnienia</h3>
+    {% if result.document_step and result.document_step.group %}<p class="participant-documents__progress">{{ result.document_step.ready_count }} z {{ result.document_step.required_count }} wymaganych dokumentów ukończone.</p>{% endif %}
+    {% if action_rows %}<ul class="participant-document-list">{% for row in action_rows %}{{ document_card(row, true) }}{% endfor %}</ul>{% endif %}
+    {% if result.uploadable_training_agreements %}<div class="participant-document-bulk"><h4>Prześlij kilka podpisanych umów</h4>{% include "_training_agreements_overview.html" %}</div>{% endif %}
     {% if result.document_step and result.document_step.form_document_id and result.document_step.form_definition %}
         <a class="btn-primary" href="{{ url_for('documents.document_step_fields', slug=result.form_slug, submission_id=result.submission_id, step_id=result.document_step.step_id, document_id=result.document_step.form_document_id, token=result.access_token) }}">Uzupełnij dane dokumentu</a>
     {% endif %}
     {% if result.document_step and not result.document_step.group and result.document_step.can_retry %}
         <form method="post" action="{{ url_for('documents.retry_document_step', slug=result.form_slug, submission_id=result.submission_id, step_id=result.document_step.step_id) }}"><input type="hidden" name="csrf_token" value="{{ public_csrf_token() }}"><input type="hidden" name="access_token" value="{{ result.access_token }}"><button class="btn-secondary" type="submit">{{ 'Wygeneruj dokumenty dla nowych szkoleń' if result.document_step.can_generate else 'Ponów przygotowanie dokumentu' }}</button></form>
     {% endif %}
+ </section>
+{% endif %}
+{% if archive_rows %}
+<section class="participant-documents" aria-labelledby="participant-documents-title">
+    <h3 id="participant-documents-title">Dokumenty</h3>
+    <ul class="participant-document-list">{% for row in archive_rows %}{{ document_card(row, false) }}{% endfor %}</ul>
 </section>
+{% endif %}
 {% endif %}

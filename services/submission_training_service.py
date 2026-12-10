@@ -51,12 +51,45 @@ PARTICIPANT_STATUS_LABELS = {
     "cancelled_before_signed_agreement": "Odznaczone przed podpisaniem umowy",
 }
 
+AGREEMENT_STAGE_LABELS = {
+    "awaiting_generation": "Oczekuje na wygenerowanie umowy",
+    "awaiting_participant": "Oczekuje na podpis uczestnika",
+    "awaiting_office": "Oczekuje na podpis urzędu",
+    "office_signed": "Umowa podpisana przez urząd",
+}
+
 
 class TrainingSelectionError(ValueError):
     pass
 
 
 class SubmissionTrainingService:
+    @staticmethod
+    def agreement_stage(status: str) -> str | None:
+        """Current agreement stage from the active participation, never old files."""
+        if status == "agreement_signed_by_office":
+            return "office_signed"
+        if status in {"agreement_uploaded_by_beneficiary", "agreement_waiting_for_office_signature"}:
+            return "awaiting_office"
+        if status in {"agreement_generated", "agreement_downloaded", "agreement_waiting_for_beneficiary_signature", "locked"}:
+            return "awaiting_participant"
+        if status == "selected":
+            return "awaiting_generation"
+        return None
+
+    @classmethod
+    def agreement_stage_label(cls, status: str) -> str:
+        stage = cls.agreement_stage(status)
+        return AGREEMENT_STAGE_LABELS.get(stage, "Anulowana")
+
+    @classmethod
+    def agreement_stages_for_submission(cls, db, public_submission_id: str) -> dict[str, str]:
+        rows = db.query(SubmissionTraining).join(
+            FormSubmission, FormSubmission.id == SubmissionTraining.submission_id
+        ).filter(FormSubmission.submission_id == public_submission_id).all()
+        return {row.training_id: cls.agreement_stage(row.status) for row in rows
+                if cls.agreement_stage(row.status)}
+
     @staticmethod
     def open_selection_stage(db, form, submission) -> bool:
         from services.form_version_service import FormVersionService
@@ -143,12 +176,16 @@ class SubmissionTrainingService:
         previous = str(submission.selected_trainings or "[]")
         previously_selected = {row.training_id for row in rows if row.status in ACTIVE_STATUSES or row.is_locked}
         previous_status, previous_step = submission.process_status, submission.workflow_step
+        reselected_ids = {row.training_id for row in rows
+                          if row.status == "removed" and not row.is_locked
+                          and row.training_id in selected_ids}
         self.save(db, submission, field, selected_ids, availability, advance_workflow=False)
-        if parse_training_snapshots(previous) != parse_training_snapshots(submission.selected_trainings):
+        if reselected_ids or parse_training_snapshots(previous) != parse_training_snapshots(submission.selected_trainings):
             states = submission.document_states or {}
             if float(states.get("document_operation_until") or 0) > time.time():
                 raise TrainingSelectionError("Dokument jest już przetwarzany. Odśwież status za chwilę.")
-            document_workflow.training_selection_changed(db, submission, definition, field)
+            document_workflow.training_selection_changed(
+                db, submission, definition, field, reselected_ids=reselected_ids)
             newly_selected = {
                 item["id"] for item in parse_training_snapshots(submission.selected_trainings)
             } - previously_selected
@@ -398,7 +435,7 @@ class SubmissionTrainingService:
             display_available = (
                 max(int(capacity) - occupied, 0) if capacity is not None else None
             )
-            status = row.status if row else "available"
+            status = row.status if row and row.status != "removed" else "available"
             items.append(
                 {
                     **item,
@@ -457,8 +494,8 @@ class SubmissionTrainingService:
         }
         selected = {str(item).strip() for item in selected_ids if str(item).strip()}
         rows = {row.training_id: row for row in db.query(SubmissionTraining).filter(SubmissionTraining.submission_id == submission.id).all()}
-        if any(key in selected and row.status == "removed" for key, row in rows.items()):
-            raise TrainingSelectionError("Szkolenie zostało usunięte przez administratora i nie może zostać ponownie wybrane.")
+        reselected = {key for key in selected if key in rows
+                      and rows[key].status == "removed" and not rows[key].is_locked}
         locked = {key for key, row in rows.items() if row.is_locked or row.status in LOCKING_STATUSES}
         historical = {
             key
@@ -511,7 +548,7 @@ class SubmissionTrainingService:
             (
                 parse_decimal_price(
                     rows[key].training_price_snapshot
-                    if key in rows
+                    if key in rows and key not in reselected
                     else catalog[key].get("price")
                 )
                 or Decimal("0.00")
@@ -521,6 +558,47 @@ class SubmissionTrainingService:
         maximum = TrainingCatalogService.financial_limit(field)
         if maximum is not None and total > maximum:
             raise TrainingSelectionError(f"Łączna wartość szkoleń przekracza limit {format_price_pln(maximum, field.get('currency'))}.")
+        if reselected:
+            # Keep old contracts as evidence, but remove them from the active
+            # generation source. The unique participation row is reused.
+            try:
+                agreements = json.loads(str(submission.training_agreements or "[]"))
+            except (TypeError, ValueError):
+                agreements = []
+            agreements = agreements if isinstance(agreements, list) else []
+            archived = []
+            active = []
+            for agreement in agreements:
+                if not isinstance(agreement, dict):
+                    active.append(agreement)
+                    continue
+                nested = agreement.get("training")
+                key = str(agreement.get("training_id") or
+                          (nested.get("id") if isinstance(nested, Mapping) else "") or
+                          agreement.get("id") or "")
+                (archived if key in reselected else active).append(agreement)
+            if archived:
+                db.add(SubmissionWorkflowEvent(
+                    submission_id=submission.id,
+                    public_submission_id=submission.submission_id,
+                    form_slug=submission.form_slug,
+                    previous_status=submission.process_status,
+                    new_status=submission.process_status,
+                    previous_step=submission.workflow_step,
+                    new_step=submission.workflow_step,
+                    actor_role="participant",
+                    source="training_agreement_archived",
+                    reason="Poprzednia umowa została zachowana w historii po ponownym wyborze szkolenia.",
+                    side_effects={"agreements": archived},
+                ))
+                submission.training_agreements = json.dumps(active, ensure_ascii=False)
+            for file in db.query(SubmissionFile).filter(
+                SubmissionFile.submission_id == submission.id,
+                SubmissionFile.training_key.in_(reselected),
+                SubmissionFile.signed.is_(False),
+                SubmissionFile.status == "generated",
+            ).all():
+                file.status = "superseded"
         now = datetime.now(timezone.utc)
         for training_id, training in catalog.items():
             row = rows.get(training_id)
@@ -529,6 +607,16 @@ class SubmissionTrainingService:
                     row = self._new_row(submission.id, training)
                     db.add(row)
                     rows[training_id] = row
+                elif training_id in reselected:
+                    row.status, row.unselected_at, row.selected_at = "selected", None, now
+                    row.training_snapshot = dict(training)
+                    row.training_name_snapshot = str(training.get("name") or training_id)
+                    row.training_price_snapshot = str(training.get("price") or "0")
+                    row.agreement_id = row.locked_by_event = ""
+                    row.agreement_file_id = row.agreement_generated_at = None
+                    row.agreement_downloaded_at = row.signed_agreement_uploaded_at = None
+                    row.locked_at = None
+                    row.is_locked = False
                 elif training_id not in protected and row.status in {"cancelled", "unselected", "cancelled_before_signed_agreement"}:
                     row.status, row.unselected_at = "selected", None
                 row.updated_at = now
@@ -574,7 +662,8 @@ class SubmissionTrainingService:
         return self.summary(db, submission, field)
 
     def associate_generated_agreements(
-        self, db, submission, agreements: list[Mapping[str, Any]]
+        self, db, submission, agreements: list[Mapping[str, Any]], *,
+        update_process_status: bool = True,
     ) -> None:
         self.synchronize_legacy(db, submission)
         rows = {
@@ -597,7 +686,7 @@ class SubmissionTrainingService:
             row.agreement_generated_at = row.agreement_generated_at or now
             row.updated_at = now
             changed = True
-        if changed:
+        if changed and update_process_status:
             submission.process_status = ProcessStatus.AGREEMENT_WAITING_FOR_BENEFICIARY_SIGNATURE.value
         db.flush()
 

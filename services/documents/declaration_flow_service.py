@@ -168,6 +168,8 @@ class DeclarationFlowService:
                 services.submission_training_service.save(db, submission, field, form_data.getlist(field["name"]),
                     availability=self._training_availability(submission=row, training_field=field, submission_repository=services.submission_repository),
                     advance_workflow=False)
+            if (submission.data_json or {}).get("_form_version_upgrade"):
+                services.form_version_service.refresh_submission_completion(db, submission)
             db.commit()
 
     @staticmethod

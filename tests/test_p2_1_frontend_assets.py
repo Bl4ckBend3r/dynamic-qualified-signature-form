@@ -26,6 +26,68 @@ def test_documents_to_sign_static_assets_exist():
     assert "message.includes" not in script.read_text(encoding="utf-8")
 
 
+def test_signed_document_dropzone_handles_file_choice_drop_and_pdf_error():
+    node = shutil.which("node")
+    if not node:
+        return
+    source = Path("static/js/documents_to_sign.js").read_text(encoding="utf-8")
+    runner = """
+const vm = require('vm');
+function makeZone(multiple) {
+  const handlers = {}, classes = new Set();
+  const filename = {textContent: ''};
+  const error = {textContent: '', hidden: true, matches: () => true};
+  const input = {
+    files: [], multiple, addEventListener(name, handler) { handlers[name] = handler; },
+    dispatchEvent(event) { handlers[event.type](); },
+    set value(value) { if (!value) this.files = []; },
+  };
+  const zone = {
+    input, filename, error, nextElementSibling: error,
+    classList: {
+      add(name) { classes.add(name); }, remove(name) { classes.delete(name); },
+      toggle(name, active) { if (active) classes.add(name); else classes.delete(name); },
+      contains(name) { return classes.has(name); },
+    },
+    querySelector(selector) { return selector === '[data-upload-input]' ? input : filename; },
+    addEventListener(name, handler) { handlers[name] = handler; },
+    fire(name, files) { handlers[name]({type: name, dataTransfer: {files}, preventDefault() {}, stopPropagation() {}}); },
+  };
+  return zone;
+}
+const declaration = makeZone(false), agreement = makeZone(false), bulk = makeZone(true);
+global.Event = class { constructor(type) { this.type = type; } };
+global.DataTransfer = class {
+  constructor() { this.files = []; this.items = {add: file => this.files.push(file)}; }
+};
+global.window = {APP_BASE_PATH: '', location: {pathname: '/do-podpisania'}, setTimeout() {}};
+global.document = {
+  getElementById() { return null; }, querySelector() { return null; },
+  querySelectorAll(selector) { return selector === '[data-upload-dropzone]' ? [declaration, agreement, bulk] : []; },
+};
+vm.runInThisContext(__SOURCE__);
+declaration.input.files = [{name: 'deklaracja.pdf', type: 'application/pdf'}];
+declaration.input.dispatchEvent(new Event('change'));
+agreement.fire('dragover', []);
+agreement.fire('drop', [{name: 'umowa.pdf', type: 'application/pdf'}]);
+bulk.fire('drop', [{name: 'a.pdf', type: 'application/pdf'}, {name: 'b.pdf', type: 'application/pdf'}]);
+const chosen = [declaration.filename.textContent, agreement.filename.textContent, bulk.filename.textContent];
+agreement.fire('drop', [{name: 'bad.txt', type: 'text/plain'}]);
+console.log(JSON.stringify({chosen, dragClass: agreement.classList.contains('has-file'),
+  invalidCleared: agreement.input.files.length === 0, error: agreement.error.textContent,
+  bulkCount: bulk.input.files.length}));
+""".replace("__SOURCE__", json.dumps(source))
+    completed = subprocess.run([node], input=runner, capture_output=True, text=True, check=False)
+    assert completed.returncode == 0, completed.stderr
+    assert json.loads(completed.stdout) == {
+        "chosen": ["deklaracja.pdf", "umowa.pdf", "Wybrano 2 pliki"],
+        "dragClass": False,
+        "invalidCleared": True,
+        "error": "Wybierz plik PDF.",
+        "bulkCount": 2,
+    }
+
+
 def test_documents_to_sign_template_loads_static_assets_only():
     template = Path("templates/documents_to_sign.html").read_text(encoding="utf-8")
 

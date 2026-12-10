@@ -35,7 +35,7 @@
         <p>Tutaj sprawdzisz aktualny status zgłoszenia i dostępne czynności.</p>
     </div>
     <div class="participant-status-row">
-    <section class="participant-status" aria-label="Aktualny status zgłoszenia">
+    <section class="participant-status" aria-label="Aktualny status zgłoszenia"{% if result and result.document_step %} data-substate="{{ result.document_step.substate }}"{% endif %}>
         <div class="status-tiles" id="submission-status-tiles" aria-live="polite">
             {% if result %}
                 {% set top_status = result.display_status|default(result.document_step.status if result.document_step else result.status|default({})) %}
@@ -52,7 +52,7 @@
         </div>
         <p id="signing-status-help" class="status-check-help{% if result %} is-hidden{% endif %}">Sprawdzimy status wniosku przed pokazaniem dokumentów do podpisu.</p>
     </section>
-    {% if result and (result.training_picker or result.training_selection_url) %}
+    {% if result and (result.training_picker or result.training_selection_url) and not upgrade.get('invalid_training_ids') %}
     <section class="participant-training" aria-label="Wybór kolejnych szkoleń">
         {% if result.training_picker %}
         <div class="training-picker-disclosure" data-training-disclosure>
@@ -123,10 +123,16 @@
 
     </div>
 
-    {% if upgrade.get('missing_fields') or upgrade.get('invalid_training_ids') %}
+    {% if upgrade.get('missing_fields') %}
     <div class="alert alert-warning" role="status">
         <strong>Formularz został zaktualizowany. Przed kontynuowaniem uzupełnij wymagane dane.</strong>
         <a class="btn-primary" href="{{ url_for('public_forms.complete_version_upgrade', slug=(submission.form_slug), submission_id=initial_submission_id, token=participant_access_token) }}">Uzupełnij dane</a>
+    </div>
+    {% endif %}
+    {% if upgrade.get('invalid_training_ids') and not upgrade.get('missing_fields') %}
+    <div class="alert alert-warning" role="status">
+        <strong>Wybór szkoleń wymaga aktualizacji.</strong>
+        <a class="btn-primary" href="{{ url_for('documents.training_selection', submission_id=initial_submission_id, token=participant_access_token) }}">Wybierz szkolenia</a>
     </div>
     {% endif %}
     <aside id="user-instruction-window" class="instruction-window is-hidden" aria-labelledby="user-instruction-title">

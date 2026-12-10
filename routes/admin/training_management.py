@@ -88,7 +88,6 @@ def _participant_csv_download(participants: list[dict], training_id: str):
     output = StringIO(newline="")
     writer = csv.writer(output, delimiter=";")
     writer.writerow(_PARTICIPANT_CSV_HEADERS)
-    agreement_labels = {"signed": "Podpisana", "cancelled": "Anulowana", "pending": "Oczekuje"}
     attendance_labels = {"present": "Obecny", "absent": "Nieobecny", "excused": "Usprawiedliwiony", "pending": "Oczekuje"}
     survey_labels = {"answered": "Wypełniona", "sent": "Wysłana", "not_sent": "Niewysłana"}
     for position, participant in enumerate(participants, start=1):
@@ -97,7 +96,7 @@ def _participant_csv_download(participants: list[dict], training_id: str):
             participant["phone"], participant["training_name"], participant["training_id"],
             _training_dates_csv(participant["training_dates"]), participant["status_label"],
             _csv_date(participant["selected_at"]),
-            agreement_labels.get(participant["agreement_status"], participant["agreement_status"]),
+            participant["agreement_stage_label"],
             attendance_labels.get(participant["attendance"], participant["attendance"]),
             "Tak" if participant["survey_sent"] else "Nie",
             survey_labels.get(participant["survey_status"], participant["survey_status"]),

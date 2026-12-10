@@ -111,7 +111,7 @@
                             <span class="admin-badge {{ 'admin-badge-danger' if participant.status in ['cancelled','removed','unselected'] else 'admin-badge-success' }}">{{ participant.status_label }}</span>
                         </td>
                         <td data-label="Umowa">
-                            <span class="admin-badge {{ 'admin-badge-success' if participant.agreement_status == 'signed' else ('admin-badge-danger' if participant.agreement_status == 'cancelled' else 'admin-badge-muted') }}">{{ {'signed':'Podpisana','cancelled':'Anulowana','pending':'Oczekuje'}.get(participant.agreement_status, participant.agreement_status) }}</span>
+                            <span class="admin-badge {{ 'admin-badge-success' if participant.agreement_status == 'signed' else ('admin-badge-danger' if participant.agreement_status == 'cancelled' else 'admin-badge-muted') }}">{{ participant.agreement_stage_label }}</span>
                         </td>
                         <td data-label="Obecność">
                             <span class="admin-badge {{ 'admin-badge-success' if participant.attendance == 'present' else ('admin-badge-danger' if participant.attendance == 'absent' else 'admin-badge-muted') }}">{{ {'present':'Obecny','absent':'Nieobecny','excused':'Usprawiedliwiony','pending':'Oczekuje'}.get(participant.attendance, participant.attendance) }}</span>

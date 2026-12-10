@@ -137,6 +137,8 @@ def build_public_submission_status(
     )
     training_agreements = _active_training_agreements(row)
     selected_trainings = _training_agreements(row.get("selected_trainings"))
+    has_training_selection = bool(str(row.get("selected_trainings") or "").strip())
+    has_active_agreement_selection = bool(selected_trainings) or not has_training_selection
     generated_training_ids = {
         str(item.get("training_id") or item.get("id") or "").strip()
         for item in training_agreements if str(item.get("filename") or "").strip()
@@ -159,10 +161,10 @@ def build_public_submission_status(
             "agreement_downloaded", "agreement_waiting_for_beneficiary_signature"
         }
     ]
-    agreement_completed = status in COMPLETED_STATUSES and not pending_training_agreements and not awaiting_generation
+    agreement_completed = has_active_agreement_selection and status in COMPLETED_STATUSES and not pending_training_agreements and not awaiting_generation
     beneficiary_signed = (
         is_agreement_signature_valid(row) or status in AGREEMENT_WAITING_FOR_OFFICE_STATUSES
-    ) and not pending_training_agreements and not awaiting_generation
+    ) and has_active_agreement_selection and not pending_training_agreements and not awaiting_generation
 
     application_status = _application_status(status, decision)
     declaration_status = _declaration_status(
@@ -179,6 +181,8 @@ def build_public_submission_status(
         completed=agreement_completed,
         beneficiary_signed=beneficiary_signed,
         can_generate=state.can_generate_agreement,
+        awaiting_generation=awaiting_generation,
+        has_active_selection=has_active_agreement_selection,
     )
 
     headline, description, next_action, variant = _primary_message(
@@ -223,6 +227,7 @@ def build_public_submission_status(
     )
     can_download_agreement = (
         not pdf_generation_failed
+        and has_active_agreement_selection
         and
         bool(row.get("agreement_filename") or row.get("training_agreements"))
         and not blocked
@@ -245,7 +250,7 @@ def build_public_submission_status(
         and not correction
     )
 
-    can_generate_agreement = bool(state.can_generate_agreement and accepted and not rejected and not correction and not blocked)
+    can_generate_agreement = bool(state.can_generate_agreement and has_active_agreement_selection and accepted and not rejected and not correction and not blocked)
     if explicit_flow and not pdf_generation_failed:
         if active_documents and uses_document_group(form_config or {}, configured_step):
             items = (document_step_state(row, str(configured_step.get("id") or "")).get("documents") or {})
@@ -388,19 +393,25 @@ def _agreement_status(
     completed: bool,
     beneficiary_signed: bool,
     can_generate: bool,
+    awaiting_generation: bool = False,
+    has_active_selection: bool = True,
 ) -> str:
     if blocked:
         return "Umowa zablokowana"
     if not required:
         return "Umowa niewymagana"
+    if not has_active_selection:
+        return "Oczekuje na wybór szkolenia"
     if completed:
         return "Umowa podpisana przez urząd"
     if beneficiary_signed:
-        return "Umowa oczekuje na podpis urzędu"
+        return "Oczekuje na podpis urzędu"
+    if awaiting_generation:
+        return "Oczekuje na wygenerowanie umowy"
     if is_yes(row.get("agreement_generated")) or row.get("agreement_filename"):
-        return "Umowa oczekuje na podpis beneficjenta"
+        return "Oczekuje na podpis uczestnika"
     if can_generate or status == ProcessStatus.AGREEMENT_READY:
-        return "Umowa gotowa do wygenerowania"
+        return "Oczekuje na wygenerowanie umowy"
     return "Umowa jeszcze niedostępna"
 
 
@@ -597,7 +608,7 @@ def _active_training_agreements(row: Mapping[str, Any]) -> list[dict]:
     snapshot_present = raw_selection is not None and str(raw_selection).strip() not in {"", "null", "None"}
     inactive = {
         "unselected", "cancelled", "cancelled_before_signed_agreement",
-        "rejected", "inactive_without_signed_agreement",
+        "rejected", "inactive_without_signed_agreement", "removed",
     }
     result = []
     for agreement in agreements:
@@ -606,9 +617,7 @@ def _active_training_agreements(row: Mapping[str, Any]) -> list[dict]:
         status = str(agreement.get("participant_status") or "")
         if status in inactive:
             continue
-        if snapshot_present and training_id not in selected_ids and not (
-            agreement.get("is_locked") or agreement.get("signature_valid")
-        ):
+        if snapshot_present and training_id not in selected_ids:
             continue
         result.append(agreement)
     return result

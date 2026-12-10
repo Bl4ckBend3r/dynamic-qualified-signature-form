@@ -9,13 +9,6 @@ document.querySelectorAll('[data-composite-document] a[href*="/download/"]').for
     link.addEventListener('click', () => setTimeout(checkAcceptanceStatus, 700));
 });
 document.querySelectorAll('[data-document-upload]').forEach(form => {
-    const input = form.querySelector('input[type="file"]');
-    const zone = form.querySelector('.composite-document-dropzone');
-    zone.addEventListener('dragover', event => event.preventDefault());
-    zone.addEventListener('drop', event => {
-        event.preventDefault();
-        if (event.dataTransfer.files.length === 1) input.files = event.dataTransfer.files;
-    });
     form.addEventListener('submit', () => {
         form.querySelector('button[type="submit"]').disabled = true;
         form.querySelector('[data-document-upload-status]').textContent = 'Wysyłamy dokument i sprawdzamy wymagane podpisy…';
@@ -406,14 +399,21 @@ function renderSubmissionStatus(data) {
 }
 
 function getPdfFiles(dataTransfer) {
-    return Array.from(dataTransfer.files || []).filter((file) => file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"));
+    return Array.from(dataTransfer?.files || []).filter((file) => file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"));
+}
+
+function selectedFilesLabel(count) {
+    const noun = count === 1 ? "plik" : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? "pliki" : "plików";
+    return `Wybrano ${count} ${noun}`;
 }
 
 function updateDropzoneFilename(dropzone, input) {
     const filenameBox = dropzone.querySelector("[data-upload-filename]");
-    const filename = input.files && input.files.length ? input.files[0].name : "Nie wybrano pliku";
+    const count = input.files?.length || 0;
+    const filename = count ? input.multiple ? selectedFilesLabel(count) : input.files[0].name
+        : input.multiple ? "Nie wybrano plików" : "Nie wybrano pliku";
 
-    dropzone.classList.toggle("has-file", Boolean(input.files && input.files.length));
+    dropzone.classList.toggle("has-file", Boolean(count));
 
     if (filenameBox) {
         filenameBox.textContent = filename;
@@ -423,12 +423,23 @@ function updateDropzoneFilename(dropzone, input) {
 function bindUploadDropzones() {
     document.querySelectorAll("[data-upload-dropzone]").forEach((dropzone) => {
         const input = dropzone.querySelector("[data-upload-input]");
+        const error = dropzone.nextElementSibling?.matches("[data-upload-error]") ? dropzone.nextElementSibling : null;
 
         if (!input) {
             return;
         }
 
-        input.addEventListener("change", () => updateDropzoneFilename(dropzone, input));
+        input.addEventListener("change", () => {
+            const files = Array.from(input.files || []);
+            if (files.length && getPdfFiles({files}).length !== files.length) {
+                input.value = "";
+                if (error) { error.textContent = "Wybierz plik PDF."; error.hidden = false; }
+            } else if (error) {
+                error.textContent = "";
+                error.hidden = true;
+            }
+            updateDropzoneFilename(dropzone, input);
+        });
 
         ["dragenter", "dragover"].forEach((eventName) => {
             dropzone.addEventListener(eventName, (event) => {
@@ -447,16 +458,20 @@ function bindUploadDropzones() {
         });
 
         dropzone.addEventListener("drop", (event) => {
+            const files = Array.from(event.dataTransfer?.files || []);
             const pdfFiles = getPdfFiles(event.dataTransfer);
 
-            if (!pdfFiles.length) {
+            if (!pdfFiles.length || pdfFiles.length !== files.length) {
+                input.value = "";
+                input.dispatchEvent(new Event("change", {bubbles: true}));
+                if (error) { error.textContent = "Wybierz plik PDF."; error.hidden = false; }
                 return;
             }
 
             const transfer = new DataTransfer();
-            transfer.items.add(pdfFiles[0]);
+            (input.multiple ? pdfFiles : pdfFiles.slice(0, 1)).forEach((file) => transfer.items.add(file));
             input.files = transfer.files;
-            updateDropzoneFilename(dropzone, input);
+            input.dispatchEvent(new Event("change", {bubbles: true}));
         });
     });
 }
@@ -601,7 +616,7 @@ function bindBulkAgreementUpload() {
         });
         matches.hidden = !selectedFiles.length;
         submit.disabled = !selectedFiles.length || !availableAgreements.length;
-        if (filename) filename.textContent = selectedFiles.length ? `Wybrano ${selectedFiles.length} plików` : "Nie wybrano plików";
+        if (filename) filename.textContent = selectedFiles.length ? selectedFilesLabel(selectedFiles.length) : "Nie wybrano plików";
         const matched = new Set(Array.from(rowsHolder.children).map((row) => row.dataset.agreementId).filter(Boolean));
         const missing = availableAgreements.filter((agreement) => !matched.has(String(agreement.id)));
         if (summary) summary.textContent = missing.length

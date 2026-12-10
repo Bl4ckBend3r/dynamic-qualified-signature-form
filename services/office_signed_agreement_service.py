@@ -132,6 +132,7 @@ class OfficeSignedAgreementService:
             existing = db.query(SubmissionFile.id).filter(
                 SubmissionFile.submission_id == submission.id,
                 SubmissionFile.document_type == OFFICE_FINAL_TYPE,
+                SubmissionFile.status == "signed",
                 SubmissionFile.training_key.in_([key, training.training_id]),
             ).first()
             if training.status == "agreement_signed_by_office" or existing:

@@ -24,6 +24,35 @@ def accepted_row(**updates):
     return row
 
 
+def test_old_signed_agreement_does_not_set_new_selection_status():
+    status = build_public_submission_status(accepted_row(
+        process_status="AGREEMENT_SIGNED_BY_OFFICE",
+        declaration_signature_valid="Tak",
+        selected_trainings=json.dumps([{"id": "python", "name": "Python"}]),
+        training_agreements=json.dumps([{"id": "python", "training_id": "python",
+                                         "filename": "old.pdf", "signature_valid": True,
+                                         "participant_status": "removed"}]),
+        agreement_generated="Tak", agreement_filename="old.pdf",
+        agreement_signature_valid="Tak",
+    ))
+    assert status["agreement_status"] == "Oczekuje na wygenerowanie umowy"
+    assert status["agreement_completed"] is False
+
+
+def test_removed_last_training_does_not_expose_old_signed_agreement_as_current():
+    status = build_public_submission_status(accepted_row(
+        process_status="AGREEMENT_SIGNED_BY_OFFICE",
+        declaration_signature_valid="Tak", selected_trainings="[]",
+        training_agreements=json.dumps([{"id": "python", "filename": "old.pdf",
+                                         "signature_valid": True}]),
+        agreement_generated="Tak", agreement_filename="old.pdf",
+        agreement_signature_valid="Tak",
+    ))
+    assert status["agreement_status"] == "Oczekuje na wybór szkolenia"
+    assert status["can_download_agreement"] is False
+    assert status["agreement_completed"] is False
+
+
 @pytest.mark.parametrize(
     ("row", "title", "next_action"),
     [

@@ -288,6 +288,60 @@ def test_explicit_migration_flags_new_required_data_without_changing_historical_
         assert service.refresh_submission_completion(db, migrated)["complete"]
 
 
+def test_upgrade_completion_form_contains_missing_field_and_its_condition_only():
+    service = FormVersionService()
+    definition = _definition()
+    definition["fields"].extend([
+        {"name": "region", "label": "Region", "type": "text"},
+        {"name": "city", "label": "Miasto", "type": "text", "required": True,
+         "visible_if": {"field": "region", "equals": "Południe"}},
+    ])
+    submission = FormSubmission(workflow_step="submission", data_json={"email": "user@example.org"})
+
+    fields = service.missing_fields_form_definition(submission, definition, ["city"])["fields"]
+
+    assert [field["name"] for field in fields] == ["region", "city"]
+
+
+def test_upgrade_training_completeness_uses_current_catalog_and_active_rows(tmp_path):
+    _url, Session = _database(tmp_path)
+    service = FormVersionService()
+    versioned = _definition()
+    versioned["documents"] = [{"id": "declaration", "fields": [{
+        "type": "training_selection", "name": "selected_trainings", "enabled": True,
+        "catalog": [{"id": "old", "name": "Stare", "price": "100", "active": True}],
+    }]}]
+    with Session.begin() as db:
+        form = _form_with_field(db)
+        form.definition_json = deepcopy(versioned)
+        version = service.create_initial_version(db, form, actor_id=None, status=FORM_VERSION_PUBLISHED)
+        current = deepcopy(versioned)
+        current["documents"][0]["fields"][0]["catalog"].append(
+            {"id": "new", "name": "Nowe", "price": "100", "active": True})
+        form.definition_json = current
+        submission = FormSubmission(
+            submission_id="current-catalog", form_slug=form.slug, form_version_id=version.id,
+            process_status="TRAINING_SELECTION_OPEN", workflow_step="submission",
+            data_json={"email": "user@example.org", "_form_version_upgrade": {
+                "old_version_id": version.id, "new_version_id": version.id,
+                "missing_fields": [], "invalid_training_ids": ["new"], "missing_documents": [],
+            }},
+        )
+        db.add(submission)
+        db.flush()
+        for key, status, locked in (("new", "selected", False), ("old", "cancelled", False),
+                                    ("removed", "removed", False), ("signed", "agreement_signed_by_office", True)):
+            db.add(SubmissionTraining(
+                submission_id=submission.id, training_id=key, training_name_snapshot=key,
+                training_price_snapshot="100", status=status, is_locked=locked))
+        db.flush()
+
+        assert service.refresh_submission_completion(db, submission)["invalid_training_ids"] == []
+        assert submission.data_json["_form_version_upgrade"]["invalid_training_ids"] == []
+        form.definition_json = deepcopy(versioned)
+        assert service.refresh_submission_completion(db, submission)["invalid_training_ids"] == ["new"]
+
+
 @pytest.mark.parametrize("current_step", ["paper", "review"])
 def test_new_required_document_reconciles_current_or_completed_step(tmp_path, current_step):
     # Given: a versioned submission with an existing document step. The new
@@ -965,6 +1019,8 @@ def test_participant_can_complete_upgrade_with_token_and_csrf(tmp_path, monkeypa
     page = client.get(url)
     assert page.status_code == 200
     assert "Uzupełnij dane" in page.get_data(as_text=True)
+    assert 'name="city"' in page.get_data(as_text=True)
+    assert 'name="email"' not in page.get_data(as_text=True)
     assert client.post(url, data={"email": "user@example.org", "city": "Zielona Góra"}).status_code == 400
     with client.session_transaction() as session:
         session[public_forms.PUBLIC_CSRF_SESSION_KEY] = "csrf-secret"
@@ -1014,6 +1070,7 @@ def test_training_upgrade_preserves_valid_and_flags_removed_unlocked_choice(tmp_
         changed = deepcopy(draft.definition_json)
         changed["documents"][0]["fields"][0]["catalog"] = definition["documents"][0]["fields"][0]["catalog"][:1]
         draft.definition_json = changed
+        form.definition_json = deepcopy(changed)  # Published catalog is also the operational catalog.
         old.status = FORM_VERSION_ARCHIVED
         db.flush()
         draft.status = FORM_VERSION_PUBLISHED

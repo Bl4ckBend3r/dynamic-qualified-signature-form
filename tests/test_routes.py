@@ -742,7 +742,7 @@ def test_documents_to_sign_shows_declaration_and_training_agreements(client, app
     assert agreement_html.count('class="participant-document"') == 3
     assert agreement_html.count('data-document-key="agreement::') == 2
     assert agreement_html.count('data-document-key="declaration::"') == 1
-    assert "Umowa do podpisania" in agreement_html
+    assert "Oczekuje na podpis uczestnika" in agreement_html
     assert "Pobierz umowę, podpisz ją i wgraj podpisany plik w sekcji „Wgraj podpisane umowy”." in agreement_html
     assert agreement_html.count("data-public-current-status") == 1
     assert "<strong>Status wniosku:</strong>" not in agreement_html
@@ -779,6 +779,171 @@ def test_agreement_cards_put_pending_first_and_do_not_show_conflicting_office_st
     assert "Umowa podpisana przez urząd" in completed
     assert "Umowa oczekuje na podpis urzędu" not in completed
     assert 'href="/signed.pdf"' in html and 'href="/final.pdf"' in html
+
+
+def test_participant_document_actions_are_separate_and_visible(app):
+    from flask import render_template
+    from services.documents.document_view_service import DocumentViewService
+
+    with app.test_request_context():
+        result = {
+            "submission_id": "case-1", "form_slug": "sample", "access_token": "secret",
+            "agreement_items": [
+                {"id": "pending", "training_name": "Do podpisania", "filename": "pending.pdf",
+                 "url": "/pending.pdf", "can_upload": True, "upload_url": "/upload"},
+                {"id": "office", "training_name": "W urzędzie", "filename": "office.pdf",
+                 "beneficiary_uploaded": True, "signed_url": "/signed.pdf"},
+                {"id": "done", "training_name": "Zakończone", "office_signed": True,
+                 "final_url": "/final.pdf"},
+            ],
+        }
+        result["document_list"] = DocumentViewService.build_participant_document_list(result)
+        rendered = render_template("_participant_document_list.html", result=result)
+
+    assert rendered.index("Dokumenty do uzupełnienia") < rendered.index('id="participant-documents-title"')
+    action_section = rendered.split('id="participant-documents-action-title"', 1)[1].split("</section>", 1)[0]
+    archive_section = rendered.split('id="participant-documents-title"', 1)[1].split("</section>", 1)[0]
+    assert 'data-document-key="agreement::pending"' in action_section
+    assert '<input type="file" name="signed_agreement_pdf"' in action_section
+    assert "Szczegóły dokumentu" not in action_section
+    assert 'data-document-key="agreement::office"' in archive_section
+    assert 'data-document-key="agreement::done"' in archive_section
+    assert 'data-document-key="agreement::pending"' not in archive_section
+    assert "Szczegóły dokumentu" in archive_section
+
+
+def test_signed_declaration_and_training_agreements_share_upload_component(app):
+    from flask import render_template
+    from services.documents.document_view_service import DocumentViewService
+
+    with app.test_request_context():
+        result = {
+            "submission_id": "case-1", "form_slug": "sample", "access_token": "secret",
+            "declaration_enabled": True, "declaration_url": "/declaration.pdf",
+            "declaration_upload_url": "/upload-declaration", "can_upload_signed_declaration": True,
+            "agreement_items": [
+                {"id": "excel", "training_name": "Excel", "filename": "excel.pdf",
+                 "url": "/excel.pdf", "can_upload": True, "upload_url": "/upload-excel"},
+                {"id": "python", "training_name": "Python", "filename": "python.pdf",
+                 "url": "/python.pdf", "can_upload": True, "upload_url": "/upload-python"},
+            ],
+            "uploadable_training_agreements": [{"id": "excel", "filename": "excel.pdf"}],
+        }
+        result["document_list"] = DocumentViewService.build_participant_document_list(result)
+        rendered = render_template("_participant_document_list.html", result=result)
+
+    for key, action, field in (
+        ("declaration::", "/upload-declaration", "signed_declaration_pdf"),
+        ("agreement::excel", "/upload-excel", "signed_agreement_pdf"),
+        ("agreement::python", "/upload-python", "signed_agreement_pdf"),
+    ):
+        card = rendered.split(f'data-document-key="{key}"', 1)[1].split("</li>", 1)[0]
+        assert f'action="{action}"' in card
+        assert f'name="{field}" class="upload-dropzone__input"' in card
+        assert 'data-upload-dropzone' in card and 'data-upload-input' in card
+        assert 'data-upload-filename aria-live="polite"' in card
+        assert 'name="csrf_token"' in card and 'name="access_token"' in card
+    assert 'name="signed_agreement_files" class="upload-dropzone__input"' in rendered
+    assert 'data-bulk-agreement-files' in rendered
+
+
+def test_workflow_training_agreement_upload_keeps_document_instance(app):
+    from flask import render_template
+    from services.documents.document_view_service import DocumentViewService
+
+    with app.test_request_context():
+        result = {
+            "submission_id": "case-1", "form_slug": "sample", "access_token": "secret",
+            "document_step": {"group": True, "step_id": "contracts", "files": [
+                {"document_id": "agreement", "instance": "python", "filename": "new.pdf",
+                 "can_upload": True, "status": "Oczekuje na podpis uczestnika"},
+            ]},
+        }
+        result["document_list"] = DocumentViewService.build_participant_document_list(result)
+        rendered = render_template("_participant_document_list.html", result=result)
+
+    card = rendered.split('data-document-key="agreement::python"', 1)[1].split("</li>", 1)[0]
+    assert 'name="document_ids" value="agreement::python"' in card
+    assert 'name="document_files" class="upload-dropzone__input"' in card
+    assert 'data-upload-dropzone' in card and 'data-upload-input' in card
+    assert 'name="csrf_token"' in card and 'name="access_token"' in card
+
+
+def test_version_data_action_and_training_action_have_distinct_targets(app):
+    from flask import render_template
+
+    def page(missing_fields, invalid_training_ids):
+        submission = {"form_slug": "sample", "row": {"data_json": {
+            "_form_version_upgrade": {
+                "missing_fields": missing_fields, "invalid_training_ids": invalid_training_ids,
+            },
+        }}}
+        return render_template("documents_to_sign.html", result=None, submission=submission,
+                               submission_id="case-1", access_token="secret", errors={})
+
+    with app.test_request_context():
+        data_page = page(["city"], [])
+        training_page = page([], ["course-a"])
+
+    assert "Formularz został zaktualizowany" in data_page
+    assert 'href="/form/sample/update/case-1?token=secret"' in data_page
+    assert "Wybierz szkolenia" not in data_page
+    assert "Formularz został zaktualizowany" not in training_page
+    assert 'href="/submissions/case-1/trainings?token=secret"' in training_page
+    assert "Wybierz szkolenia" in training_page
+
+
+def test_participant_action_section_hidden_without_action(app):
+    from flask import render_template
+    from services.documents.document_view_service import DocumentViewService
+
+    with app.test_request_context():
+        result = {"submission_id": "case-1", "form_slug": "sample", "access_token": "secret",
+                  "agreement_items": [{"id": "office", "training_name": "W urzędzie",
+                                       "beneficiary_uploaded": True, "signed_url": "/signed.pdf"}]}
+        result["document_list"] = DocumentViewService.build_participant_document_list(result)
+        rendered = render_template("_participant_document_list.html", result=result)
+    assert "Dokumenty do uzupełnienia" not in rendered
+    assert 'id="participant-documents-title"' in rendered
+
+
+def test_generated_agreement_requires_download_before_upload():
+    from services.documents.document_view_service import DocumentViewService
+
+    rows = DocumentViewService.build_participant_document_list({
+        "agreement_items": [{"id": "course-a", "training_name": "A",
+                             "filename": "agreement.pdf", "url": "/agreement.pdf",
+                             "can_upload": False, "can_download_for_action": True}],
+    })
+    assert rows[0]["needs_action"] is True
+    assert rows[0]["download_url"] == "/agreement.pdf"
+
+
+def test_current_participation_overrides_historical_workflow_agreement_status():
+    from services.documents.document_view_service import DocumentViewService
+
+    rows = DocumentViewService.build_participant_document_list({
+        "agreement_stages": {"python": "awaiting_generation"},
+        "completed_document_files": [{"document_id": "agreement", "training_key": "python",
+                                      "filename": "old-final.pdf", "office_signed": True}],
+        "document_step": {"files": [{"document_id": "agreement", "instance": "python",
+                                     "filename": "", "signed": False, "can_generate": True}]},
+    })
+    assert len(rows) == 1
+    assert rows[0]["status"] == "Oczekuje na wygenerowanie umowy"
+    assert rows[0]["office_signed"] is False
+
+
+def test_removed_training_completed_file_is_labelled_historical():
+    from services.documents.document_view_service import DocumentViewService
+
+    rows = DocumentViewService.build_participant_document_list({
+        "agreement_stages_authoritative": True, "agreement_stages": {},
+        "completed_document_files": [{"document_id": "agreement", "training_key": "python",
+                                      "filename": "old-final.pdf", "office_signed": True}],
+    })
+    assert rows[0]["status"] == "Umowa historyczna"
+    assert rows[0]["office_signed"] is False
 
 
 def test_participant_document_list_deduplicates_by_document_and_training_instance():

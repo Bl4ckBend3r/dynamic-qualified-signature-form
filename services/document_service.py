@@ -466,7 +466,11 @@ class DocumentService:
         submission_id = self._submission_id(submission)
         items = parse_training_snapshots(row.get(collection_field)) or normalize_selected_items(row.get(collection_field))
         composite = {"id": revision_step_id} if revision_step_id else self.composite_step(row, form_config)
-        existing_files = {str(f.get("training_key")): f for f in self.submission_document_service.list_documents(submission_id)
+        collection_files = self.submission_document_service.list_documents(submission_id)
+        used_filenames = {str(file.get("filename") or "") for file in collection_files}
+        used_numbers = {str(file.get("agreement_number") or "") for file in collection_files
+                        if file.get("agreement_number")}
+        existing_files = {str(f.get("training_key")): f for f in collection_files
             if composite and f.get("workflow_step_at_upload") == composite["id"] and f.get("document_id") == document_id
             and not f.get("signed") and f.get("status") not in {"superseded", "rejected", "rejected_no_capacity"}
             and (not revision_metadata or (f.get("signature_validation_result") or {}).get("form_version_id") ==
@@ -572,8 +576,20 @@ class DocumentService:
                 record.update(filename=existing["filename"], agreement_number=existing.get("agreement_number") or agreement_number)
                 generated_documents.append(record)
                 continue
+            original_number = agreement_number
+            revision = 2
+            while agreement_number in used_numbers:
+                agreement_number = f"{original_number}/R{revision}"
+                revision += 1
+            used_numbers.add(agreement_number)
             if composite:
                 filename = f"{Path(filename).stem}-{submission_id}-{composite['id']}.pdf"
+                original_name = Path(filename)
+                revision = 2
+                while filename in used_filenames:
+                    filename = f"{original_name.stem}-v{revision}{original_name.suffix}"
+                    revision += 1
+                used_filenames.add(filename)
             if revision_metadata:
                 filename = (f"{Path(filename).stem}-v{revision_metadata['form_version_id']}"
                             f"-r{revision_metadata['revision']}.pdf")

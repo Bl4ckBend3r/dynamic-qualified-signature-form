@@ -1009,11 +1009,6 @@ def complete_version_upgrade(slug: str, submission_id: str):
                         access_token=token,
                         version_upgrade_mode=True,
                         invalid_training_ids=state["invalid_training_ids"],
-                        training_correction_url=url_for(
-                            "documents.training_selection",
-                            submission_id=submission_id,
-                            token=token,
-                        ),
                         missing_documents=state["missing_documents"],
                         document_correction_url=url_for(
                             "documents.documents_to_sign", submission_id=submission_id, token=token,
@@ -1072,7 +1067,6 @@ def complete_version_upgrade(slug: str, submission_id: str):
                 errors=state["errors"], values=saved_values, form_action=action,
                 correction_mode=True, correction_message=message, access_token=token,
                 version_upgrade_mode=True, invalid_training_ids=state["invalid_training_ids"],
-                training_correction_url=url_for("documents.training_selection", submission_id=submission_id, token=token),
                 missing_documents=state["missing_documents"],
                 document_correction_url=url_for("documents.documents_to_sign", submission_id=submission_id, token=token),
             )
@@ -1138,7 +1132,6 @@ def complete_version_upgrade(slug: str, submission_id: str):
                 access_token=token,
                 version_upgrade_mode=True,
                 invalid_training_ids=validation_state["invalid_training_ids"],
-                training_correction_url=url_for("documents.training_selection", submission_id=submission_id, token=token),
                 missing_documents=validation_state["missing_documents"],
                 document_correction_url=url_for("documents.documents_to_sign", submission_id=submission_id, token=token),
             ), 400

@@ -55,7 +55,7 @@ endblock %} {% block extra_js %}
   <div>{{ document_instruction.description|trusted_html }}</div>
   {% endif %} {% if document_instruction.next_action %}
   <div>{{ document_instruction.next_action|trusted_html }}</div>
-  {% endif %} {% endif %} {% if version_upgrade_mode|default(false) %}
+  {% endif %} {% endif %} {% if version_upgrade_mode|default(false) and errors %}
   <div class="alert alert-warning" role="status">
     <strong
       >Formularz został zaktualizowany. Przed kontynuowaniem uzupełnij wymagane
@@ -63,12 +63,11 @@ endblock %} {% block extra_js %}
     >
     {% if invalid_training_ids|default([]) %}
     <p>
-      Wybór szkolenia wymaga poprawy.
-      <a href="{{ training_correction_url }}">Popraw wybór szkolenia</a>.
+      Po uzupełnieniu danych wybierz dostępne szkolenia.
     </p>
     {% endif %}
   </div>
-  {% elif correction_mode %}
+  {% elif correction_mode and not version_upgrade_mode|default(false) %}
   <div class="alert alert-warning" role="status">
     <strong>Zgłoszenie zostało wysłane do poprawy.</strong>
     {% if correction_message %}
@@ -623,6 +622,7 @@ endblock %} {% block extra_js %}
       {% else %}
       <button type="submit" class="btn-primary">
         {{ form_definition.submit_label if document_mode else "Uzupełnij dane"
+        if version_upgrade_mode|default(false) and errors else "Kontynuuj"
         if version_upgrade_mode|default(false) else "Wyślij poprawione
         zgłoszenie" if correction_mode else "Zapisz zmiany" if admin_edit_mode
         else "Sprawdź dane przed wysłaniem" }}

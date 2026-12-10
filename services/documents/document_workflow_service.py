@@ -394,6 +394,38 @@ def validate_document_step(step, form_config):
     return errors
 
 
+def default_group_instruction(files, *, needs_data=False):
+    """Describe actions available to the participant in the current group state."""
+    to_generate = [file for file in files if file.get("required") and file.get("can_generate")]
+    to_upload_signed = [file for file in files if file.get("required") and file.get("can_upload")
+                        and file.get("signature_required")]
+    to_upload_other = [file for file in files if file.get("required") and file.get("can_upload")
+                       and not file.get("signature_required")]
+    pending_count = len({(file.get("document_id"), file.get("instance"))
+                         for file in [*to_generate, *to_upload_signed, *to_upload_other]})
+    if needs_data:
+        pending_count = max(pending_count, 1)
+    if not pending_count:
+        if any(file.get("status") == "Oczekuje na podpis urzędu" for file in files):
+            return "Dokument oczekuje na podpis urzędu. Nie musisz teraz przesyłać plików."
+        return "Wszystkie wymagane czynności dotyczące dokumentów są zakończone."
+    noun = ("dokument" if pending_count == 1 else "dokumenty"
+            if pending_count % 10 in {2, 3, 4} and pending_count % 100 not in {12, 13, 14}
+            else "dokumentów")
+    prefix = (f"Na tym etapie wymagany jest {pending_count} {noun}. " if pending_count == 1
+              else f"Na tym etapie wymagane są {pending_count} {noun}. ")
+    actions = []
+    if needs_data:
+        actions.append("Uzupełnij dane dokumentu.")
+    if to_generate:
+        actions.append("Wygeneruj dokument." if len(to_generate) == 1 else "Wygeneruj dokumenty.")
+    if to_upload_signed:
+        actions.append("Prześlij podpisany dokument." if len(to_upload_signed) == 1 else "Prześlij podpisane dokumenty.")
+    if to_upload_other:
+        actions.append("Prześlij wymagany załącznik." if len(to_upload_other) == 1 else "Prześlij wymagane załączniki.")
+    return prefix + " ".join(actions)
+
+
 class DocumentWorkflowService:
     def __init__(self, documents):
         self.documents = documents
@@ -450,7 +482,7 @@ class DocumentWorkflowService:
         training_name = self._training_name(row, source)
         return f"Umowa - {training_name}" if training_name else "Umowa"
 
-    def training_selection_changed(self, db, submission, definition, field):
+    def training_selection_changed(self, db, submission, definition, field, *, reselected_ids=None):
         """Retire a dependent declaration using the existing revision and signature history."""
         from datetime import datetime, timezone
         from jinja2 import meta, nodes
@@ -476,8 +508,12 @@ class DocumentWorkflowService:
                 for file in target.get("files") or []
             }
 
-            if set(files) == set(selected) and target.get("substate") != "failed":
+            if set(files) == set(selected) and target.get("substate") != "failed" and not reselected_ids:
                 continue
+
+            for key in reselected_ids or ():
+                (target.get("instances") or {}).pop(key, None)
+                files.pop(key, None)
 
             target["files"] = [
                 files.get(key) or {
@@ -1095,6 +1131,17 @@ class DocumentWorkflowService:
             records = self.documents.generate_documents_for_collection(
                 row, definition, document["id"], collection_field,
                 document.get("repeat_item_alias") or "training")
+            if document["id"] in {"agreement", "training_agreement"} and getattr(self.repository, "session_factory", None):
+                from sqlalchemy import select
+                from models import FormSubmission, SubmissionTraining
+                with self.repository.session_factory() as db:
+                    submission = db.execute(select(FormSubmission).where(
+                        FormSubmission.submission_id == row["submission_id"])).scalar_one_or_none()
+                    if submission is not None and db.query(SubmissionTraining.id).filter(
+                        SubmissionTraining.submission_id == submission.id).first():
+                        current_app.extensions["services"].submission_training_service.associate_generated_agreements(
+                            db, submission, records, update_process_status=False)
+                        db.commit()
         else:
             records = [{"id": source["id"], "training_name": source.get("name") or source["id"],
                         "filename": ""} for source in parse_training_snapshots(row.get(collection_field))]
@@ -2018,9 +2065,8 @@ class DocumentWorkflowService:
                                 else "Brak dokumentu"
                             ),
                           "accept": ".pdf,application/pdf"})
-        instruction = step.get("user_instruction") or step.get("description") or (
-            f"Na tym etapie wymaganych jest {required_count} dokumentów. "
-            f"{sum(bool(group_document_policy(step, document)['participant_signature']) for document in documents)} wymaga podpisu elektronicznego.")
+        instruction = (step.get("user_instruction") or step.get("description") or
+                       default_group_instruction(files, needs_data=form_definition is not None))
         can_generate = any(file["can_generate"] for file in files)
         aggregate_status = document_step_status(row, step)
         if signer == "participant" and any(

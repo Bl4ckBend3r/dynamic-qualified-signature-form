@@ -79,6 +79,62 @@ def test_locked_training_cannot_be_removed_and_counts_towards_limit(db):
     assert json.loads(submission.selected_trainings)[0]["id"] == "python"
 
 
+def test_removed_training_can_be_selected_again_without_reusing_agreement(db):
+    submission = make_submission(db)
+    service = SubmissionTrainingService()
+    service.save(db, submission, FIELD, ["python"])
+    row = db.query(SubmissionTraining).one()
+    original_id = row.id
+    row.status = "removed"
+    submission.selected_trainings = "[]"
+    submission.training_agreements = json.dumps([{
+        "id": "python", "training_id": "python", "filename": "old.pdf",
+        "number": "OLD/1", "signature_valid": True,
+    }])
+    old_file = SubmissionFile(
+        submission_id=submission.id, public_submission_id=submission.submission_id,
+        form_slug=submission.form_slug, document_type="training_agreement",
+        training_key="python", filename="old.pdf", storage_path="archive/old.pdf",
+        status="signed", signed=True,
+    )
+    db.add(old_file)
+    old_generated = SubmissionFile(
+        submission_id=submission.id, public_submission_id=submission.submission_id,
+        form_slug=submission.form_slug, document_type="training_agreement",
+        training_key="python", filename="generated-old.pdf",
+        storage_path="archive/generated-old.pdf", status="generated", signed=False,
+    )
+    db.add(old_generated)
+    db.flush()
+
+    summary = service.save(db, submission, FIELD, ["python"])
+
+    assert db.query(SubmissionTraining).count() == 1
+    assert row.id == original_id and row.status == "selected" and not row.is_locked
+    assert row.agreement_id == "" and row.agreement_file_id is None
+    assert json.loads(submission.training_agreements) == []
+    archived = db.query(SubmissionWorkflowEvent).filter_by(source="training_agreement_archived").one()
+    assert archived.side_effects["agreements"][0]["number"] == "OLD/1"
+    assert db.get(SubmissionFile, old_file.id).status == "signed"
+    assert db.get(SubmissionFile, old_generated.id).status == "superseded"
+    assert summary["limit_pending"] == 3000
+
+
+def test_removed_training_reselection_obeys_current_price_and_capacity(db):
+    submission = make_submission(db)
+    service = SubmissionTrainingService()
+    service.save(db, submission, FIELD, ["python"])
+    row = db.query(SubmissionTraining).one()
+    row.status = "removed"
+    submission.selected_trainings = "[]"
+    updated = {**FIELD, "catalog": [{**FIELD["catalog"][0], "price": "5500"}]}
+    with pytest.raises(TrainingSelectionError, match="przekracza limit"):
+        service.save(db, submission, updated, ["python"])
+    with pytest.raises(TrainingSelectionError, match="Brak wolnych miejsc"):
+        service.save(db, submission, FIELD, ["python"], {"python": {"available_seats": 0}})
+    assert row.status == "removed"
+
+
 def test_unselected_unsigned_training_stays_historical_and_is_not_reactivated_by_old_agreement(db):
     submission = make_submission(db)
     service = SubmissionTrainingService()

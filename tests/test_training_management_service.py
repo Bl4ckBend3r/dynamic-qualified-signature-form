@@ -74,6 +74,22 @@ def test_participant_pii_is_removed_from_view_model():
         assert "jan@example.org" not in repr(participant)
 
 
+def test_admin_agreement_stage_labels_follow_current_participation():
+    with _db() as db:
+        form, _version, _submission, _excel, python = _seed(db)
+        expected = [
+            ("selected", "Oczekuje na wygenerowanie umowy"),
+            ("agreement_generated", "Oczekuje na podpis uczestnika"),
+            ("agreement_uploaded_by_beneficiary", "Oczekuje na podpis urzędu"),
+            ("agreement_signed_by_office", "Umowa podpisana przez urząd"),
+        ]
+        for status, label in expected:
+            python.status = status
+            participant = TrainingManagementService().participants(
+                db, form, "python", include_pii=False)[0]
+            assert participant["agreement_stage_label"] == label
+
+
 def test_cancelling_one_training_preserves_other_training_files_and_form_version():
     with _db() as db:
         form, version, submission, excel, python = _seed(db)
@@ -88,6 +104,27 @@ def test_cancelling_one_training_preserves_other_training_files_and_form_version
         assert db.get(FormVersion, version.id).version_label == "2.1"
         assert db.get(FormVersion, version.id).definition_json == original_definition
         assert db.execute(select(TrainingParticipantActionHistory)).scalar_one().reason == "Rezygnacja uczestnika"
+
+
+def test_cancelled_historical_agreement_does_not_block_removing_new_selection():
+    with _db() as db:
+        form, _version, _submission, excel, _python = _seed(db)
+        historical_file = db.execute(select(SubmissionFile).where(
+            SubmissionFile.training_key == "excel")).scalar_one()
+        historical_file.signed = True
+        service = TrainingManagementService()
+        service.cancel_participation(db, form, "excel", excel.id, actor_id=None, reason="Rezygnacja")
+        excel.status = "selected"
+        db.flush()
+
+        assert service.remove_participation(
+            db, form, "excel", excel.id, actor_id=None, reason="Usunięcie nowego zapisu"
+        )
+        assert excel.status == "removed"
+        assert historical_file.status == "cancelled"
+        assert db.execute(select(TrainingParticipantActionHistory.action)).scalars().all() == [
+            "participation_and_agreement_cancelled", "participant_removed_from_training"
+        ]
 
 
 def test_attendance_token_is_hashed_and_confirmation_is_idempotent():

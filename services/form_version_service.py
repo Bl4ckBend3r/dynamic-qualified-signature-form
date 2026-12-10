@@ -1324,9 +1324,22 @@ class FormVersionService:
             step=step,
         )
 
-        # Render precisely the same due fields that submission_data_errors
-        # validates.  Their saved values are supplied by submission_values.
-        return base
+        names = {str(name).split(".", 1)[0] for name in field_names if str(name).strip()}
+        if not names:
+            return base
+        fields_by_name = {str(field.get("name")): field for field in base["fields"] if field.get("name")}
+        pending = list(names)
+        while pending:
+            field = fields_by_name.get(pending.pop()) or {}
+            for condition in (field.get("visible_if"), field.get("required_if")):
+                controller = str(condition.get("field") or "") if isinstance(condition, Mapping) else ""
+                if controller in fields_by_name and controller not in names:
+                    names.add(controller)
+                    pending.append(controller)
+        from services.field_availability_service import FieldAvailabilityService
+        fields = [field for field in base["fields"] if field.get("type") == "section"
+                  or field.get("name") in names]
+        return {**base, "fields": FieldAvailabilityService.prune_empty_sections(fields)}
 
     def completion_form_definition(self, submission: FormSubmission, definition: Mapping, *, step: str | None = None) -> dict:
         """Use fields available now or at an earlier stage, keeping new sections."""
@@ -1425,9 +1438,14 @@ class FormVersionService:
     @staticmethod
     def invalid_training_selections(db, submission: FormSubmission, definition: Mapping) -> list[str]:
         from services.training_catalog_service import TrainingCatalogService
-        from services.submission_training_service import ACTIVE_STATUSES, LOCKING_STATUSES
+        from services.submission_training_service import ACTIVE_STATUSES, LOCKING_STATUSES, SubmissionTrainingService
 
         field = TrainingCatalogService.get_training_field(definition)
+        if not field or not field.get("enabled", True):
+            return []
+        form = db.execute(select(Form).where(Form.slug == submission.form_slug)).scalar_one_or_none()
+        if form:
+            field = SubmissionTrainingService.selection_field(form, definition)
         if not field or not field.get("enabled", True):
             return []
         allowed = {item["id"] for item in TrainingCatalogService.get_trainings_for_field(field, active_only=True)}

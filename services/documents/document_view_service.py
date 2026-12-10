@@ -10,25 +10,10 @@ from services.status_catalog import build_status_view
 from services.submission_document_service import SubmissionDocumentType
 from services.public_submission_status_service import build_public_submission_status
 from services.training_service import training_key
+from services.submission_training_service import AGREEMENT_STAGE_LABELS, SubmissionTrainingService
 
 
 logger = logging.getLogger(__name__)
-
-_AGREEMENT_STATUS_LABELS = {
-    "selected": "Umowa do wygenerowania",
-    "agreement_generated": "Umowa wygenerowana",
-    "agreement_downloaded": "Umowa pobrana",
-    "agreement_waiting_for_beneficiary_signature": "Umowa oczekuje na podpis beneficjenta",
-    "agreement_uploaded_by_beneficiary": "Podpisana umowa wgrana",
-    "agreement_waiting_for_office_signature": "Umowa oczekuje na podpis urzędu",
-    "agreement_signed_by_office": "Umowa podpisana przez urząd",
-    "locked": "Umowa zablokowana",
-}
-
-
-def _agreement_status_label(status: str) -> str:
-    return _AGREEMENT_STATUS_LABELS.get(str(status or ""), "Status umowy niedostępny")
-
 
 class DocumentViewService:
     @staticmethod
@@ -58,6 +43,8 @@ class DocumentViewService:
         the current presentation of each logical document.
         """
         selected: dict[tuple[str, str], tuple[tuple, dict]] = {}
+        agreement_stages = result.get("agreement_stages") or {}
+        agreement_stages_authoritative = bool(result.get("agreement_stages_authoritative"))
         sequence = 0
 
         def add(source: str, document_id: str, instance: str, item: Mapping[str, Any],
@@ -86,21 +73,34 @@ class DocumentViewService:
 
         for file in result.get("completed_document_files") or []:
             document_id = str(file.get("document_id") or "")
+            stage = agreement_stages.get(str(file.get("training_key") or ""))
+            if document_id in {"agreement", "training_agreement"} and (
+                stage not in {None, "office_signed"}
+            ):
+                continue
+            historical = (document_id in {"agreement", "training_agreement"}
+                          and agreement_stages_authoritative and not stage)
             add("completed", document_id,
                 str(file.get("training_key") or ""), file,
                 label=str(file.get("label") or "Dokument"),
                 kind="Umowa PDF" if document_id in {"agreement", "training_agreement"} else "Dokument PDF",
-                status="Umowa podpisana przez urząd" if file.get("office_signed") and document_id in {"agreement", "training_agreement"} else "Zakończony",
-                variant="success", filename=str(file.get("filename") or ""),
-                office_signed=bool(file.get("office_signed")))
+                status="Umowa historyczna" if historical else
+                       "Umowa podpisana przez urząd" if file.get("office_signed") and document_id in {"agreement", "training_agreement"} else "Zakończony",
+                variant="neutral" if historical else "success", filename=str(file.get("filename") or ""),
+                office_signed=bool(file.get("office_signed")) and not historical)
 
         for agreement in result.get("agreement_items") or []:
-            office_signed = bool(agreement.get("office_signed") and agreement.get("final_url"))
-            uploaded = bool(agreement.get("beneficiary_uploaded"))
-            status = ("Umowa podpisana przez urząd" if office_signed else
-                      "Umowa oczekuje na podpis urzędu" if uploaded else
-                      "Umowa do podpisania" if agreement.get("filename") else
-                      "Umowa do wygenerowania")
+            key = str(agreement.get("training_id") or agreement.get("id") or "")
+            stage = agreement_stages.get(key) or agreement.get("agreement_stage")
+            office_signed = bool(stage == "office_signed" and agreement.get("final_url")) if stage else bool(
+                agreement.get("office_signed") and agreement.get("final_url"))
+            uploaded = stage in {"awaiting_office", "office_signed"} if stage else bool(
+                agreement.get("beneficiary_uploaded"))
+            status = AGREEMENT_STAGE_LABELS[stage] if stage in AGREEMENT_STAGE_LABELS else (
+                "Umowa podpisana przez urząd" if office_signed else
+                "Oczekuje na podpis urzędu" if uploaded else
+                "Oczekuje na podpis uczestnika" if agreement.get("filename") else
+                "Oczekuje na wygenerowanie umowy")
             download_url = (agreement.get("final_url") if office_signed else
                             agreement.get("signed_url") if uploaded else agreement.get("url")) or ""
             add("legacy", "agreement", str(agreement.get("training_id") or agreement.get("id") or ""),
@@ -121,6 +121,8 @@ class DocumentViewService:
                     filename=str(result.get("declaration_filename") or ""),
                     download_url=str(result.get("declaration_url") or ""))
             if not result.get("agreement_items") and result.get("agreement_required") and (
+                not result.get("selection_snapshot_present") or result.get("has_selected_trainings")
+            ) and (
                 result.get("agreement_generated") or result.get("agreement_filename") or
                 result.get("can_generate_agreement") or result.get("can_download_agreement") or
                 result.get("can_upload_signed_agreement")
@@ -135,13 +137,16 @@ class DocumentViewService:
         step = result.get("document_step") or {}
         for file in step.get("files") or []:
             document_id = str(file.get("document_id") or step.get("document_id") or "")
-            office_signed = bool(file.get("signed"))
+            key = str(file.get("instance") or file.get("training_key") or "")
+            stage = agreement_stages.get(key) if document_id in {"agreement", "training_agreement"} else None
+            office_signed = stage == "office_signed" if stage else bool(file.get("signed"))
             add("workflow", document_id, str(file.get("instance") or file.get("training_key") or ""),
                 file, label=str(file.get("label") or step.get("label") or "Dokument"),
                 kind="Umowa PDF" if document_id in {"agreement", "training_agreement"} else "Dokument PDF",
-                status="Umowa podpisana przez urząd" if office_signed and document_id in {"agreement", "training_agreement"} else
+                status=AGREEMENT_STAGE_LABELS[stage] if stage else
+                       "Umowa podpisana przez urząd" if office_signed and document_id in {"agreement", "training_agreement"} else
                        str(file.get("status") or "W przygotowaniu"),
-                variant="success" if file.get("completed") or office_signed else "warning" if file.get("can_upload") or file.get("can_generate") else "neutral",
+                variant="success" if office_signed or file.get("completed") and not stage else "warning" if stage or file.get("can_upload") or file.get("can_generate") else "neutral",
                 filename=str(file.get("filename") or ""), office_signed=office_signed)
 
         for gap in version_gaps or []:
@@ -173,6 +178,29 @@ class DocumentViewService:
                 if old["filename"] not in seen:
                     entry["history"].append(old)
                     seen.add(old["filename"])
+            file = entry["item"]
+            source = entry["source"]
+            entry["needs_action"] = bool(
+                source == "workflow" and (file.get("can_upload") or file.get("can_generate"))
+                or source == "version_gap" and (
+                    file.get("kind") == "uploaded_file"
+                    or file.get("kind") == "generated_pdf" and (
+                        not file.get("generated_filename") or file.get("signature_required")
+                    )
+                )
+                or source == "legacy" and (
+                    entry["document_id"] == "declaration" and (
+                        result.get("can_fill_declaration") or result.get("can_upload_signed_declaration")
+                    )
+                    or entry["document_id"] == "agreement" and (
+                        file.get("can_generate") or file.get("can_upload")
+                        or file.get("can_download_for_action")
+                        or not entry["instance"] and (
+                            result.get("can_generate_agreement") or result.get("can_upload_signed_agreement")
+                        )
+                    )
+                )
+            )
         return sorted(entries, key=lambda entry: (entry["variant"] == "success", entry["label"].casefold()))
 
     def build_documents_view(
@@ -367,7 +395,7 @@ class DocumentViewService:
         has_selected_trainings = bool(selected_trainings)
         inactive_statuses = {
             "unselected", "cancelled", "cancelled_before_signed_agreement",
-            "rejected", "inactive_without_signed_agreement",
+            "rejected", "inactive_without_signed_agreement", "removed",
         }
         selected_training_ids = {training_key(item) for item in selected_trainings if training_key(item)}
         selected_training_names = {
@@ -382,7 +410,6 @@ class DocumentViewService:
             and (
                 not selection_snapshot_present
                 or training_key(agreement) in selected_training_ids
-                or bool(agreement.get("is_locked") or agreement.get("signature_valid"))
             )
         ]
 
@@ -444,16 +471,12 @@ class DocumentViewService:
                     or status in {"agreement_downloaded", "agreement_waiting_for_beneficiary_signature"}
                 )
                 if office_signed:
-                    title = "Umowa została podpisana przez urząd"
                     description = "Finalna umowa jest dostępna do pobrania."
                 elif beneficiary_uploaded:
-                    title = "Podpisana umowa została wgrana"
                     description = "Szkolenie zostało zablokowane. Umowa oczekuje na podpis i potwierdzenie po stronie urzędu."
                 elif downloaded:
-                    title = "Umowa oczekuje na podpis"
                     description = "Podpisz pobraną umowę i wgraj podpisany plik."
                 else:
-                    title = "Umowa do podpisania"
                     description = "Pobierz umowę, podpisz ją i wgraj podpisany plik PDF."
                 filename = str(agreement.get("filename") or "")
                 signed_filename = str(agreement.get("signed_filename") or "")
@@ -466,8 +489,8 @@ class DocumentViewService:
                     "training_name": str(agreement.get("training_name") or nested_training.get("name")
                                          or selected_training_names.get(key) or key),
                     "state": status,
-                    "status_label": str(agreement.get("participant_status_label") or _agreement_status_label(status)),
-                    "state_title": title,
+                    "status_label": SubmissionTrainingService.agreement_stage_label(status),
+                    "state_title": SubmissionTrainingService.agreement_stage_label(status),
                     "state_description": description,
                     "beneficiary_uploaded": beneficiary_uploaded,
                     "office_signed": office_signed,
@@ -482,6 +505,10 @@ class DocumentViewService:
                             "agreement_downloaded",
                             "agreement_waiting_for_beneficiary_signature",
                         }
+                    ),
+                    "can_download_for_action": bool(
+                        agreement_actions_allowed and filename and not beneficiary_uploaded
+                        and is_available(filename)
                     ),
                     "download_label": "Pobierz ponownie umowę PDF" if downloaded else "Pobierz umowę PDF",
                     "url": download_url_builder(filename, False) if is_available(filename) else "",
@@ -500,8 +527,8 @@ class DocumentViewService:
                     "number": "",
                     "filename": "",
                     "state": "selected",
-                    "status_label": _agreement_status_label("selected"),
-                    "state_title": "Umowa do wygenerowania",
+                    "status_label": SubmissionTrainingService.agreement_stage_label("selected"),
+                    "state_title": SubmissionTrainingService.agreement_stage_label("selected"),
                     "state_description": "Dla tego szkolenia nie wygenerowano jeszcze umowy.",
                     "participant_status_label": "Wybrane",
                     "beneficiary_uploaded": False,
@@ -520,6 +547,7 @@ class DocumentViewService:
         return {
             **public_status,
             "has_selected_trainings": bool(selected_trainings),
+            "selection_snapshot_present": selection_snapshot_present,
             "can_download_declaration": bool(public_status["can_download_declaration"] and declaration_ready),
             "can_upload_signed_declaration": bool(public_status["can_upload_signed_declaration"] and declaration_ready),
             "submission_id": submission_id,

@@ -77,6 +77,78 @@ def test_status_picker_unlocks_after_signed_declaration(picker_env, signed):
         assert str(added.training_price_snapshot) == "200.00"
 
 
+def test_training_correction_clears_upgrade_marker_and_uses_training_action(picker_env):
+    env = picker_env
+    assert env.unlock()
+    with env.repo.session_factory() as db:
+        form = db.get(Form, env.form_id)
+        current = deepcopy(form.definition_json)
+        current["documents"][0]["fields"][1]["catalog"] = [
+            item for item in current["documents"][0]["fields"][1]["catalog"]
+            if item["id"] == "course-b"
+        ]
+        form.definition_json = current
+        submission = db.get(FormSubmission, env.row()["id"])
+        data = dict(submission.data_json or {})
+        data["_form_version_upgrade"] = {
+            "old_version_id": submission.form_version_id,
+            "new_version_id": submission.form_version_id,
+            "missing_fields": [], "invalid_training_ids": ["course-a"],
+            "missing_documents": [],
+        }
+        submission.data_json = data
+        db.commit()
+
+    page = env.client.get(env.status_url)
+    assert page.status_code == 200
+    assert "Wybór szkoleń wymaga aktualizacji." in page.text
+    assert "Formularz został zaktualizowany. Przed kontynuowaniem uzupełnij wymagane dane." not in page.text
+    assert html.fromstring(page.text).xpath('//a[contains(@href, "/trainings") and normalize-space()="Wybierz szkolenia"]')
+
+    assert env.post(["course-b"]).status_code == 302
+    with env.repo.session_factory() as db:
+        submission = db.get(FormSubmission, env.row()["id"])
+        assert submission.data_json["_form_version_upgrade"]["invalid_training_ids"] == []
+        rows = {row.training_id: row.status for row in db.query(SubmissionTraining).filter_by(
+            submission_id=submission.id).all()}
+        assert rows == {"course-a": "unselected", "course-b": "selected"}
+    refreshed = env.client.get(env.status_url)
+    assert refreshed.status_code == 200
+    assert "Wybór szkoleń wymaga aktualizacji." not in refreshed.text
+    assert "Formularz został zaktualizowany. Przed kontynuowaniem uzupełnij wymagane dane." not in refreshed.text
+
+    env.definition["documents"].append({
+        "id": "agreement", "label": "Umowa", "kind": "generated_pdf",
+        "template_html": "<p>{{ training.name }}</p>", "repeat_over": "selected_trainings",
+        "repeat_item_alias": "training", "filename_pattern": "agreement-{training_id}.pdf",
+    })
+    env.definition["workflow"]["steps"].append({
+        "id": "agreement", "status": "AGREEMENT_READY", "stage_type": "document",
+        "type": "document", "document_lifecycle": "composite", "document_id": "agreement",
+        "next": "done",
+    })
+    with env.repo.session_factory() as db:
+        db.get(FormVersion, env.row()["form_version_id"]).definition_json = deepcopy(env.definition)
+        submission = db.get(FormSubmission, env.row()["id"])
+        data = dict(submission.data_json)
+        data["_form_version_upgrade"] = {**data["_form_version_upgrade"], "missing_fields": ["obsolete"]}
+        submission.data_json = data
+        db.commit()
+    env.repo.update(env.public_id, {"workflow_step": "agreement", "workflow_stage": "agreement",
+                                     "process_status": "AGREEMENT_READY"})
+    ready = html.fromstring(env.client.get(env.status_url).text)
+    assert not ready.xpath('//*[contains(text(), "Formularz został zaktualizowany")]')
+    generate = ready.xpath('//form[contains(@action, "/agreement/generate/agreement")]')
+    assert generate
+    assert env.client.post(generate[0].action, data={
+        "csrf_token": env.csrf, "access_token": env.row()["access_token"],
+    }).status_code == 302
+    generated = html.fromstring(env.client.get(env.status_url).text)
+    downloads = generated.xpath('//a[contains(@href, "/agreement/download/")]/@href')
+    assert downloads and env.client.get(downloads[0]).status_code == 200
+    assert env.document.upload(env.row(), env.definition, "agreement", env.file(), instance="course-b")["is_valid"]
+
+
 def test_closed_after_render_rejects_post_and_keeps_readonly_selection(picker_env):
     env = picker_env
     assert env.unlock()
@@ -455,6 +527,97 @@ def test_unselection_after_declaration_signature_keeps_row_history(picker_env):
     with env.repo.session_factory() as db:
         row = db.query(SubmissionTraining).filter_by(training_id="course-a").one()
         assert row.status == "unselected" and row.unselected_at
+
+
+def test_admin_removed_training_is_selectable_again_in_participant_panel(picker_env):
+    from services.training_management_service import TrainingManagementService
+
+    env = picker_env
+    assert env.unlock()
+    with env.repo.session_factory() as db:
+        form = db.get(Form, env.form_id)
+        row = db.query(SubmissionTraining).filter_by(training_id="course-a").one()
+        original_id = row.id
+        assert TrainingManagementService().remove_participation(
+            db, form, "course-a", row.id, actor_id=None, reason="Korekta administracyjna")
+        db.commit()
+    page = html.fromstring(env.client.get(env.status_url).text)
+    assert page.xpath('//input[@type="checkbox" and @value="course-a" and not(@disabled)]')
+    assert env.post(["course-a"]).status_code == 302
+    with env.repo.session_factory() as db:
+        rows = db.query(SubmissionTraining).filter_by(training_id="course-a").all()
+        assert len(rows) == 1 and rows[0].id == original_id
+        assert rows[0].status == "selected"
+    assert [item["id"] for item in json.loads(env.row()["selected_trainings"])] == ["course-a"]
+
+
+def test_removed_training_new_agreement_stays_in_sync_across_panels(picker_env):
+    from services.training_management_service import TrainingManagementService
+
+    env = picker_env
+    assert env.unlock()
+    env.definition["documents"].append({
+        "id": "agreement", "label": "Umowa", "kind": "generated_pdf",
+        "template_html": "<p>{{ training.name }}</p>", "repeat_over": "selected_trainings",
+        "repeat_item_alias": "training", "filename_pattern": "agreement-{training_id}.pdf",
+    })
+    env.definition["workflow"]["steps"].append({
+        "id": "contracts", "status": "AGREEMENT_READY", "stage_type": "document",
+        "type": "document", "document_lifecycle": "composite", "document_id": "agreement",
+        "next": "done", "document_options": {"participant_signature": True, "office_signature": True},
+    })
+    with env.repo.session_factory() as db:
+        db.get(Form, env.form_id).definition_json = deepcopy(env.definition)
+        db.get(FormVersion, env.row()["form_version_id"]).definition_json = deepcopy(env.definition)
+        db.commit()
+    env.repo.update(env.public_id, {"workflow_step": "contracts", "workflow_stage": "contracts",
+                                    "process_status": "AGREEMENT_READY"})
+    env.document.start(env.row(), env.definition)
+    old_filename = env.document.view(env.row(), env.definition)["files"][0]["filename"]
+
+    def assert_panels(label):
+        with env.repo.session_factory() as db:
+            form = db.get(Form, env.form_id)
+            participant = TrainingManagementService().participants(db, form, "course-a", include_pii=False)[0]
+            assert participant["agreement_stage_label"] == label
+        page = html.fromstring(env.client.get(env.status_url).text)
+        card = page.xpath('//li[@data-document-key="agreement::course-a"]')
+        assert card and label in card[0].text_content()
+
+    assert_panels("Oczekuje na podpis uczestnika")
+    with env.repo.session_factory() as db:
+        form = db.get(Form, env.form_id)
+        row = db.query(SubmissionTraining).filter_by(training_id="course-a").one()
+        original_id = row.id
+        assert TrainingManagementService().remove_participation(
+            db, form, "course-a", row.id, actor_id=None, reason="Korekta administracyjna")
+        db.commit()
+    assert env.post(["course-a"]).status_code == 302
+    with env.repo.session_factory() as db:
+        row = db.query(SubmissionTraining).filter_by(training_id="course-a").one()
+        assert row.id == original_id and row.status == "selected" and row.agreement_file_id is None
+        assert db.query(SubmissionTraining).filter_by(training_id="course-a").count() == 1
+    assert_panels("Oczekuje na wygenerowanie umowy")
+    assert old_filename not in [file["filename"] for file in env.document.view(env.row(), env.definition)["files"]]
+    env.document.generate_group_document(env.row(), env.definition, "contracts", "agreement")
+    new_filename = env.document.view(env.row(), env.definition)["files"][0]["filename"]
+    assert new_filename and new_filename != old_filename
+    stored_agreements = [file for file in env.services.submission_document_service.list_documents(env.public_id)
+                         if file["filename"] in {old_filename, new_filename}]
+    assert len({file["agreement_number"] for file in stored_agreements}) == 2
+    assert_panels("Oczekuje na podpis uczestnika")
+    page = html.fromstring(env.client.get(env.status_url).text)
+    download = page.xpath('//li[@data-document-key="agreement::course-a"]//a[contains(@href, "/download/")]/@href')
+    assert download and env.client.get(download[0]).status_code == 200
+    assert env.document.upload(env.row(), env.definition, "contracts", env.file(), instance="course-a")["is_valid"]
+    assert_panels("Oczekuje na podpis urzędu")
+    env.verification["signature_count"] = 2
+    assert env.document.upload(env.row(), env.definition, "contracts",
+        env.file(b"\n% participant signature\n\n% office signature\n"),
+        signer="office", instance="course-a")["is_valid"]
+    assert_panels("Umowa podpisana przez urząd")
+    files = env.services.submission_document_service.list_documents(env.public_id)
+    assert any(file["filename"] == old_filename and file["status"] == "superseded" for file in files)
 
 
 @pytest.mark.parametrize("expression,dependent", [("{{ submission.first_name }}", False),

@@ -1,0 +1,12 @@
+{% macro pdf_dropzone(name, title, multiple=false, bulk=false) %}
+<label class="upload-dropzone" data-upload-dropzone>
+    <input type="file" name="{{ name }}" class="upload-dropzone__input" accept="application/pdf,.pdf" required data-upload-input{% if multiple %} multiple{% endif %}{% if bulk %} data-bulk-agreement-files{% endif %}>
+    <span class="upload-dropzone__inner">
+        <span class="upload-dropzone__icon" aria-hidden="true">⇧</span>
+        <span class="upload-dropzone__title">{{ title }}</span>
+        <span class="upload-dropzone__description">{{ 'Przeciągnij pliki PDF tutaj lub kliknij, aby je wybrać.' if multiple else 'Przeciągnij plik PDF tutaj lub kliknij, aby go wybrać.' }}</span>
+        <span class="upload-dropzone__filename" data-upload-filename aria-live="polite">{{ 'Nie wybrano plików' if multiple else 'Nie wybrano pliku' }}</span>
+    </span>
+</label>
+<p class="upload-dropzone__error" data-upload-error role="alert" hidden></p>
+{% endmacro %}

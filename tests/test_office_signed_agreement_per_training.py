@@ -180,6 +180,46 @@ def test_office_signed_check_can_target_one_training_only():
         assert training.status == "agreement_signed_by_office"
 
 
+def test_cancelled_previous_office_file_does_not_block_new_agreement():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    folder = "output/sample/pdf/umowy/podpisane_przez_urząd"
+    storage = FakeStorage({folder, f"{folder}/new.pdf"})
+    with Session(engine) as db:
+        form = Form(slug="sample", name="Sample")
+        submission = FormSubmission(submission_id="public-reselect", form_slug="sample", form_name="Sample")
+        db.add_all([form, submission])
+        db.flush()
+        source = SubmissionFile(
+            submission_id=submission.id, public_submission_id=submission.submission_id,
+            form_slug="sample", document_type="signed_training_agreement",
+            filename="new.pdf", storage_path="beneficiary/new.pdf", training_key="python",
+            signed=True, status="signed",
+        )
+        old_final = SubmissionFile(
+            submission_id=submission.id, public_submission_id=submission.submission_id,
+            form_slug="sample", document_type="agreement_signed_by_office",
+            filename="old.pdf", storage_path="office/old.pdf", training_key="python",
+            signed=True, status="cancelled",
+        )
+        db.add_all([source, old_final])
+        db.flush()
+        training = SubmissionTraining(
+            submission_id=submission.id, training_id="python", training_name_snapshot="Python",
+            training_price_snapshot="1000", status="agreement_waiting_for_office_signature",
+            is_locked=True, agreement_id="python", agreement_file_id=source.id,
+        )
+        db.add(training)
+        db.flush()
+
+        result = _verified_service(storage).check(
+            db, form, submission, actor=SimpleNamespace(role="admin"), training_key="python")
+
+        assert result.found_count == 1
+        assert training.status == "agreement_signed_by_office"
+        assert old_final.status == "cancelled"
+
+
 def test_office_signed_check_rejects_filename_conflict_between_trainings():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)

@@ -1639,6 +1639,7 @@ class MailTemplate(Base):
     is_default_for_status: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     use_platform_layout: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     show_process_status: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    include_submission_details: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

@@ -7,7 +7,9 @@ from flask import Flask
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import Boolean, Column, Integer, MetaData, Table, Text, create_engine, inspect
+from sqlalchemy.dialects import mysql, postgresql
 from sqlalchemy.orm import Session
+from sqlalchemy.schema import CreateColumn
 
 from form_loader import normalize_form_definition, validate_submission
 from models import Base, EmailLog, Form, FormSubmission, MailTemplate
@@ -143,6 +145,38 @@ def test_declaration_branding_training_redirect_and_agreement_authoring_order_ar
     assert "Wybór szkoleń został zapisany." in documents_route
     assert "najpierw numer paragrafu" in form_editor
     assert "pod nim nazwę sekcji" in form_editor
+
+
+def test_mail_details_visibility_migration_preserves_existing_templates(monkeypatch):
+    migration = importlib.import_module("migrations.versions.20261210_0053_mail_submission_details_visibility")
+    engine = create_engine("sqlite:///:memory:")
+    templates = Table(
+        "mail_templates", MetaData(), Column("id", Integer, primary_key=True),
+        Column("content_html", Text, nullable=False),
+    )
+    templates.create(engine)
+    with engine.begin() as connection:
+        connection.execute(templates.insert().values(id=1, content_html="<p>Zapisana treść</p>"))
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+        migration.upgrade()
+        row = connection.execute(Table("mail_templates", MetaData(), autoload_with=connection).select()).mappings().one()
+        assert row["include_submission_details"] is True
+        assert row["content_html"] == "<p>Zapisana treść</p>"
+        migration.downgrade()
+        assert "include_submission_details" not in {column["name"] for column in inspect(connection).get_columns("mail_templates")}
+
+
+def test_mail_details_visibility_column_compiles_for_supported_dialects(monkeypatch):
+    migration = importlib.import_module("migrations.versions.20261210_0053_mail_submission_details_visibility")
+    columns = []
+    monkeypatch.setattr(migration, "op", SimpleNamespace(add_column=lambda table, column: columns.append((table, column))))
+    migration.upgrade()
+    assert columns[0][0] == "mail_templates"
+    for dialect in (postgresql.dialect(), mysql.dialect()):
+        ddl = str(CreateColumn(columns[0][1]).compile(dialect=dialect)).upper()
+        assert "INCLUDE_SUBMISSION_DETAILS" in ddl
+        assert "NOT NULL" in ddl
+        assert "DEFAULT" in ddl
 
 
 def test_correspondence_migration_adds_columns_without_touching_existing_rows(monkeypatch):

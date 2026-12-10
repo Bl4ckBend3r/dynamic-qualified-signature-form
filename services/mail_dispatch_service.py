@@ -1364,7 +1364,8 @@ class MailDispatchService:
         template_kind = 'form' if isinstance(template, MailTemplate) else 'platform'
         template_content = {field: getattr(template, field, '') for field in (
             'name', 'subject', 'html_body', 'text_body', 'body_html', 'body_text', 'content_html', 'content_text', 'content_title',
-            'content_intro', 'instruction_html', 'instruction_text', 'footer_note', 'show_process_status', 'use_platform_layout', 'mail_type')}
+            'content_intro', 'instruction_html', 'instruction_text', 'footer_note', 'show_process_status',
+            'include_submission_details', 'use_platform_layout', 'mail_type')}
         frozen_template = SimpleNamespace(**template_content)
         template_revision = sha256(json.dumps(template_content, sort_keys=True, default=str).encode()).hexdigest()
         template_key = f'{template_kind}:{getattr(template, "id", "fallback")}:{template_revision}'

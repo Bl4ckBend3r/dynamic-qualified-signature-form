@@ -860,7 +860,7 @@ def render_platform_mail_html(
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:{mail_layout["primary_color"]};border-radius:20px;"><tr><td style="padding:24px;">'
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">{info_html}</table>'
         f'</td></tr></table></td></tr>'
-        if info_html else ""
+        if info_html and getattr(template, "include_submission_details", True) is not False else ""
     )
     body_section = (
         f'<tr class="platform-mail-body"><td style="padding:0 24px 16px;">'
@@ -956,7 +956,9 @@ def render_platform_mail_text(template, context: dict[str, Any], *, footer_text:
     details_text = "Dane zgłoszenia:\n" + "\n".join(
         f"{html_to_text(str(label))}: {html_to_text(str(value), preserve_links=True)}"
         for label, value in details if label not in (None, "") and value not in (None, "")
-    ) if any(label not in (None, "") and value not in (None, "") for label, value in details) else ""
+    ) if getattr(template, "include_submission_details", True) is not False and any(
+        label not in (None, "") and value not in (None, "") for label, value in details
+    ) else ""
     documents = _mail_document_names(context)
     documents_text = "Dokumenty:\n" + "\n".join(
         f"- {html_to_text(str(item))}" for item in documents if str(item).strip()) if documents else ""

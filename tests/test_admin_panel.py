@@ -6522,6 +6522,56 @@ def test_mail_template_preview_renders_platform_layout(admin_app, admin_client):
     assert "Numer zgłoszenia" in html
 
 
+def test_mail_template_submission_details_toggle_persists_and_updates_preview(admin_app, admin_client):
+    from services.mail_template_service import render_platform_mail_html
+
+    create_user(admin_app)
+    form_id = create_form(admin_app, slug="mail_details_toggle", name="Formularz")
+    login(admin_client)
+    editor_url = f"/admin/forms/{form_id}/mail-templates/new"
+    editor_html = admin_client.get(editor_url).get_data(as_text=True)
+    token = editor_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    editor = lxml_html.fromstring(editor_html)
+    checkbox = editor.xpath('//input[@type="checkbox" and @name="include_submission_details"]')[0]
+    assert checkbox.get("checked") is not None
+    assert "Uwzględnij sekcję w wiadomości" in editor_html
+
+    saved = admin_client.post(editor_url, data={
+        "csrf_token": token, "name": "Bez danych zgłoszenia", "subject": "Temat",
+        "body_html": "<p>Treść HTML</p>", "body_text": "Treść TXT",
+        "include_submission_details": "off", "is_active": "on",
+    })
+    assert saved.status_code == 302
+    with create_session_factory(admin_app.config["DATABASE_URL"])() as db:
+        template = db.query(MailTemplate).filter_by(name="Bez danych zgłoszenia").one()
+        template_id = template.id
+        assert template.include_submission_details is False
+        assert "Treść HTML" in template.content_html
+        assert template.content_text == "Treść TXT"
+        assert 'class="platform-mail-details"' not in render_platform_mail_html(template, {
+            "mail_details": [("Numer zgłoszenia", "ABC")],
+        })
+
+    reopened = lxml_html.fromstring(admin_client.get(
+        f"/admin/forms/{form_id}/mail-templates/{template_id}/edit"
+    ).get_data(as_text=True))
+    assert reopened.xpath('//input[@type="checkbox" and @name="include_submission_details"]')[0].get("checked") is None
+    preview_url = f"/admin/forms/{form_id}/mail-templates/preview"
+    preview_data = {
+        "csrf_token": token, "name": "Podgląd", "body_html": "<p>Treść HTML</p>",
+        "body_text": "Treść TXT", "include_submission_details": "off",
+    }
+    hidden = admin_client.post(preview_url, data=preview_data).get_json()
+    assert hidden["ok"] is True
+    assert 'class="platform-mail-details"' not in hidden["html"]
+    assert "Dane zgłoszenia:" not in hidden["text"]
+    assert "Treść HTML" in hidden["html"] and "Treść TXT" in hidden["text"]
+
+    visible = admin_client.post(preview_url, data={**preview_data, "include_submission_details": "on"}).get_json()
+    assert 'class="platform-mail-details"' in visible["html"]
+    assert "Dane zgłoszenia:" in visible["text"]
+
+
 def test_mail_template_editor_uses_catalog_dropdowns_and_all_form_variables(admin_app, admin_client):
     create_user(admin_app)
     form_id = create_form(

@@ -82,6 +82,27 @@ def test_mail_renderer_escapes_values_and_keeps_structured_plain_text():
     assert "Dokumenty:\n- deklaracja.pdf\n- umowa.pdf" in text_body
 
 
+@pytest.mark.parametrize("included", [True, False])
+def test_submission_details_section_is_optional_in_html_and_text(included):
+    template = SimpleNamespace(
+        name="Test", content_html="<p>Treść zachowana</p>", body_text="Treść zachowana",
+        include_submission_details=included,
+    )
+    context = {"mail_details": [("Numer zgłoszenia", "ABC"), ("Formularz", "Szkolenia")]}
+
+    html_body = render_platform_mail_html(template, context)
+    text_body = render_platform_mail_text(template, context)
+
+    assert ('class="platform-mail-details"' in html_body) is included
+    assert ("Dane zgłoszenia:" in text_body) is included
+    assert ("ABC" in html_body) is included
+    assert ("ABC" in text_body) is included
+    assert "Treść zachowana" in html_body and "Treść zachowana" in text_body
+    if not included:
+        assert "Szkolenia" not in html_body + text_body
+        assert "\n\n\n" not in text_body
+
+
 @pytest.mark.parametrize(
     "body_html,body_text,instruction_html,instruction_text,footer_note,body_visible,instruction_visible,note_visible",
     [
@@ -144,9 +165,9 @@ def test_mail_dispatch_uses_the_same_optional_section_renderer(monkeypatch):
     template = SimpleNamespace(
         name="Test", content_title="Test", content_html="<p>Treść</p>",
         content_text=None, instruction_html="<p></p>", instruction_text=None,
-        footer_note=None,
+        footer_note=None, include_submission_details=False,
     )
-    context = {}
+    context = {"mail_details": [("Numer zgłoszenia", "ABC")]}
 
     html_body, text_body, footer, images = service._render_submission_message(
         None, form=None, submission=None, template=template, context=context,
@@ -155,6 +176,8 @@ def test_mail_dispatch_uses_the_same_optional_section_renderer(monkeypatch):
 
     assert html_body == render_platform_mail_html(template, context, layout=layout)
     assert text_body == render_platform_mail_text(template, context)
+    assert 'class="platform-mail-details"' not in html_body
+    assert "Dane zgłoszenia:" not in text_body
     assert footer is None and images == []
 
 

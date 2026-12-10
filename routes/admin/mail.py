@@ -49,6 +49,11 @@ MAIL_TEMPLATE_LABELS = FORM_MAIL_TEMPLATE_LABELS
 MAIL_PLACEHOLDER_PATTERN = re.compile(r"{{\s*([a-zA-Z_][a-zA-Z0-9_]*)")
 
 
+def _include_submission_details_from_form() -> bool:
+    values = request.form.getlist("include_submission_details")
+    return "on" in values if values else True
+
+
 @bp.route("/forms/<int:form_id>/submissions/<int:submission_pk>/mail", methods=["GET", "POST"])
 @login_required
 def submission_mail(form_id: int, submission_pk: int):
@@ -273,6 +278,7 @@ def mail_template_edit(form_id: int, template_id: int | None = None):
             template.footer_note = request.form.get("footer_note", "").strip()
             template.use_platform_layout = request.form.get("use_platform_layout", "on") == "on"
             template.show_process_status = request.form.get("show_process_status") == "on"
+            template.include_submission_details = _include_submission_details_from_form()
             if parsed and not template.content_title:
                 template.content_title = parsed.title
             if parsed and not template.instruction_text and not template.instruction_html:
@@ -380,6 +386,7 @@ def mail_template_preview(form_id: int):
             instruction_html=instruction_html,
             instruction_text=request.form.get("instruction_text", ""),
             footer_note=request.form.get("footer_note", ""),
+            include_submission_details=_include_submission_details_from_form(),
         )
         try:
             source_values = [

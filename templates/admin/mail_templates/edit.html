@@ -28,6 +28,9 @@
                         <p class="mail-editor-check-group__label">Ustawienia wiadomości</p>
                         <label class="admin-check mail-editor-check"><input type="checkbox" name="is_active" {% if template.is_active %}checked{% endif %}><span>Szablon aktywny</span></label>
                         <label class="admin-check mail-editor-check"><input type="checkbox" name="show_process_status" {% if template.show_process_status %}checked{% endif %}><span>Pokazuj status procesu w wiadomości</span></label>
+                        <input type="hidden" name="include_submission_details" value="off">
+                        <label class="admin-check mail-editor-check"><input type="checkbox" name="include_submission_details" value="on" {% if template.include_submission_details is not sameas false %}checked{% endif %}><span>Uwzględnij sekcję w wiadomości</span></label>
+                        <small class="admin-field-help">Górna sekcja z numerem zgłoszenia, nazwą formularza i datą.</small>
                     </div>
                 </div>
             </section>
@@ -178,7 +181,7 @@ document.addEventListener("DOMContentLoaded", () => {
     stageInput.addEventListener('change', () => { decisionInput.value = ''; updateTrigger(); });
     updateTrigger();
 
-    const previewInputs = editor.querySelectorAll('input[name="name"], input[name="subject"], input[name="content_title"], select[name="template_type"], select[name="trigger_stage"], select[name="trigger_decision"], textarea, [data-preview-submission]');
+    const previewInputs = editor.querySelectorAll('input[name="name"], input[name="subject"], input[name="content_title"], input[type="checkbox"][name="include_submission_details"], select[name="template_type"], select[name="trigger_stage"], select[name="trigger_decision"], textarea, [data-preview-submission]');
     const previewState = editor.querySelector("[data-preview-state]");
     const previewError = editor.querySelector("[data-preview-error]");
     let previewTimer;
@@ -195,6 +198,7 @@ document.addEventListener("DOMContentLoaded", () => {
         ["name", "subject", "content_title", "body_html", "body_text", "instruction_html", "instruction_text", "footer_note", "template_type", "trigger_stage", "trigger_decision", "preview_submission_id"].forEach((name) => {
             payload.append(name, editor.querySelector(`[name="${name}"]`)?.value || "");
         });
+        payload.append("include_submission_details", editor.querySelector('input[type="checkbox"][name="include_submission_details"]')?.checked ? "on" : "off");
         try {
             const response = await fetch(editor.dataset.previewUrl, {method: "POST", body: payload, signal: controller.signal, headers: {"X-Requested-With": "XMLHttpRequest"}});
             const result = await response.json();

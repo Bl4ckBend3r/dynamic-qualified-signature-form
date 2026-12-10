@@ -104,6 +104,21 @@ def test_b_personal_context_and_action_authorization(record_mail_env):
     assert all('secret-submission-wide-token' not in log.html_body for log in env.logs())
 
 
+def test_record_mail_keeps_submission_details_visibility_in_frozen_template(record_mail_env):
+    env = record_mail_env
+    with env.repo.session_factory() as db:
+        template = db.get(MailTemplate, env.template_id)
+        template.include_submission_details = False
+        db.commit()
+
+    assert env.dispatch().sent
+    assert len(env.calls) == 3
+    for call in env.calls:
+        assert 'class="platform-mail-details"' not in call['html_body']
+        assert 'Dane zgłoszenia:' not in call['text_body']
+        assert 'platform-mail-body' in call['html_body']
+
+
 @pytest.mark.parametrize('substate,credential', [('ready', True), ('upload', True),
     ('awaiting_office_signature', True), ('ready', False)])
 def test_composite_mail_links_and_preview_use_recipient_context(record_mail_env, substate, credential, caplog):

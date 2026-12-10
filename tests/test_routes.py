@@ -2,8 +2,9 @@ import io
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
-from flask import url_for
+from flask import g, render_template, url_for
 from werkzeug.datastructures import MultiDict
 
 
@@ -227,6 +228,74 @@ def test_form_page_sanitizes_configured_html(client, app):
     assert response.status_code == 200
     assert 'alert("x")' not in html
     assert "<strong>Bezpieczny opis</strong>" in html
+
+
+def test_static_text_renders_saved_html_in_field_order_without_becoming_an_answer(client, app, valid_form_data):
+    fields = app.testing_storage.form_definition["fields"]
+    app.testing_storage.form_definition = {
+        **app.testing_storage.form_definition,
+        "fields": [
+            fields[0], fields[1],
+            {
+                "type": "static_text", "name": "informacja", "label": "Tekst informacyjny",
+                "required": True,
+                "content_html": (
+                    '<h2>Ważna informacja</h2><p><strong>Pogrubienie</strong> i <em>kursywa</em></p>'
+                    '<ul><li>Punkt</li></ul><ol><li>Krok</li></ol>'
+                    '<a href="https://example.org" onclick="alert(1)">Odnośnik</a>'
+                    '<a href="javascript:alert(2)">Niebezpieczny link</a>'
+                    '<a href="data:text/html,broken">Niebezpieczny adres</a>'
+                    '<div><img src=x onerror="alert(4)"></div>'
+                    '<script>alert(3)</script>'
+                ),
+            },
+            *fields[2:],
+        ],
+    }
+
+    response = client.get("/form/formularz_zgloszeniowy")
+    html = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert html.index('name="imie"') < html.index("Ważna informacja") < html.index('name="nazwisko"')
+    assert '<h2>Ważna informacja</h2>' in html
+    assert '<p><strong>Pogrubienie</strong> i <em>kursywa</em></p>' in html
+    assert '<ul><li>Punkt</li></ul><ol><li>Krok</li></ol>' in html
+    assert 'href="https://example.org"' in html
+    assert 'href="javascript:' not in html
+    assert 'onclick=' not in html
+    assert 'alert(3)' not in html
+    assert 'alert(4)' not in html
+    assert 'name="informacja"' not in html
+    assert "Tekst informacyjny" not in html
+
+    review = client.post("/form/formularz_zgloszeniowy/review", data=valid_form_data)
+    assert review.status_code == 200
+    assert "informacja" not in review.json.get("errors", {})
+
+
+def test_version_preview_renders_static_text_from_snapshot(app):
+    definition = {
+        "title": "Formularz", "workflow": {"steps": []}, "documents": [],
+        "fields": [
+            {"name": "first", "type": "text", "label": "Pierwsze"},
+            {"type": "static_text", "label": "Tekst informacyjny",
+             "content_html": '<h3>Treść wersji</h3><a href="javascript:alert(1)">Link</a>'},
+            {"name": "last", "type": "text", "label": "Ostatnie"},
+        ],
+    }
+    with app.test_request_context("/admin/forms/1/versions/2/preview"):
+        g.admin_user = None
+        html = render_template(
+            "admin/forms/version_preview.html", definition=definition,
+            form=SimpleNamespace(id=1, name="Formularz"),
+            version=SimpleNamespace(id=2, version_label="1.0", status="published"),
+        )
+
+    assert html.index("Pierwsze") < html.index("Treść wersji") < html.index("Ostatnie")
+    assert "<h3>Treść wersji</h3>" in html
+    assert 'href="javascript:' not in html
+    assert "Tekst informacyjny" not in html.split("Pokaż pełną migawkę JSON", 1)[0]
 
 
 def test_unknown_form_returns_404(client):

@@ -130,6 +130,18 @@
     color: var(--muted);
 }
 
+.static-text > :first-child {
+    margin-top: 0;
+}
+
+.static-text > :last-child {
+    margin-bottom: 0;
+}
+
+.static-text a {
+    overflow-wrap: anywhere;
+}
+
 .form-row {
     display: flex;
     flex-direction: column;

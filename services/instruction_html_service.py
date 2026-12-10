@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Mapping
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
@@ -10,12 +11,16 @@ ALLOWED_INSTRUCTION_TAGS = {"p", "br", "strong", "b", "em", "i", "ul", "ol", "li
 DROP_WITH_CONTENT_TAGS = {"script", "style", "iframe", "object", "embed", "svg", "math", "template"}
 ALLOWED_LINK_SCHEMES = {"", "http", "https", "mailto", "tel"}
 FORM_DESCRIPTION_TAGS = {"p", "div", "br", "strong", "b", "em", "i", "u", "ul", "ol", "li"}
+FORM_STATIC_TEXT_TAGS = ALLOWED_INSTRUCTION_TAGS | {"h1", "h2", "h3", "h4", "h5", "h6", "u"}
 
 
-def sanitize_instruction_html(value: object, *, limit: int = 50_000, link_schemes: frozenset[str] | None = None) -> str:
+def sanitize_instruction_html(
+    value: object, *, limit: int = 50_000, link_schemes: frozenset[str] | None = None,
+    allowed_tags: set[str] = ALLOWED_INSTRUCTION_TAGS,
+) -> str:
     """Return a small, safe HTML fragment suitable for instructions and JSON APIs."""
     source = str(value or "").replace("\x00", "")[:limit]
-    parser = _InstructionHTMLSanitizer(link_schemes or frozenset(ALLOWED_LINK_SCHEMES))
+    parser = _InstructionHTMLSanitizer(link_schemes or frozenset(ALLOWED_LINK_SCHEMES), allowed_tags=allowed_tags)
     parser.feed(source)
     parser.close()
     return parser.result().strip()
@@ -23,6 +28,16 @@ def sanitize_instruction_html(value: object, *, limit: int = 50_000, link_scheme
 
 def sanitize_workflow_instruction_html(value: object) -> str:
     return sanitize_instruction_html(value, link_schemes=frozenset({"http", "https"}))
+
+
+def sanitize_form_static_text_html(field: Mapping[str, object]) -> str:
+    """Render saved information; older definitions stored it in the label."""
+    content = field.get("content_html") or ""
+    if not str(content).strip() and field.get("label") != "Tekst informacyjny":
+        content = field.get("label") or ""
+    return sanitize_instruction_html(
+        content, link_schemes=frozenset({"http", "https", "mailto"}), allowed_tags=FORM_STATIC_TEXT_TAGS,
+    )
 
 
 def sanitize_form_description_html(value: object) -> str:
@@ -125,7 +140,11 @@ class _InstructionHTMLSanitizer(HTMLParser):
     def _safe_anchor(self, attrs: list[tuple[str, str | None]]) -> str:
         values = {str(name).lower(): str(value or "") for name, value in attrs}
         href = "".join(character for character in values.get("href", "").strip() if ord(character) >= 32)
-        scheme = urlsplit(href).scheme.lower()
+        try:
+            scheme = urlsplit(href).scheme.lower()
+        except ValueError:
+            href = ""
+            scheme = ""
         if scheme not in self.link_schemes:
             href = ""
         parts = ["<a"]

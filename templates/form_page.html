@@ -230,7 +230,8 @@ endblock %} {% block extra_js %}
       {% endif %}
     </fieldset>
     {% elif field.type == "static_text" %}
-    <div class="static-text">{{ field.label|trusted_html }}</div>
+    {% set information = field|form_static_text_html %}
+    {% if information %}<div class="static-text">{{ information }}</div>{% endif %}
 
     {% else %} {% set value = values.get(field.name, field.default) %} {% set
     has_error = errors.get(field.name) %}

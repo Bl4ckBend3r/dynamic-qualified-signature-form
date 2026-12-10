@@ -18,6 +18,12 @@ const TYPE_LABELS = {
 function sanitizeStaticTextPreview(value) {
   const allowedTags = new Set([
     "P",
+    "H1",
+    "H2",
+    "H3",
+    "H4",
+    "H5",
+    "H6",
     "BR",
     "STRONG",
     "B",
@@ -29,20 +35,30 @@ function sanitizeStaticTextPreview(value) {
     "LI",
     "A",
   ]);
+  const discardedTags = new Set([
+    "SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "SVG", "MATH", "TEMPLATE",
+  ]);
 
   const template = document.createElement("template");
   template.innerHTML = String(value || "");
 
   const sanitizeNode = (node) => {
     [...node.children].forEach((element) => {
-      if (!allowedTags.has(element.tagName)) {
+      const tagName = element.tagName.toUpperCase();
+      if (discardedTags.has(tagName)) {
+        element.remove();
+        return;
+      }
+
+      sanitizeNode(element);
+      if (!allowedTags.has(tagName)) {
         element.replaceWith(...element.childNodes);
         return;
       }
 
       [...element.attributes].forEach((attribute) => {
         const allowed =
-          element.tagName === "A" &&
+          tagName === "A" &&
           ["href", "target", "title"].includes(attribute.name);
 
         if (!allowed) {
@@ -50,7 +66,7 @@ function sanitizeStaticTextPreview(value) {
         }
       });
 
-      if (element.tagName === "A") {
+      if (tagName === "A") {
         const href = String(element.getAttribute("href") || "").trim();
 
         if (
@@ -66,8 +82,6 @@ function sanitizeStaticTextPreview(value) {
           element.setAttribute("rel", "noopener noreferrer");
         }
       }
-
-      sanitizeNode(element);
     });
   };
 

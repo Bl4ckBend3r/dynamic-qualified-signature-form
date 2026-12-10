@@ -74,6 +74,27 @@ def test_existing_form_opens_with_default_and_saved_widths(tmp_path):
         assert state[1]["width"] == "full"
 
 
+def test_static_text_html_survives_builder_save_and_reload(tmp_path):
+    factory, form_id = builder_form(tmp_path)
+    content = "<h2>Informacja</h2><p><strong>Ważne</strong></p>"
+    with factory() as db:
+        form = db.get(Form, form_id)
+        state = serialize_builder_fields(form, sorted(form.fields, key=lambda item: item.sort_order))
+        state.insert(1, {
+            "name": "informacja", "label": "Tekst informacyjny", "type": "static_text",
+            "content_html": content, "width": "full", "required": False,
+        })
+        apply_builder_state(db, form, state, field_types=FIELD_TYPES | {"static_text"}, availability_definition=form.definition_json)
+        db.commit()
+
+    with factory() as db:
+        form = db.get(Form, form_id)
+        state = serialize_builder_fields(form, sorted(form.fields, key=lambda item: item.sort_order))
+        assert [item["name"] for item in state] == ["imie", "informacja", "zgoda"]
+        assert state[1]["content_html"] == content
+        assert form.definition_json["fields"][1]["content_html"] == content
+
+
 def test_builder_saves_conditions_and_checkbox_consent(tmp_path):
     factory, form_id = builder_form(tmp_path)
     with factory() as db:

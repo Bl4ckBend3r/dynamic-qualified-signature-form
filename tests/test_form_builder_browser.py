@@ -30,6 +30,34 @@ def _serve_project_page(page, html):
     page.goto("http://builder.test/")
 
 
+def test_static_text_builder_preview_keeps_formatting_and_removes_unsafe_html():
+    with playwright_api.sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch(headless=True)
+        except playwright_api.Error as exception:
+            pytest.skip(f"Brak przeglądarki Playwright: {exception}")
+        page = browser.new_page()
+        _serve_project_page(page, "<!doctype html><html><body></body></html>")
+        page.evaluate("""async () => {
+          const {createFieldItem} = await import('/static/js/form_builder/field-item.js');
+          document.body.append(createFieldItem({
+            _key: 'info', name: 'info', type: 'static_text', label: 'Tekst informacyjny',
+            content_html: '<h2>Ważne</h2><p><strong>Opis</strong></p><ul><li>Punkt</li></ul>' +
+              '<a href="https://example.org">Link</a><a href="javascript:alert(1)">Zły link</a>' +
+              '<div><img src=x onerror="window.__xss=1"></div><svg onload="window.__xss=2"></svg>'
+          }, 0, false, {}));
+        }""")
+        preview = page.locator(".form-builder__static-text-preview")
+        assert preview.locator("h2").inner_text() == "Ważne"
+        assert preview.locator("strong").inner_text() == "Opis"
+        assert preview.locator("li").inner_text() == "Punkt"
+        assert preview.locator("a").first.get_attribute("href") == "https://example.org"
+        assert preview.locator("a").nth(1).get_attribute("href") is None
+        assert preview.locator("img, svg").count() == 0
+        assert page.evaluate("window.__xss") is None
+        browser.close()
+
+
 def test_form_builder_add_edit_resize_drag_preview_delete_and_serialize():
     html = """<!doctype html><html><head><style>
       [data-form-canvas] {{ display:grid; grid-template-columns:repeat(12, 1fr); width:800px; gap:8px; }}

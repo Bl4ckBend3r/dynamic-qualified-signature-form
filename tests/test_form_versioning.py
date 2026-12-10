@@ -1351,6 +1351,9 @@ def _public_app(monkeypatch, Session, calls):
     app = Flask(__name__, template_folder=str(public_forms.Path(__file__).resolve().parents[1] / "templates"))
     app.config.update(TESTING=True, SECRET_KEY="test-secret", DATABASE_URL="sqlite:///test", WTF_CSRF_ENABLED=False)
     app.jinja_env.filters["trusted_html"] = lambda value: value
+    from markupsafe import Markup
+    from services.instruction_html_service import sanitize_form_static_text_html
+    app.jinja_env.filters["form_static_text_html"] = lambda value: Markup(sanitize_form_static_text_html(value))
     app.jinja_env.filters["option_value"] = lambda value: value.get("value", "") if isinstance(value, dict) else value
     app.jinja_env.filters["option_label"] = lambda value: value.get("label", "") if isinstance(value, dict) else value
 
@@ -1403,6 +1406,44 @@ def _public_app(monkeypatch, Session, calls):
             "footer_service_documents": [],
         }
     return app
+
+
+def test_published_static_text_uses_version_snapshot(tmp_path, monkeypatch):
+    _url, Session = _database(tmp_path)
+    service = FormVersionService()
+    with Session.begin() as db:
+        form = _form_with_field(db, slug="information-version")
+        definition = deepcopy(form.definition_json)
+        definition["fields"].append({
+            "name": "information", "type": "static_text", "label": "Tekst informacyjny",
+            "content_html": "<h2>Pierwsza wersja</h2>",
+        })
+        form.definition_json = definition
+        db.add(FormField(
+            form_id=form.id, name="information", label="Tekst informacyjny",
+            type="static_text", required=False, sort_order=2, active=True,
+        ))
+        first = service.create_initial_version(db, form, actor_id=None, status=FORM_VERSION_PUBLISHED)
+        first_id = first.id
+        assert first.definition_json["fields"][1]["content_html"] == "<h2>Pierwsza wersja</h2>"
+
+    app = _public_app(monkeypatch, Session, [])
+    client = app.test_client()
+    first_page = client.get("/form/information-version").get_data(as_text=True)
+    assert "<h2>Pierwsza wersja</h2>" in first_page
+
+    with Session.begin() as db:
+        form = db.execute(select(Form).where(Form.slug == "information-version")).scalar_one()
+        draft = service.clone_to_draft(db, form, db.get(FormVersion, first_id), actor_id=None)
+        updated = deepcopy(draft.definition_json)
+        updated["fields"][1]["content_html"] = "<h2>Druga wersja</h2>"
+        service.update_definition(draft, updated)
+        service.publish(db, form, draft, actor_id=None)
+        assert db.get(FormVersion, first_id).definition_json["fields"][1]["content_html"] == "<h2>Pierwsza wersja</h2>"
+
+    second_page = client.get("/form/information-version").get_data(as_text=True)
+    assert "<h2>Druga wersja</h2>" in second_page
+    assert "Pierwsza wersja" not in second_page
 
 
 def test_public_get_requires_published_and_post_stays_on_rendered_version(tmp_path, monkeypatch):

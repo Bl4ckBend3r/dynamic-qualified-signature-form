@@ -7,7 +7,7 @@ from reportlab.pdfgen import canvas
 
 from services.documents.pdf_revision_service import compare_pdf_revision
 from services.document_service import DocumentService
-from signature_verifier import signature_verification_result, verify_signed_pdf
+from services.signatures.diagnostics import _legacy_signature_verification_result, _verify_signed_pdf_legacy
 from test_signature_verifier import certificate_chain_signed_pdf_factory, signed_pdf_factory
 
 
@@ -30,7 +30,7 @@ def _rewrite(source):
 def _valid_signature(signed, tmp_path):
     path = tmp_path / "signed.pdf"
     path.write_bytes(signed)
-    return signature_verification_result(verify_signed_pdf(path), ["mszafir"])
+    return _legacy_signature_verification_result(_verify_signed_pdf_legacy(path), ["mszafir"])
 
 
 def test_original_agreement_with_incremental_signature(signed_pdf_factory, tmp_path):

@@ -835,8 +835,8 @@ def test_participant_can_fill_declaration_from_versioned_step(admin_app, admin_c
         "signed_declaration_pdf": (BytesIO(downloaded.data), "signed.pdf")}).status_code == 404
 
     monkeypatch.setattr(admin_app.extensions["services"].document_signing_service, "verify_uploaded_pdf",
-                        lambda *_args, **_kwargs: {"is_signed": True, "result": "VALID_SIGNATURE",
-                                                 "signature_type": "trusted_profile", "validation_status": "VALID"})
+                        lambda *_args, **_kwargs: {"is_signed": True, "result": "SIGNATURE_PRESENT",
+                                                 "signature_type": "unknown", "validation_status": "PRESENT"})
     uploaded = admin_client.post(upload_url, data={"csrf_token": csrf, "access_token": token,
         "signed_declaration_pdf": (BytesIO(downloaded.data), "signed.pdf")})
     assert uploaded.status_code == 302
@@ -852,7 +852,7 @@ def test_participant_can_fill_declaration_from_versioned_step(admin_app, admin_c
         assert submission.workflow_step == "completed"
         signed_file = db.query(SubmissionFile).filter_by(submission_id=pk, signed=True,
                                                           document_id="declaration").one()
-        assert signed_file.signature_status == "valid"
+        assert signed_file.signature_status == "present"
 
 
 def test_declaration_post_rejects_missing_data_due_before_document(admin_app, admin_client):

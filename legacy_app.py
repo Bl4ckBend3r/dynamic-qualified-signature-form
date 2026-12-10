@@ -38,7 +38,7 @@ from form_loader import (
     validate_submission,
 )
 from pdf_generator import generate_pdf
-from signature_verifier import verify_signed_pdf
+from services.signatures.detector import verify_signed_pdf
 from services.nextcloud_storage import (
     NextcloudStorageError,
     create_nextcloud_storage_from_env,

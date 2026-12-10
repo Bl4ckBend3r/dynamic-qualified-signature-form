@@ -299,7 +299,7 @@ def test_composite_document_workflow_builder(composite_env, participant_page, sp
 def test_document_fields_and_real_signature(composite_env, participant_page, signed_pdf_factory, monkeypatch):
     from test_composite_document_workflow import configure_document_fields
     from playwright.sync_api import expect
-    from signature_verifier import verify_signed_pdf
+    from services.signatures.diagnostics import verify_signed_pdf
     env = composite_env()
     configure_document_fields(env)
     env.enter()

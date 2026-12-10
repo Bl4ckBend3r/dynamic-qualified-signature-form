@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import tempfile
 import unicodedata
 from copy import deepcopy
 from io import BytesIO
@@ -30,7 +29,7 @@ from services.public_submission_status_service import build_public_submission_st
 from services.training_agreement_service import get_training_selection_field
 from services.training_availability_service import TrainingAvailabilityService
 from services.workflow_service import workflow_status_label
-from signature_verifier import verify_signed_pdf
+from services.signatures.detector import verify_signed_pdf
 from routes.participant_access import (
     participant_credential,
     resolve_participant_submission_access,
@@ -1016,7 +1015,7 @@ def upload_signed_pdf(slug: str, submission_id: str):
             temp_dir=current_app.config["TEMP_DIR"],
         )
         flash(
-            "Podpis elektroniczny został poprawnie zweryfikowany.",
+            "Wykryto podpis elektroniczny.",
             "success",
         )
     except ValueError as exc:
@@ -1050,13 +1049,7 @@ def show_result(slug: str, submission_id: str):
     if signed_exists:
         try:
             signed_pdf_bytes = storage().get_pdf_bytes(slug, signed_pdf_filename)
-            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False, dir=current_app.config["TEMP_DIR"]) as tmp_signed:
-                tmp_signed_path = Path(tmp_signed.name)
-                tmp_signed.write(signed_pdf_bytes)
-            try:
-                verification = verify_signed_pdf(tmp_signed_path)
-            finally:
-                tmp_signed_path.unlink(missing_ok=True)
+            verification = verify_signed_pdf(signed_pdf_bytes)
         except Exception as exc:
             signed_exists = False
             logger.warning("Nie udało się odczytać podpisu: %s", exc)
@@ -1067,11 +1060,7 @@ def show_result(slug: str, submission_id: str):
         "pdf_filename": pdf_filename,
         "pdf_url": "",
         "signature_request_id": "mobywatel-manual",
-        "signature_status": (
-            "szafir"
-            if verification and verification.get("is_szafir_signature")
-            else "uploaded" if signed_exists else "manual"
-        ),
+        "signature_status": "uploaded" if signed_exists else "manual",
         "signed_pdf_filename": signed_pdf_filename if signed_exists else "",
         "signed_pdf_url": None,
         "upload_url": "",

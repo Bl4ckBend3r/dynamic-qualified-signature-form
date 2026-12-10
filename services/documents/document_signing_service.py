@@ -14,7 +14,7 @@ from services.submission_document_service import SubmissionDocumentService, Subm
 from services.process_service import has_pending_pdf_generation
 from services.audit_log_service import pending_audit_state
 from services.upload_validation import UploadValidationError, validate_pdf_upload
-from signature_verifier import resolve_signature_policy, signature_verification_result, verify_signed_pdf
+from services.signatures.detector import resolve_signature_policy, signature_verification_result, verify_signed_pdf
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +132,7 @@ class DocumentSigningService:
             instance_id=instance_id,
         )
 
-    def verify_stored_pdf(self, pdf_bytes, temp_dir, *, storage, slug, filename, storage_path, allowed_signatures=None):
+    def verify_stored_pdf(self, pdf_bytes, temp_dir, *, storage, slug, filename, storage_path):
         """Report signature presence and storage integrity independently."""
         diagnostics = {"upload_sha256": sha256(pdf_bytes).hexdigest(), "storage_sha256": None}
         verification = self.verify_uploaded_pdf(pdf_bytes, temp_dir)
@@ -144,11 +144,11 @@ class DocumentSigningService:
         diagnostics["storage_sha256"] = sha256(stored).hexdigest()
         if diagnostics["storage_sha256"] != diagnostics["upload_sha256"]:
             return {**verification, **diagnostics, "storage_status": "ERROR", "storage_reason_code": "UPLOAD_STORAGE_HASH_MISMATCH"}
-        verification.update({key: value for key, value in diagnostics.items() if key != "verifier_sha256"})
+        verification.update(diagnostics)
         verification["storage_status"] = "VERIFIED"
         return verification
 
-    def verify_uploaded_pdf(self, pdf_bytes, temp_dir, *, allowed_signatures=None):
+    def verify_uploaded_pdf(self, pdf_bytes, temp_dir):
         """Detect a filled signature field in the uploaded PDF."""
         try:
             verification = dict(self._verify_pdf(pdf_bytes, temp_dir))

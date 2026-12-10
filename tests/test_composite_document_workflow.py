@@ -972,7 +972,7 @@ def test_custom_document_bulk_mapping_and_wrong_document_rejected(composite_env)
 def test_bulk_upload_accepts_structural_signatures_without_cryptographic_validation(
     composite_env, signed_pdf_factory, monkeypatch
 ):
-    from signature_verifier import verify_signed_pdf
+    from services.signatures.diagnostics import verify_signed_pdf
 
     env = composite_env('statement_a')
     env.definition['documents'] = [
@@ -1111,7 +1111,7 @@ def test_version_gap_generated_document_requires_signature(composite_env):
 def test_version_gap_accepts_signature_presence_despite_legacy_list(
     composite_env, signed_pdf_factory, monkeypatch
 ):
-    from signature_verifier import verify_signed_pdf
+    from services.signatures.diagnostics import verify_signed_pdf
 
     env = composite_env()
     env.definition['documents'].append({
@@ -1257,7 +1257,7 @@ def test_document_fields_replace_premature_pdf_and_fail_generation(composite_env
 @pytest.mark.parametrize('provider', ['mszafir', 'profil_zaufany'])
 def test_real_document_signature_raw_bytes_idempotency_transition(composite_env, signed_pdf_factory, monkeypatch, caplog, provider):
     from hashlib import sha256
-    from signature_verifier import verify_signed_pdf
+    from services.signatures.diagnostics import verify_signed_pdf
     env = composite_env()
     env.enter()
     signed = signed_pdf_factory(env.pdf, provider)
@@ -1314,7 +1314,7 @@ def test_real_document_signature_raw_bytes_idempotency_transition(composite_env,
 def test_same_detected_signature_is_accepted_in_every_participant_document_stage(
     composite_env, signed_pdf_factory, monkeypatch, document_id, provider
 ):
-    from signature_verifier import verify_signed_pdf
+    from services.signatures.diagnostics import verify_signed_pdf
 
     env = composite_env(document_id)
     env.definition['documents'][0]['allowed_signatures'] = ['qualified_other']
@@ -1382,7 +1382,7 @@ def test_document_fields_generation_contains_saved_data(composite_env, monkeypat
 
 @pytest.mark.parametrize('failure', ['unsigned', 'timeout', 'storage', 'storage_read', 'metadata'])
 def test_document_signature_failure_messages(composite_env, monkeypatch, failure):
-    from signature_verifier import verify_signed_pdf
+    from services.signatures.diagnostics import verify_signed_pdf
     env = composite_env()
     env.enter()
     canonical_paths_before_upload = set(env.services.document_service.storage.direct_files)
@@ -2378,7 +2378,7 @@ def test_training_agreement_upload_keeps_explicit_instance_when_generated_file_c
 def test_agreement_uses_trusted_profile_backend_through_shared_upload_pipeline(
     composite_env, certificate_chain_signed_pdf_factory, monkeypatch
 ):
-    from signature_verifier import verify_signed_pdf
+    from services.signatures.diagnostics import verify_signed_pdf
 
     material = certificate_chain_signed_pdf_factory
     monkeypatch.setenv('SIGNATURE_TRUST_ROOTS', str(material['root_path']))
@@ -2425,7 +2425,7 @@ def test_agreement_uses_trusted_profile_backend_through_shared_upload_pipeline(
 def test_valid_signature_on_different_pdf_is_accepted_for_agreement(
     composite_env, signed_pdf_factory, monkeypatch,
 ):
-    from signature_verifier import verify_signed_pdf
+    from services.signatures.diagnostics import verify_signed_pdf
 
     env = composite_env('agreement', participant_signature=True, upload_required=True)
     env.enter()
@@ -2474,7 +2474,7 @@ def test_previous_generated_revision_can_be_signed_and_uploaded(composite_env):
 def test_real_office_countersignature_keeps_participant_revision(
     composite_env, signed_pdf_factory, monkeypatch,
 ):
-    from signature_verifier import verify_signed_pdf
+    from services.signatures.diagnostics import verify_signed_pdf
 
     env = composite_env('agreement', participant_signature=True,
                         upload_required=True, office_signature=True)
@@ -2496,7 +2496,7 @@ def test_real_office_countersignature_keeps_participant_revision(
 
 def _real_office_training_agreement(composite_env, signed_pdf_factory, monkeypatch,
                                     participant_provider='mszafir', office_provider='mszafir'):
-    from signature_verifier import verify_signed_pdf
+    from services.signatures.diagnostics import verify_signed_pdf
 
     env = composite_env('agreement', participant_signature=True,
                         upload_required=True, office_signature=True)
@@ -2733,7 +2733,7 @@ def test_historical_form_version_bulk_upload_preserves_signed_agreement_status(
     composite_env, signed_pdf_factory, monkeypatch,
 ):
     from routes.documents import get_form_config
-    from signature_verifier import verify_signed_pdf
+    from services.signatures.diagnostics import verify_signed_pdf
 
     env = composite_env('agreement', participant_signature=True, upload_required=True)
     env.enter()

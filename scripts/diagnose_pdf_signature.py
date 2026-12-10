@@ -24,7 +24,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from signature_verifier import resolve_signature_policy, _verify_signed_pdf_legacy as verify_signed_pdf  # noqa: E402
+from services.signatures.diagnostics import resolve_signature_policy, _verify_signed_pdf_legacy as verify_signed_pdf  # noqa: E402
 
 
 def _hash(name: str, payload: bytes) -> bytes:

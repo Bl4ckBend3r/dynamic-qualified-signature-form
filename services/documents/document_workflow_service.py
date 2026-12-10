@@ -7,7 +7,7 @@ from uuid import uuid4
 import json
 import logging
 import time
-from signature_verifier import signature_verification_result
+from services.signatures.detector import signature_verification_result
 
 
 VERIFICATION_MESSAGES = {
@@ -1272,6 +1272,94 @@ class DocumentWorkflowService:
             self.documents.workflow_service.advance_after_action(self.repository.get_by_id(row["submission_id"]), definition)
         return existing
 
+    def _verify_upload_signature(
+        self, row, data, filename, storage_path,
+        signature_required, *, office_target=None,
+    ):
+        """Detect signatures and check storage integrity."""
+        verification = {}
+        outcome = "SIGNATURE_PRESENT"
+        verification_message = "Dokument został przyjęty."
+
+        if signature_required:
+            signature_outcome = "VERIFICATION_ERROR"
+            signature_valid = False
+
+            document_status = "SKIPPED"
+            document_reason_code = "NOT_REQUIRED"
+
+            try:
+                verification = dict(
+                    current_app.extensions[
+                        "services"
+                    ].document_signing_service.verify_stored_pdf(
+                        data,
+                        current_app.config["TEMP_DIR"],
+                        storage=self.documents.storage,
+                        slug=row["form_slug"],
+                        filename=filename,
+                        storage_path=storage_path,
+                    )
+                )
+
+                signature_outcome = signature_verification_result(verification)
+                signature_valid = (signature_outcome == "SIGNATURE_PRESENT"
+                                   and verification.get("storage_status", "VERIFIED") == "VERIFIED")
+                if verification.get("storage_status") == "ERROR":
+                    signature_outcome = "VERIFICATION_ERROR"
+                    verification["storage_failure"] = verification.get("storage_reason_code")
+
+            except Exception:
+                verification = dict(verification or {})
+                verification["reason_code"] = "VERIFIER_EXCEPTION"
+
+            verification["source_revision_match"] = None
+
+            if office_target is not None:
+                verification["source_file_id"] = office_target.get("uploaded_file_id")
+
+
+            if office_target is not None:
+                for index, signature in enumerate(
+                    verification.get("signatures") or [], start=1
+                ):
+                    current_app.logger.info(
+                        "office_signature_diagnostic "
+                        "index=%s type=%s field=%s "
+                        "accepted=%s integrity=%s crypto=%s "
+                        "trusted=%s docmdp=%s warning=%s",
+                        index,
+                        signature.get("signature_type"),
+                        signature.get("field_name"),
+                        signature.get("accepted"),
+                        signature.get("integrity_ok"),
+                        signature.get("cryptographically_valid"),
+                        signature.get("trusted"),
+                        signature.get("docmdp_ok"),
+                        signature.get("warning"),
+                    )
+            verification["signature_result_code"] = signature_outcome
+            verification["document_validation_status"] = document_status
+            verification["document_reason_code"] = document_reason_code
+
+            if not signature_valid:
+                outcome = signature_outcome
+                verification["reason_code"] = (
+                    verification.get("reason_code")
+                    or signature_outcome
+                )
+
+            else:
+                outcome = "SIGNATURE_PRESENT"
+                verification["reason_code"] = "OK"
+
+            verification_message = _signature_document_message(
+                signature_valid=signature_valid,
+                signature_outcome=signature_outcome,
+                document_status=document_status,
+            )
+        return verification, outcome, verification_message
+
     def _upload_group(
         self,
         submission,
@@ -1502,86 +1590,11 @@ class DocumentWorkflowService:
                 self._save(row, step, state, token, "verification_error", "DOCUMENT_STORAGE_FAILED", signer)
                 return {"is_valid": False, "completed": False, "result": "VERIFICATION_ERROR",
                         "message": VERIFICATION_MESSAGES["VERIFICATION_ERROR"]}
-            verification = {}
-            outcome = "SIGNATURE_PRESENT"
-            verification_message = "Dokument został przyjęty."
-
-            if requires_signature:
-                signature_outcome = "VERIFICATION_ERROR"
-                signature_valid = False
-
-                document_status = "SKIPPED"
-                document_reason_code = "NOT_REQUIRED"
-
-                try:
-                    verification = dict(
-                        current_app.extensions[
-                            "services"
-                        ].document_signing_service.verify_stored_pdf(
-                            data,
-                            current_app.config["TEMP_DIR"],
-                            storage=self.documents.storage,
-                            slug=row["form_slug"],
-                            filename=filename,
-                            storage_path=storage_path,
-                        )
-                    )
-
-                    signature_outcome = signature_verification_result(verification)
-                    signature_valid = (signature_outcome == "SIGNATURE_PRESENT"
-                                       and verification.get("storage_status", "VERIFIED") == "VERIFIED")
-                    if verification.get("storage_status") == "ERROR":
-                        signature_outcome = "VERIFICATION_ERROR"
-                        verification["storage_failure"] = verification.get("storage_reason_code")
-
-                except Exception:
-                    verification = dict(verification or {})
-                    verification["reason_code"] = "VERIFIER_EXCEPTION"
-
-                verification["source_revision_match"] = None
-                if signer == "office":
-                    verification["source_file_id"] = target.get("uploaded_file_id")
-
-                
-                if signer == "office":
-                    for index, signature in enumerate(
-                        verification.get("signatures") or [], start=1
-                    ):
-                        current_app.logger.info(
-                            "office_signature_diagnostic "
-                            "index=%s type=%s field=%s "
-                            "accepted=%s integrity=%s crypto=%s "
-                            "trusted=%s docmdp=%s warning=%s",
-                            index,
-                            signature.get("signature_type"),
-                            signature.get("field_name"),
-                            signature.get("accepted"),
-                            signature.get("integrity_ok"),
-                            signature.get("cryptographically_valid"),
-                            signature.get("trusted"),
-                            signature.get("docmdp_ok"),
-                            signature.get("warning"),
-                        )
-                verification["signature_result_code"] = signature_outcome
-                verification["document_validation_status"] = document_status
-                verification["document_reason_code"] = document_reason_code
-
-                if not signature_valid:
-                    outcome = signature_outcome
-                    verification["reason_code"] = (
-                        verification.get("reason_code")
-                        or signature_outcome
-                    )
-
-                else:
-                    outcome = "SIGNATURE_PRESENT"
-                    verification["reason_code"] = "OK"
-
-                verification_message = _signature_document_message(
-                    signature_valid=signature_valid,
-                    signature_outcome=signature_outcome,
-                    document_status=document_status,
-                )
+            verification, outcome, verification_message = self._verify_upload_signature(
+                row, data, filename, storage_path,
+                requires_signature,
+                office_target=target if signer == "office" else None,
+            )
             accepted = outcome == "SIGNATURE_PRESENT"
             verification["result_code"] = outcome
             coordinated_training_upload = bool(
@@ -2087,64 +2100,9 @@ class DocumentWorkflowService:
             unique=True)
         filename = pdf_write.filename
         storage_path = pdf_write.storage_path
-        verification = {}
-        outcome = "SIGNATURE_PRESENT"
-        verification_message = "Dokument został przyjęty."
-
-        if signature_required:
-            signature_outcome = "VERIFICATION_ERROR"
-            signature_valid = False
-
-            document_status = "SKIPPED"
-            document_reason_code = "NOT_REQUIRED"
-
-            try:
-                verification = dict(
-                    current_app.extensions[
-                        "services"
-                    ].document_signing_service.verify_stored_pdf(
-                        data,
-                        current_app.config["TEMP_DIR"],
-                        storage=self.documents.storage,
-                        slug=row["form_slug"],
-                        filename=filename,
-                        storage_path=storage_path,
-                    )
-                )
-
-                signature_outcome = signature_verification_result(verification)
-                signature_valid = (signature_outcome == "SIGNATURE_PRESENT"
-                                   and verification.get("storage_status", "VERIFIED") == "VERIFIED")
-                if verification.get("storage_status") == "ERROR":
-                    signature_outcome = "VERIFICATION_ERROR"
-                    verification["storage_failure"] = verification.get("storage_reason_code")
-
-            except Exception:
-                verification = dict(verification or {})
-                verification["reason_code"] = "VERIFIER_EXCEPTION"
-
-            verification["source_revision_match"] = None
-
-            verification["signature_result_code"] = signature_outcome
-            verification["document_validation_status"] = document_status
-            verification["document_reason_code"] = document_reason_code
-
-            if not signature_valid:
-                outcome = signature_outcome
-                verification["reason_code"] = (
-                    verification.get("reason_code")
-                    or signature_outcome
-                )
-
-            else:
-                outcome = "SIGNATURE_PRESENT"
-                verification["reason_code"] = "OK"
-
-            verification_message = _signature_document_message(
-                signature_valid=signature_valid,
-                signature_outcome=signature_outcome,
-                document_status=document_status,
-            )
+        verification, outcome, verification_message = self._verify_upload_signature(
+            row, data, filename, storage_path, signature_required,
+        )
         accepted = outcome == "SIGNATURE_PRESENT"
         if generated:
             revision_meta = generated.get("signature_validation_result") or {}

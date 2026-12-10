@@ -77,7 +77,6 @@ class Config:
     PDF_OUTPUT_DIR = TEMP_DIR / "pdfs"
     CSV_OUTPUT_DIR = TEMP_DIR / "csv"
     SIGNED_OUTPUT_DIR = TEMP_DIR / "signed"
-    SIGNATURE_WORK_DIR = TEMP_DIR / "signatures"
 
     FORM_DEFINITION_PATH = FORMS_DIR / os.getenv("FORM_JSON_FILE", "sample_form.json")
     CSV_FILENAME = os.getenv("CSV_FILENAME", "dane.csv")
@@ -103,8 +102,6 @@ class Config:
         "ADMIN_LOGIN_RATE_LIMIT_LONG_WINDOW_SECONDS", 3600, minimum=60, maximum=86400
     )
 
-    SIGNATURE_PROVIDER = os.getenv("SIGNATURE_PROVIDER", "mock")
-    SIGNATURE_MOCK_MODE = os.getenv("SIGNATURE_MOCK_MODE", "signed").lower()
     SIGNATURE_API_BASE_URL = os.getenv("SIGNATURE_API_BASE_URL", "")
     SIGNATURE_API_TOKEN = os.getenv("SIGNATURE_API_TOKEN", "")
 

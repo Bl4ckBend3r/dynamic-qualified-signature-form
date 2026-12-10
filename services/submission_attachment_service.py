@@ -9,7 +9,7 @@ from typing import Protocol
 
 from form_loader import evaluate_visible_if
 from services.upload_validation import UploadValidationError, validate_attachment_upload
-from signature_verifier import signature_verification_result, verify_signed_pdf_bytes
+from services.signatures.detector import signature_verification_result, verify_signed_pdf_bytes
 
 
 logger = logging.getLogger(__name__)

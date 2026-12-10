@@ -223,7 +223,7 @@ def diagnostics():
             storage.primary
         ).__name__
 
-    from signature_verifier import (
+    from services.signatures.diagnostics import (
         check_signature_trust_configuration,
     )
 
@@ -351,7 +351,7 @@ def signature_diagnostics():
 
     from cryptography import x509
 
-    from signature_verifier import (
+    from services.signatures.diagnostics import (
         PROJECT_ROOT,
         check_signature_trust_configuration,
         load_x509_certificate,

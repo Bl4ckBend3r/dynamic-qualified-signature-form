@@ -13,7 +13,7 @@ from services.admin_submission_service import format_business_datetime
 from services.decision_definition_service import DecisionDefinitionError, DecisionDefinitionService
 from services.form_submission_mapper import build_submission_from_form
 from services.form_version_service import FormVersionService
-from signature_verifier import verify_signed_pdf
+from services.signatures.diagnostics import _verify_signed_pdf_legacy as verify_signed_pdf
 
 
 def _session():
@@ -197,3 +197,31 @@ def test_tampered_signed_pdf_is_invalid(tmp_path, monkeypatch):
     result = verify_signed_pdf(tampered)
     assert result["validation_status"] == "INVALID"
     assert result["integrity_ok"] is False or result["cryptographically_valid"] is False
+
+
+def test_signature_detection_does_not_require_cryptographic_validation(
+    tmp_path, monkeypatch
+):
+    from services.signatures.detector import detect_pdf_signature
+
+    monkeypatch.delenv("SIGNATURE_TRUST_ROOTS", raising=False)
+    monkeypatch.delenv("SIGNATURE_INTERMEDIATE_CERTS", raising=False)
+
+    signed = _signed_pdf(tmp_path)
+
+    result = detect_pdf_signature(signed)
+
+    assert result["result"] == "SIGNATURE_PRESENT"
+    assert result["is_signed"] is True
+    assert result["cryptographic_valid"] is None
+    assert result["certificate_chain_valid"] is None
+
+    content = bytearray(signed.read_bytes())
+    marker = content.find(b"Office signature regression")
+    assert marker >= 0
+    content[marker] = ord("X")
+
+    result = detect_pdf_signature(bytes(content))
+
+    assert result["result"] == "SIGNATURE_PRESENT"
+    assert result["cryptographic_valid"] is None

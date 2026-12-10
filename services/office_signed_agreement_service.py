@@ -9,7 +9,7 @@ from collections import Counter
 from models import SubmissionDecision, SubmissionFile, SubmissionTraining, SubmissionWorkflowEvent
 from services.nextcloud_storage import NextcloudStorageError
 from services.process_service import ProcessStatus
-from signature_verifier import signature_verification_result, verify_signed_pdf_bytes
+from services.signatures.detector import signature_verification_result, verify_signed_pdf_bytes
 
 
 SIGNED_BY_BENEFICIARY_TYPES = {"signed_agreement", "signed_training_agreement"}

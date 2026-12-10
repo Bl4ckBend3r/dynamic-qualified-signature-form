@@ -1,38 +1,29 @@
-from pathlib import Path
+from io import BytesIO
 
-import pytest
+from pypdf import PdfWriter
 
-
-def test_unsigned_pdf_is_not_detected_as_mobywatel_signed(tmp_path):
-    try:
-        from services.signature_detector import is_pdf_signed_by_mobywatel
-    except ImportError:
-        pytest.skip("Brak services.signature_detector.is_pdf_signed_by_mobywatel")
-
-    pdf_path = tmp_path / "unsigned.pdf"
-    pdf_path.write_bytes(b"%PDF-1.4\nUnsigned test PDF\n%%EOF")
-
-    result = is_pdf_signed_by_mobywatel(pdf_path)
-
-    assert result is False
+from services.signatures.detector import detect_pdf_signature
 
 
-def test_pdf_with_mobywatel_signature_marker_is_detected(tmp_path):
-    try:
-        from services.signature_detector import is_pdf_signed_by_mobywatel
-    except ImportError:
-        pytest.skip("Brak services.signature_detector.is_pdf_signed_by_mobywatel")
+def unsigned_pdf():
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
 
-    pdf_path = tmp_path / "signed.pdf"
-    pdf_path.write_bytes(
-        b"%PDF-1.4\n"
-        b"/Type /Sig\n"
-        b"/Filter /Adobe.PPKLite\n"
+
+def test_unsigned_pdf_is_not_signed():
+    result = detect_pdf_signature(unsigned_pdf())
+    assert result["result"] == "NO_SIGNATURE"
+    assert result["is_signed"] is False
+
+
+def test_signature_text_markers_are_not_a_signature():
+    content = unsigned_pdf() + (
+        b"\n% mObywatel /Type /Sig "
         b"/SubFilter /adbe.pkcs7.detached\n"
-        b"mObywatel\n"
-        b"%%EOF"
     )
-
-    result = is_pdf_signed_by_mobywatel(pdf_path)
-
-    assert result is True
+    result = detect_pdf_signature(content)
+    assert result["result"] == "NO_SIGNATURE"
+    assert result["is_signed"] is False

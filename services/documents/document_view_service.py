@@ -31,6 +31,150 @@ def _agreement_status_label(status: str) -> str:
 
 
 class DocumentViewService:
+    @staticmethod
+    def participant_display_status(result: Mapping[str, Any], entries: list[dict]) -> Mapping[str, Any]:
+        status = result.get("status") or {}
+        agreements = [entry for entry in entries if entry["document_id"] == "agreement"]
+        if not agreements:
+            return status
+        title = str(status.get("title") or result.get("status_title") or "")
+        all_office_signed = all(entry["office_signed"] for entry in agreements)
+        if "podpisana przez urząd" in title.lower() and not all_office_signed:
+            return {"title": "Umowy w trakcie obsługi",
+                    "message": "Aktualny status każdej umowy znajduje się na liście dokumentów.",
+                    "variant": "neutral"}
+        if "oczekuje na podpis urzędu" in title.lower() and all_office_signed:
+            return {"title": "Umowy podpisane przez urząd",
+                    "message": "Finalne umowy są dostępne do pobrania.", "variant": "success"}
+        return status
+
+    @staticmethod
+    def build_participant_document_list(result: Mapping[str, Any], version_gaps: list[dict] | None = None,
+                                        document_files: list[dict] | None = None) -> list[dict]:
+        """One visible row per logical document and training instance.
+
+        The views supplied by the existing flows remain the source of permissions,
+        actions, and status. Older versions stay in metadata; this only selects
+        the current presentation of each logical document.
+        """
+        selected: dict[tuple[str, str], tuple[tuple, dict]] = {}
+        sequence = 0
+
+        def add(source: str, document_id: str, instance: str, item: Mapping[str, Any],
+                *, label: str, kind: str, status: str, variant: str,
+                filename: str = "", download_url: str = "", office_signed: bool = False) -> None:
+            nonlocal sequence
+            sequence += 1
+            logical_id = "agreement" if document_id in {"agreement", "training_agreement"} else document_id
+            key = (logical_id, str(instance or ""))
+            # A newer required revision supersedes a completed earlier step.
+            source_rank = {"completed": 0, "legacy": 1, "workflow": 2, "version_gap": 3}[source]
+            rank = (source_rank, bool(office_signed), str(item.get("generated_at") or ""), sequence)
+            entry = {"document_id": logical_id, "instance": key[1], "source": source,
+                     "item": item, "label": label, "kind": kind, "status": status,
+                     "variant": variant, "filename": filename, "download_url": download_url,
+                     "office_signed": office_signed,
+                     "can_download": bool(download_url or filename and (
+                         source in {"completed", "version_gap"} or
+                         source == "workflow" and (
+                             not item.get("office_signature_required") or item.get("can_upload") or item.get("signed")
+                         )
+                     ))}
+            previous = selected.get(key)
+            if previous is None or rank > previous[0]:
+                selected[key] = (rank, entry)
+
+        for file in result.get("completed_document_files") or []:
+            document_id = str(file.get("document_id") or "")
+            add("completed", document_id,
+                str(file.get("training_key") or ""), file,
+                label=str(file.get("label") or "Dokument"),
+                kind="Umowa PDF" if document_id in {"agreement", "training_agreement"} else "Dokument PDF",
+                status="Umowa podpisana przez urząd" if file.get("office_signed") and document_id in {"agreement", "training_agreement"} else "Zakończony",
+                variant="success", filename=str(file.get("filename") or ""),
+                office_signed=bool(file.get("office_signed")))
+
+        for agreement in result.get("agreement_items") or []:
+            office_signed = bool(agreement.get("office_signed") and agreement.get("final_url"))
+            uploaded = bool(agreement.get("beneficiary_uploaded"))
+            status = ("Umowa podpisana przez urząd" if office_signed else
+                      "Umowa oczekuje na podpis urzędu" if uploaded else
+                      "Umowa do podpisania" if agreement.get("filename") else
+                      "Umowa do wygenerowania")
+            download_url = (agreement.get("final_url") if office_signed else
+                            agreement.get("signed_url") if uploaded else agreement.get("url")) or ""
+            add("legacy", "agreement", str(agreement.get("training_id") or agreement.get("id") or ""),
+                agreement, label=f"Umowa — {agreement.get('training_name') or 'szkolenie'}",
+                kind="Umowa PDF", status=status,
+                variant="success" if office_signed else "warning" if uploaded or agreement.get("filename") or agreement.get("can_generate") else "neutral",
+                filename=str((agreement.get("office_signed_filename") if office_signed else
+                              agreement.get("signed_filename") if uploaded else agreement.get("filename")) or ""),
+                download_url=str(download_url), office_signed=office_signed)
+
+        if not result.get("document_step"):
+            if result.get("declaration_enabled") or result.get("declaration_filename") or result.get("declaration_url"):
+                completed = bool(result.get("declaration_completed") or result.get("declaration_signature_valid"))
+                add("legacy", "declaration", "", result,
+                    label=str(result.get("declaration_label") or "Deklaracja"), kind="Deklaracja PDF",
+                    status="Podpisana" if completed else "Do podpisania" if result.get("declaration_url") else "Do przygotowania",
+                    variant="success" if completed else "warning" if result.get("declaration_url") else "neutral",
+                    filename=str(result.get("declaration_filename") or ""),
+                    download_url=str(result.get("declaration_url") or ""))
+            if not result.get("agreement_items") and result.get("agreement_required") and (
+                result.get("agreement_generated") or result.get("agreement_filename") or
+                result.get("can_generate_agreement") or result.get("can_download_agreement") or
+                result.get("can_upload_signed_agreement")
+            ):
+                add("legacy", "agreement", "", result, label="Umowa", kind="Umowa PDF",
+                    status="Podpisana" if result.get("agreement_signature_valid") else
+                           "Do podpisania" if result.get("agreement_url") else "Do przygotowania",
+                    variant="success" if result.get("agreement_signature_valid") else "warning",
+                    filename=str(result.get("agreement_filename") or ""),
+                    download_url=str(result.get("agreement_url") or ""))
+
+        step = result.get("document_step") or {}
+        for file in step.get("files") or []:
+            document_id = str(file.get("document_id") or step.get("document_id") or "")
+            office_signed = bool(file.get("signed"))
+            add("workflow", document_id, str(file.get("instance") or file.get("training_key") or ""),
+                file, label=str(file.get("label") or step.get("label") or "Dokument"),
+                kind="Umowa PDF" if document_id in {"agreement", "training_agreement"} else "Dokument PDF",
+                status="Umowa podpisana przez urząd" if office_signed and document_id in {"agreement", "training_agreement"} else
+                       str(file.get("status") or "W przygotowaniu"),
+                variant="success" if file.get("completed") or office_signed else "warning" if file.get("can_upload") or file.get("can_generate") else "neutral",
+                filename=str(file.get("filename") or ""), office_signed=office_signed)
+
+        for gap in version_gaps or []:
+            add("version_gap", str(gap.get("document_id") or ""),
+                str(gap.get("training_key") or ""), gap,
+                label=str(gap.get("label") or "Dokument") +
+                      (f" — {gap['training_name']}" if gap.get("training_name") else ""),
+                kind="Umowa PDF" if gap.get("document_id") in {"agreement", "training_agreement"} else "Dokument PDF",
+                status="Wymaga uzupełnienia", variant="warning",
+                filename=str(gap.get("generated_filename") or ""))
+
+        entries = [entry for _, entry in selected.values()]
+        history_by_key: dict[tuple[str, str], list[dict]] = {}
+        for file in sorted(document_files or [], key=lambda value: int(value.get("id") or 0), reverse=True):
+            document_id = str(file.get("document_id") or "")
+            if not document_id:
+                continue
+            logical_id = "agreement" if document_id in {"agreement", "training_agreement"} else document_id
+            key = (logical_id, str(file.get("training_key") or ""))
+            if key not in selected or not file.get("filename"):
+                continue
+            history_by_key.setdefault(key, []).append({"filename": file["filename"],
+                                                        "status": file.get("status") or ""})
+        for entry in entries:
+            key = (entry["document_id"], entry["instance"])
+            seen = {entry["filename"]}
+            entry["history"] = []
+            for old in history_by_key.get(key, []):
+                if old["filename"] not in seen:
+                    entry["history"].append(old)
+                    seen.add(old["filename"])
+        return sorted(entries, key=lambda entry: (entry["variant"] == "success", entry["label"].casefold()))
+
     def build_documents_view(
         self,
         *,

@@ -635,7 +635,7 @@ def test_documents_to_sign_get_loads(client):
     html = response.get_data(as_text=True)
 
     assert response.status_code == 200
-    assert "podpisania" in html
+    assert "Twoje zgłoszenie" in html
     assert 'Otwórz link dostępu' in html
     assert 'Podaj numer zgłoszenia wniosku (ID)' not in html
     assert 'data-access-token=' not in html
@@ -739,11 +739,10 @@ def test_documents_to_sign_shows_declaration_and_training_agreements(client, app
     assert "excel-umowa.pdf" in agreement_html
     assert "english-umowa.pdf" in agreement_html
     assert "token=secret-token" in agreement_html
-    assert agreement_html.count('data-agreement-overview') == 1
-    assert agreement_html.count('data-agreement-item=') == 2
-    assert '<h3 id="agreement-overview-title">Umowy</h3>' in agreement_html
-    assert agreement_html.count("Pobierz ponownie umowę PDF") == 2
-    assert "Umowa oczekuje na podpis beneficjenta" in agreement_html
+    assert agreement_html.count('class="participant-document"') == 3
+    assert agreement_html.count('data-document-key="agreement::') == 2
+    assert agreement_html.count('data-document-key="declaration::"') == 1
+    assert "Umowa do podpisania" in agreement_html
     assert "Pobierz umowę, podpisz ją i wgraj podpisany plik w sekcji „Wgraj podpisane umowy”." in agreement_html
     assert agreement_html.count("data-public-current-status") == 1
     assert "<strong>Status wniosku:</strong>" not in agreement_html
@@ -751,9 +750,122 @@ def test_documents_to_sign_shows_declaration_and_training_agreements(client, app
     assert "Pobierz deklarację, podpisz" not in agreement_html
     assert "signing-document-card--spaced" not in agreement_html
     assert agreement_html.count("data-bulk-agreement-upload") == 1
+    assert agreement_html.count('id="submission-status-tiles"') == 1
+    assert '<summary>Szczegóły dokumentu</summary>' in agreement_html
+    assert agreement_html.index('id="submission-status-tiles"') < agreement_html.index('class="participant-document-list"')
     assert "data-bulk-agreement-files" in agreement_html
     assert "signed_agreement_pdf_1" not in agreement_html
     assert "signed_agreement_pdf_2" not in agreement_html
+
+
+def test_agreement_cards_put_pending_first_and_do_not_show_conflicting_office_status(app):
+    from flask import render_template
+    from services.documents.document_view_service import DocumentViewService
+
+    with app.test_request_context():
+        result = {"submission_id": "case-1", "agreement_items": [
+                {"id": "complete", "training_name": "Zakończone", "office_signed": True,
+                 "beneficiary_uploaded": True, "status_label": "Umowa oczekuje na podpis urzędu",
+                 "state_description": "Finalna umowa jest dostępna do pobrania.", "final_url": "/final.pdf"},
+                {"id": "pending", "training_name": "W toku", "office_signed": False,
+                 "beneficiary_uploaded": True, "status_label": "Umowa oczekuje na podpis urzędu",
+                 "state_description": "Czeka na urząd.", "signed_url": "/signed.pdf"},
+            ], "uploadable_training_agreements": [], "form_slug": "sample", "access_token": "secret"}
+        result["document_list"] = DocumentViewService.build_participant_document_list(result)
+        html = render_template("_participant_document_list.html", result=result)
+
+    assert html.index('data-document-key="agreement::pending"') < html.index('data-document-key="agreement::complete"')
+    completed = html.split('data-document-key="agreement::complete"', 1)[1].split("</li>", 1)[0]
+    assert "Umowa podpisana przez urząd" in completed
+    assert "Umowa oczekuje na podpis urzędu" not in completed
+    assert 'href="/signed.pdf"' in html and 'href="/final.pdf"' in html
+
+
+def test_participant_document_list_deduplicates_by_document_and_training_instance():
+    from services.documents.document_view_service import DocumentViewService
+
+    result = {
+        "submission_id": "case-1", "declaration_label": "Deklaracja",
+        "declaration_filename": "shared.pdf", "declaration_url": "/declaration.pdf",
+        "agreement_items": [
+            {"id": "excel", "training_id": "excel", "training_name": "Excel",
+             "filename": "shared.pdf", "status_label": "Oczekuje", "url": "/old.pdf"},
+            {"id": "english", "training_id": "english", "training_name": "English",
+             "filename": "shared.pdf", "status_label": "Oczekuje", "url": "/english.pdf"},
+            {"id": "excel", "training_id": "excel", "training_name": "Excel",
+             "office_signed": True, "office_signed_filename": "final.pdf",
+             "final_url": "/final.pdf", "status_label": "Umowa oczekuje na podpis urzędu"},
+        ],
+        "completed_document_files": [
+            {"document_id": "agreement", "training_key": "excel", "filename": "old.pdf", "label": "Excel"},
+        ],
+    }
+    files = [
+        {"id": 2, "document_id": "agreement", "training_key": "excel", "filename": "final.pdf", "status": "signed"},
+        {"id": 1, "document_id": "agreement", "training_key": "excel", "filename": "old.pdf", "status": "generated"},
+    ]
+
+    rows = DocumentViewService.build_participant_document_list(result, document_files=files)
+
+    assert len(rows) == 3
+    assert {(row["document_id"], row["instance"]) for row in rows} == {
+        ("declaration", ""), ("agreement", "excel"), ("agreement", "english")}
+    excel = next(row for row in rows if row["instance"] == "excel")
+    assert excel["status"] == "Umowa podpisana przez urząd"
+    assert excel["download_url"] == "/final.pdf"
+    assert excel["history"] == [{"filename": "old.pdf", "status": "generated"}]
+
+
+def test_current_document_revision_overrides_completed_previous_step():
+    from services.documents.document_view_service import DocumentViewService
+
+    rows = DocumentViewService.build_participant_document_list({
+        "completed_document_files": [
+            {"document_id": "agreement", "training_key": "excel", "filename": "old-final.pdf", "office_signed": True}],
+        "document_step": {"files": [
+            {"document_id": "agreement", "instance": "excel", "filename": "new.pdf",
+             "status": "Oczekuje na podpis", "can_upload": True}]},
+    })
+
+    assert len(rows) == 1
+    assert rows[0]["source"] == "workflow"
+    assert rows[0]["status"] == "Oczekuje na podpis"
+
+
+def test_office_signed_workflow_agreement_uses_final_status():
+    from services.documents.document_view_service import DocumentViewService
+
+    rows = DocumentViewService.build_participant_document_list({
+        "document_step": {"files": [
+            {"document_id": "agreement", "instance": "excel", "filename": "final.pdf",
+             "status": "Gotowy", "signed": True, "completed": True}]},
+    })
+
+    assert len(rows) == 1
+    assert rows[0]["status"] == "Umowa podpisana przez urząd"
+    assert rows[0]["office_signed"] is True
+
+
+def test_process_heading_does_not_contradict_per_agreement_status():
+    from services.documents.document_view_service import DocumentViewService
+
+    result = {"status": {"title": "Umowa podpisana przez urząd", "message": "Gotowe"}}
+    entries = [{"document_id": "agreement", "office_signed": True},
+               {"document_id": "agreement", "office_signed": False}]
+
+    display = DocumentViewService.participant_display_status(result, entries)
+
+    assert display["title"] == "Umowy w trakcie obsługi"
+    assert "podpisana przez urząd" not in display["title"].lower()
+
+
+def test_participant_document_list_hides_disabled_declaration():
+    from services.documents.document_view_service import DocumentViewService
+
+    assert DocumentViewService.build_participant_document_list({
+        "declaration_enabled": False, "declaration_label": "Deklaracja",
+        "agreement_required": False,
+    }) == []
 
 
 def test_all_training_agreement_downloads_return_pdf(client, app, monkeypatch):

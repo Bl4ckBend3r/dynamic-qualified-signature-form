@@ -232,11 +232,13 @@ def test_training_lock_rolls_back_together_with_required_audit_marker(db):
 
 def test_public_template_uses_one_bulk_uploader_even_for_single_training():
     template = (Path(__file__).resolve().parents[1] / "templates" / "documents_to_sign.html").read_text(encoding="utf-8")
+    documents = (Path(__file__).resolve().parents[1] / "templates" / "_participant_document_list.html").read_text(encoding="utf-8")
+    upload = (Path(__file__).resolve().parents[1] / "templates" / "_training_agreements_overview.html").read_text(encoding="utf-8")
 
-    assert "result.uploadable_training_agreements|length > 1" not in template
-    assert template.count("data-bulk-agreement-upload") == 1
-    assert "signed_agreement_pdf_{{ loop.index }}" not in template
-    assert "Wgraj podpisane umowy" in template
+    assert template.count('include "_participant_document_list.html"') == 1
+    assert documents.count('include "_training_agreements_overview.html"') == 1
+    assert upload.count("data-bulk-agreement-upload") == 1
+    assert "signed_agreement_pdf_{{ loop.index }}" not in upload
 
 
 def test_locked_training_uses_associated_signed_file_when_legacy_json_is_stale(db):
@@ -434,6 +436,34 @@ def test_locked_inactive_training_remains_visible_as_history(db):
     assert historical["is_selected"] is True
     assert historical["is_locked"] is True
     assert historical["participant_status_label"] == "Podpisana umowa wgrana"
+    assert [item["id"] for item in view["historical_trainings"]] == ["inactive"]
+    assert all(item["id"] != "inactive" for item in view["available_trainings"] + view["contracted_trainings"])
+
+
+def test_historical_contract_counts_towards_limit_without_blocking_new_group(db):
+    submission = make_submission(db)
+    field = {**FIELD, "catalog": [
+        {**training, "selection_group": "shared" if training["id"] in {"python", "inactive"} else ""}
+        for training in FIELD["catalog"]
+    ]}
+    db.add(SubmissionTraining(
+        submission_id=submission.id, training_id="inactive",
+        training_name_snapshot="Nieaktywne", training_price_snapshot="100.00",
+        status="agreement_signed_by_office", is_locked=True,
+    ))
+    db.flush()
+
+    service = SubmissionTrainingService()
+    summary = service.save(db, submission, field, ["python"], {
+        "inactive": {"available_seats": 0}, "python": {"available_seats": 1},
+    })
+    view = service.selection_view(db, submission, field)
+
+    assert summary["limit_used"] == 100
+    assert summary["limit_pending"] == 3000
+    assert summary["limit_remaining_after_selection"] == 1900
+    assert [item["id"] for item in view["historical_trainings"]] == ["inactive"]
+    assert [item["id"] for item in view["available_trainings"]] == ["python", "excel"]
 
 
 def test_selection_snapshot_is_not_changed_by_later_catalog_edits(db):

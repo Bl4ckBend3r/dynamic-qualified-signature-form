@@ -43,7 +43,7 @@ def test_documents_to_sign_frontend_uses_backend_status_flags():
 
     assert "Boolean(data.is_rejected)" in script
     assert "data.agreement_stage_completed" in script
-    assert "data.declaration_stage_completed" in script
+    assert "serverDocumentList" in script
     assert "data.is_final" in script
     assert "rejectedStatuses" not in script
     assert "finalStatuses" not in script
@@ -54,7 +54,8 @@ def test_documents_to_sign_renders_only_one_current_status_component():
     script = Path("static/js/documents_to_sign.js").read_text(encoding="utf-8")
 
     assert template.count("data-public-current-status") == 1
-    assert '{% if not result %}<div class="status-tiles"' in template
+    assert 'id="submission-status-tiles"' in template
+    assert template.index('id="submission-status-tiles"') < template.index('data-training-disclosure')
     assert "Status wniosku:</strong>" not in template
     assert "Status deklaracji:</strong>" not in template
     assert "Status umowy:</strong>" not in template
@@ -64,6 +65,23 @@ def test_documents_to_sign_renders_only_one_current_status_component():
     assert "data.agreement_status" not in script
     assert "renderStatusTiles" not in script
     assert 'tile.dataset.publicCurrentStatus = "";' in script
+
+
+def test_participant_document_layout_keeps_actions_and_details_together():
+    template = Path("templates/documents_to_sign.html").read_text(encoding="utf-8")
+    documents = Path("templates/_participant_document_list.html").read_text(encoding="utf-8")
+    script = Path("static/js/documents_to_sign.js").read_text(encoding="utf-8")
+    css = Path("static/css/documents_to_sign.css").read_text(encoding="utf-8")
+
+    assert "Twoje zgłoszenie" in template
+    assert template.count('include "_participant_document_list.html"') == 1
+    assert 'class="participant-status-row"' in template
+    assert 'class="participant-document-list"' in documents
+    assert 'data-document-key="{{ row.document_id }}::{{ row.instance }}"' in documents
+    assert "<details" in documents and "Numer umowy:" in documents
+    assert "hideElement(statusCheckHelp)" in script
+    assert ".document-status--success" in css and ".document-status--warning" in css
+    assert "summary:focus-visible" in css and "@media (max-width: 640px)" in css
 
 
 def test_documents_to_sign_frontend_receives_acceptance_status_url_template():

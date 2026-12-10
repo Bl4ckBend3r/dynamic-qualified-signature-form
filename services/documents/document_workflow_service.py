@@ -2373,6 +2373,8 @@ class DocumentWorkflowService:
                             files.append({
                                 "step_id": step["id"],
                                 "document_id": document["id"],
+                                "training_key": key,
+                                "office_signed": bool(instance.get("office_filename")),
                                 "label": self._public_file_label(
                                     row,
                                     document,
@@ -2399,6 +2401,8 @@ class DocumentWorkflowService:
                     files.append({
                         "step_id": step["id"],
                         "document_id": document["id"],
+                                "training_key": "",
+                                "office_signed": bool(item.get("office_filename")),
                         "label": participant_document_label(document),
                         "filename": filename,
                     })

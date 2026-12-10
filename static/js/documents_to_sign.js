@@ -1,6 +1,8 @@
 const submissionInput = document.getElementById("submission_id");
 const statusBox = document.getElementById("acceptance-status");
 const statusTiles = document.getElementById("submission-status-tiles");
+const statusCheckHelp = document.getElementById("signing-status-help");
+const serverDocumentList = document.querySelector(".participant-document-list");
 const signDocumentsPanel = document.getElementById("sign-documents-panel");
 const instructionWindow = document.getElementById("user-instruction-window");
 document.querySelectorAll('[data-composite-document] a[href*="/download/"]').forEach(link => {
@@ -123,12 +125,6 @@ function buildAcceptanceStatusUrl(submissionId) {
 
 function isRejectedStatus(data) {
     return Boolean(data.is_rejected);
-}
-
-function hideElements(selector) {
-    document.querySelectorAll(selector).forEach((element) => {
-        element.classList.add("is-hidden");
-    });
 }
 
 function showElement(element) {
@@ -309,21 +305,6 @@ function showUserInstruction(data, submissionId) {
     showElement(instructionWindow);
 }
 
-function hideInitialSigningForm() {
-    hideElement(signDocumentsPanel);
-}
-
-function hideDeclarationStage() {
-    hideElements('[data-stage="declaration"]');
-    hideElements('[data-stage="declaration-upload"]');
-}
-
-function hideAgreementStage() {
-    hideElements('[data-stage="agreement"]');
-    hideElements('[data-stage="agreement-generate"]');
-    hideElements('[data-stage="agreement-upload"]');
-}
-
 function renderInstructionFragment(element, html) {
     // Instruction HTML is sanitized by the workflow instruction service before the API responds.
     element.innerHTML = html;
@@ -424,35 +405,6 @@ function renderSubmissionStatus(data) {
     });
 }
 
-function replaceDownloadedCard(trigger) {
-    const card = trigger.closest("[data-download-replace-card]");
-
-    if (!card) {
-        return;
-    }
-
-    const editUrl = trigger.dataset.editUrl;
-    const title = trigger.dataset.editTitle || "Edytuj";
-
-    if (!editUrl) {
-        return;
-    }
-
-    window.setTimeout(() => {
-        card.outerHTML = `
-            <div class="download-replaced-actions" data-stage="declaration">
-                <a class="btn-primary" href="${editUrl}">${title}</a>
-            </div>
-        `;
-    }, 250);
-}
-
-function bindDownloadReplacementCards() {
-    document.querySelectorAll("[data-download-replace-trigger]").forEach((trigger) => {
-        trigger.addEventListener("click", () => replaceDownloadedCard(trigger));
-    });
-}
-
 function getPdfFiles(dataTransfer) {
     return Array.from(dataTransfer.files || []).filter((file) => file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"));
 }
@@ -509,27 +461,6 @@ function bindUploadDropzones() {
     });
 }
 
-function applyProcessStageVisibility(data) {
-    if (isRejectedStatus(data)) {
-        hideDeclarationStage();
-        hideAgreementStage();
-        return;
-    }
-
-    const agreementIsCompleted = Boolean(data.agreement_stage_completed || data.is_final);
-    const declarationIsCompleted = agreementIsCompleted || Boolean(data.declaration_stage_completed);
-
-    if (declarationIsCompleted) {
-        hideDeclarationStage();
-    }
-
-    if (agreementIsCompleted) {
-        hideDeclarationStage();
-        hideAgreementStage();
-        hideInitialSigningForm();
-    }
-}
-
 function resetState() {
     if (statusBox) {
         statusBox.textContent = "";
@@ -541,7 +472,6 @@ function resetState() {
 
 function renderAccessLinkMessage() {
     hideElement(signDocumentsPanel);
-    hideElement(document.querySelector('.documents-instructions'));
     renderStatusTile({
         variant: "warning",
         icon: "i",
@@ -553,7 +483,7 @@ function renderAccessLinkMessage() {
 async function checkAcceptanceStatus() {
     const submissionId = submissionInput ? submissionInput.value.trim() : "";
 
-    resetState();
+    if (!serverDocumentList) resetState();
 
     const token = credentialForSubmission(submissionId).trim();
     if (!submissionId || !token || accessDenied) {
@@ -563,12 +493,15 @@ async function checkAcceptanceStatus() {
     if (participantAccessToken) participantAccessToken.value = token;
     showElement(signDocumentsPanel);
 
-    renderStatusTile({
-        variant: "warning",
-        icon: "…",
-        title: "Sprawdzanie statusu wniosku",
-        description: "Sprawdzamy, czy urzędnik zaakceptował Twój wniosek.",
-    });
+    if (!serverDocumentList) {
+        renderStatusTile({
+            variant: "warning",
+            icon: "…",
+            title: "Sprawdzanie statusu wniosku",
+            description: "Sprawdzamy, czy urzędnik zaakceptował Twój wniosek.",
+        });
+        showElement(statusCheckHelp);
+    }
 
     try {
         const headers = {Authorization: `Bearer ${token}`};
@@ -583,15 +516,9 @@ async function checkAcceptanceStatus() {
             catch (_) { /* Storage is optional; keep using the provided link credential. */ }
         }
 
-        renderSubmissionStatus(data);
+        if (!serverDocumentList || !data.authorized) renderSubmissionStatus(data);
         if (!data.authorized) return;
-        if (!data.agreement_blocked) showElement(document.querySelector('.documents-instructions'));
-        applyProcessStageVisibility(data);
         showUserInstruction(data, submissionId);
-        if (data.composite_document) {
-            hideElement(document.querySelector('.documents-instructions'));
-            return;
-        }
     } catch (error) {
         if (submissionInput.value.trim() !== submissionId) return;
         renderStatusTile({
@@ -600,6 +527,8 @@ async function checkAcceptanceStatus() {
             title: "Błąd sprawdzania statusu",
             description: "Spróbuj ponownie albo sprawdź połączenie z serwerem.",
         });
+    } finally {
+        if (submissionInput.value.trim() === submissionId) hideElement(statusCheckHelp);
     }
 }
 
@@ -716,7 +645,6 @@ function bindBulkAgreementUpload() {
     });
 }
 
-bindDownloadReplacementCards();
 bindUploadDropzones();
 bindBulkAgreementUpload();
 

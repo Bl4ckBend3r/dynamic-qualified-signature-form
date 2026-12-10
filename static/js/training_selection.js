@@ -1,7 +1,9 @@
 document.addEventListener("DOMContentLoaded", () => {
     document.querySelectorAll("[data-training-picker], [data-document-trainings]").forEach(scope => {
         const groupedInputs = [...scope.querySelectorAll('input[type="checkbox"][data-selection-group]')];
-        if (!groupedInputs.length) return;
+        const contractedGroups = [...scope.querySelectorAll("[data-contracted-selection-group]")]
+            .map(input => input.dataset.contractedSelectionGroup.trim().toLocaleLowerCase("pl-PL"))
+            .filter(Boolean);
 
         groupedInputs.forEach(input => {
             if (!input.dataset.trainingBaseDisabled) {
@@ -10,11 +12,11 @@ document.addEventListener("DOMContentLoaded", () => {
         });
 
         const updateSelectionGroups = () => {
-            const selectedGroups = new Set(
-                groupedInputs
-                    .filter(input => input.checked && input.dataset.selectionGroup.trim())
-                    .map(input => input.dataset.selectionGroup.trim().toLocaleLowerCase("pl-PL"))
-            );
+            const selectedGroups = new Set(contractedGroups);
+            groupedInputs.filter(input => input.checked).forEach(input => {
+                const group = input.dataset.selectionGroup.trim().toLocaleLowerCase("pl-PL");
+                if (group) selectedGroups.add(group);
+            });
 
             groupedInputs.forEach(input => {
                 const group = input.dataset.selectionGroup.trim().toLocaleLowerCase("pl-PL");
@@ -39,14 +41,11 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     });
 
-    const picker = document.querySelector("[data-training-picker]");
-    if (!picker) return;
-
+    document.querySelectorAll("[data-training-picker]").forEach(picker => {
     const inputs = [...picker.querySelectorAll("[data-training-price]")];
     const usedNode = picker.querySelector("[data-training-used]");
-    const pendingNode = picker.querySelector("[data-training-pending]");
     const remainingNode = picker.querySelector("[data-training-remaining]");
-    const remainingSelectionNode = picker.querySelector("[data-training-remaining-selection]");
+    const progress = picker.querySelector("[data-training-progress]");
     const alertNode = picker.querySelector("[data-training-limit-alert]");
     const submitButton = picker.querySelector("[data-training-submit]");
     const currency = picker.dataset.trainingCurrency || "PLN";
@@ -58,23 +57,27 @@ document.addEventListener("DOMContentLoaded", () => {
         useGrouping: "always",
     });
 
+    const selectedTotal = () => {
+        const selected = new Map();
+        inputs.forEach(input => {
+            if (input.type === "hidden" || input.checked) {
+                selected.set(input.value, Number(input.dataset.trainingPrice || 0));
+            }
+        });
+        return [...selected.values()].reduce((total, price) => total + price, 0);
+    };
+
     const update = () => {
-        const selected = inputs
-            .filter(input => input.checked)
-            .reduce((total, input) => total + Number(input.dataset.trainingPrice || 0), 0);
+        const selected = selectedTotal();
         const locked = Number(picker.dataset.trainingLockedTotal || 0);
-        const pending = Math.max(0, selected - locked);
         const exceeded = limit !== null && selected > limit;
 
         if (usedNode) usedNode.textContent = formatter.format(locked);
-        const totalNode = picker.querySelector('[data-training-total]');
-        if (totalNode) totalNode.textContent = formatter.format(selected);
-        if (pendingNode) pendingNode.textContent = formatter.format(pending);
         if (remainingNode && limit !== null) {
-            remainingNode.textContent = formatter.format(Math.max(0, limit - locked));
+            remainingNode.textContent = formatter.format(Math.max(0, limit - selected));
         }
-        if (remainingSelectionNode && limit !== null) {
-            remainingSelectionNode.textContent = formatter.format(Math.max(0, limit - selected));
+        if (progress && limit !== null) {
+            progress.value = Math.min(selected, Math.max(limit, 1));
         }
         if (alertNode) {
             alertNode.hidden = !exceeded;
@@ -84,20 +87,15 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         if (submitButton) {
             submitButton.disabled = exceeded;
-            submitButton.setAttribute("aria-disabled", exceeded ? "true" : "false");
         }
 
-        inputs.forEach(input => {
+        inputs.filter(input => input.type === "checkbox").forEach(input => {
             const card = input.closest("[data-training-card]");
             if (!card) return;
             card.classList.toggle("is-selected", input.checked);
             const status = card.querySelector("[data-training-status]");
-            if (status && input.dataset.trainingLocked !== "true") {
-                status.textContent = input.checked
-                    ? input.dataset.trainingDefaultStatus === "Dostępne"
-                        ? "Wybrane"
-                        : input.dataset.trainingDefaultStatus || "Wybrane"
-                    : "Dostępne";
+            if (status) {
+                status.textContent = input.checked ? "Wybrane" : input.dataset.trainingDefaultStatus || "Dostępne";
             }
         });
     };
@@ -105,9 +103,7 @@ document.addEventListener("DOMContentLoaded", () => {
     inputs.forEach(input => input.addEventListener("change", update));
     picker.addEventListener("submit", event => {
         if (limit === null) return;
-        const used = inputs
-            .filter(input => input.checked)
-            .reduce((total, input) => total + Number(input.dataset.trainingPrice || 0), 0);
+        const used = selectedTotal();
         if (used > limit) {
             event.preventDefault();
             update();
@@ -115,4 +111,5 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     });
     update();
+    });
 });

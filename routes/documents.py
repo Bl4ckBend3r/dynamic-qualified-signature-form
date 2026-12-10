@@ -1429,6 +1429,7 @@ def build_documents_to_sign_result(
         result["access_token"] = access_token
         result["training_picker"] = training_picker
         result["declaration_label"] = declaration_label
+        result["declaration_enabled"] = bool(declaration_config.get("enabled"))
         return result
 
     declaration = build_existing_declaration_result(services, submission, form_config)
@@ -1506,6 +1507,7 @@ def build_documents_to_sign_result(
     result["access_token"] = access_token
     result["training_picker"] = training_picker
     result["declaration_label"] = declaration_label
+    result["declaration_enabled"] = bool(declaration_config.get("enabled"))
     result["completed_document_files"] = completed_document_files
     result["form_slug"] = submission["form_slug"]
     training_field = get_training_selection_field(form_config)
@@ -1554,15 +1556,26 @@ def _version_gap_view(submission, submission_id):
         document = get_services().document_service.get_document_by_id(definition, item.get("document_id"))
         if not document or not document.get("enabled", True):
             continue
-        generated = next((file for file in files if file.get("document_id") == item["document_id"]
-                          and file.get("workflow_step_at_upload") == item["step_id"]
-                          and int(file.get("id") or 0) > int(item.get("minimum_file_id") or 0)
-                          and str(file.get("training_key") or "") == str(item.get("training_key") or "")
-                          and file.get("status") == "generated"), None)
+        generated = max((file for file in files if file.get("document_id") == item["document_id"]
+                         and file.get("workflow_step_at_upload") == item["step_id"]
+                         and int(file.get("id") or 0) > int(item.get("minimum_file_id") or 0)
+                         and str(file.get("training_key") or "") == str(item.get("training_key") or "")
+                         and file.get("status") == "generated"),
+                        key=lambda file: int(file.get("id") or 0), default=None)
         view.append({**item, "label": document.get("participant_label") or document.get("label") or item.get("label"),
                      "training_name": training_names.get(str(item.get("training_key") or ""), ""),
                      "generated_filename": generated["filename"] if generated else ""})
     return view
+
+
+def _with_participant_document_list(submission_id, result, version_gaps):
+    if result:
+        services = get_services()
+        view_service = services.document_service.document_view_service
+        result["document_list"] = view_service.build_participant_document_list(
+            result, version_gaps, services.submission_document_service.list_documents(submission_id))
+        result["display_status"] = view_service.participant_display_status(result, result["document_list"])
+    return result
 
 
 @bp.route("/do-podpisania", methods=["GET", "POST"])
@@ -1606,6 +1619,8 @@ def documents_to_sign():
 
             if result and result.get("document_step", {}).get("form_definition"):
                 return _render_document_fields(submission, result["document_step"], access_token), status_code
+            version_gaps = _version_gap_view(submission, submission_id)
+            result = _with_participant_document_list(submission_id, result, version_gaps)
             return render_template(
                 "documents_to_sign.html",
                 submission_id=submission_id,
@@ -1613,7 +1628,6 @@ def documents_to_sign():
                 result=result,
                 access_token=access_token,
                 submission=submission,
-                version_gap_documents=_version_gap_view(submission, submission_id),
             ), status_code
 
         return render_template(
@@ -1662,6 +1676,8 @@ def documents_to_sign():
 
     if result and result.get("document_step", {}).get("form_definition"):
         return _render_document_fields(submission, result["document_step"], access_token)
+    version_gaps = _version_gap_view(submission, submission_id)
+    result = _with_participant_document_list(submission_id, result, version_gaps)
     return render_template(
         "documents_to_sign.html",
         submission_id=submission_id,
@@ -1669,7 +1685,6 @@ def documents_to_sign():
         result=result,
         access_token=access_token,
         submission=submission,
-        version_gap_documents=_version_gap_view(submission, submission_id),
     )
 
 @bp.get("/downloads/pdfs/<slug>/<path:filename>")

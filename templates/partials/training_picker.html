@@ -1,192 +1,103 @@
-<section class="card training-picker">
-    <header class="card-header training-picker__header">
-        <div>
-            <span class="training-picker__eyebrow">Wybór w czasie naboru</span>
-            <h2>{{ field.get("label") or "Wybór szkoleń" }}</h2>
-            <p>Wniosek: <strong>{{ submission.submission_id }}</strong></p>
-        </div>
-        <span class="training-picker__recruitment {{ 'is-open' if selection_open else 'is-closed' }}">
-            Nabór {{ "otwarty" if selection_open else "zamknięty" }}
-        </span>
+<section class="training-picker" aria-labelledby="training-picker-title">
+    <header class="training-picker__header">
+        <h2 id="training-picker-title">{{ field.get('label') or 'Wybór szkoleń' }}</h2>
+        <span class="training-picker__recruitment {{ 'is-open' if selection_open else 'is-closed' }}">{{ 'Nabór otwarty' if selection_open else 'Wybór szkoleń jest zamknięty.' }}</span>
     </header>
+    {% if error %}<p class="training-picker__alert" role="alert">{{ error }}</p>{% endif %}
 
-    {% if not selection_open %}
-        <div class="training-picker__notice" role="status">
-            Wybór szkoleń jest zamknięty. Zapisane wybory pozostają widoczne, ale nie można ich zmieniać.
-        </div>
-    {% endif %}
-    {% if error %}
-        <div class="training-picker__alert" role="alert">{{ error }}</div>
-    {% endif %}
-
-    <form
-        method="post"
-        action="{{ action_url }}"
-        class="training-picker__form"
-        data-training-picker
-        data-training-limit="{{ summary.limit_total if summary.limit_total is not none else '' }}"
-        data-training-locked-total="{{ summary.limit_locked }}"
-        data-training-currency="{{ field.get('currency') or 'PLN' }}"
-        novalidate
-    >
+    <form method="post" action="{{ action_url }}" class="training-picker__form" data-training-picker
+          data-training-limit="{{ summary.limit_total if summary.limit_total is not none else '' }}"
+          data-training-locked-total="{{ summary.limit_locked }}"
+          data-training-currency="{{ field.get('currency') or 'PLN' }}" novalidate>
         <input type="hidden" name="csrf_token" value="{{ public_csrf_token() }}">
-        <section class="training-summary" aria-label="Podsumowanie limitu finansowania">
-            <div class="training-summary__item">
-                <span>Łączna wartość</span>
-                <strong data-training-total>{{ (summary.limit_locked + summary.limit_pending)|round(2) }} {{ field.get('currency') or 'PLN' }}</strong>
+        <section class="training-summary" aria-label="Podsumowanie finansowe">
+            <div class="training-summary__values">
+                <div><span>Limit</span><strong>{{ limit_total_formatted or 'Bez limitu' }}</strong></div>
+                <div><span>Wykorzystano</span><strong data-training-used>{{ limit_used_formatted }}</strong></div>
+                <div><span>Pozostało</span><strong data-training-remaining>{{ limit_remaining_after_selection_formatted or 'Bez limitu' }}</strong></div>
             </div>
-            <div class="training-summary__item">
-                <span>Limit finansowania</span>
-                <strong data-training-limit-label>{{ limit_total_formatted or "Bez limitu" }}</strong>
-            </div>
-            <div class="training-summary__item is-used">
-                <span>Zablokowane umowami</span>
-                <strong data-training-used>{{ limit_used_formatted }}</strong>
-            </div>
-            <div class="training-summary__item">
-                <span>Aktualnie wybrane, niepotwierdzone umową</span>
-                <strong data-training-pending>{{ limit_pending_formatted }}</strong>
-            </div>
-            <div class="training-summary__item is-remaining">
-                <span>Pozostało po zablokowanych</span>
-                <strong data-training-remaining>{{ limit_remaining_formatted or "Bez limitu" }}</strong>
-            </div>
-            <div class="training-summary__item is-remaining">
-                <span>Pozostało po aktualnym wyborze</span>
-                <strong data-training-remaining-selection>{{ limit_remaining_after_selection_formatted or "Bez limitu" }}</strong>
+            {% if summary.limit_total is not none %}
+                <label class="training-summary__progress-label" for="training-limit-progress">Limit po aktualnym wyborze</label>
+                <progress id="training-limit-progress" data-training-progress value="{{ summary.limit_locked + summary.limit_pending }}" max="{{ summary.limit_total if summary.limit_total > 0 else 1 }}">{{ summary.limit_locked + summary.limit_pending }}</progress>
+            {% endif %}
+        </section>
+        <p class="training-picker__limit-alert" data-training-limit-alert role="alert" tabindex="-1" hidden></p>
+
+        <section class="training-picker__section" aria-labelledby="available-training-title">
+            <h3 id="available-training-title">Dostępne szkolenia</h3>
+            <div class="training-card-list">
+                {% for training in available_trainings %}
+                    {% set is_selected = training.is_selected %}
+                    {% set unavailable = training.get('available_seats') == 0 and not is_selected %}
+                    {% set input_disabled = not selection_open or unavailable %}
+                    <article class="training-card{% if is_selected %} is-selected{% endif %}{% if unavailable %} is-unavailable{% endif %}" data-training-card>
+                        <div class="training-card__main">
+                            <h4>{{ training.name }}</h4>
+                            <p class="training-card__meta">
+                                {% if training.dates %}
+                                    {% for date in training.dates %}<span>{{ date.label }}{% if date.location %} · {{ date.location }}{% endif %}</span>{% if not loop.last %}<span aria-hidden="true">, </span>{% endif %}{% endfor %}
+                                {% else %}<span>Termin do ustalenia{% if training.location %} · {{ training.location }}{% endif %}</span>{% endif %}
+                                <span>Dostępne miejsca: {{ training.display_available_seats if training.display_available_seats is not none else 'brak danych' }}</span>
+                            </p>
+                            {% if training.is_low_availability %}<span class="training-badge is-warning">Mało miejsc</span>{% endif %}
+                            {% if training.has_no_dates %}<span class="training-badge is-warning">Brak terminów</span>{% endif %}
+                            <span class="training-badge is-participant" data-training-status>{{ training.participant_status_label }}</span>
+                            {% if training.description or training.admin_comment or training.low_seats_comment_visible %}
+                                <details class="training-card__more"><summary>Więcej informacji</summary>
+                                    {% if training.description %}<p>{{ training.description }}</p>{% endif %}
+                                    {% if training.admin_comment or training.low_seats_comment_visible %}<p>{{ training.admin_comment or training.low_seats_comment_visible }}</p>{% endif %}
+                                </details>
+                            {% endif %}
+                        </div>
+                        <strong class="training-card__price">{{ training.price_formatted }}</strong>
+                        <div class="training-card__action">
+                            {% if selection_open %}
+                                <label><input type="checkbox" name="{{ field.get('name') or 'selected_trainings' }}" value="{{ training.id }}"
+                                    data-training-price="{{ training.price or 0 }}" data-selection-group="{{ training.selection_group or '' }}"
+                                    data-training-base-disabled="{{ 'true' if input_disabled else 'false' }}"
+                                    data-training-default-status="Dostępne"
+                                    {% if is_selected %}checked{% endif %} {% if input_disabled %}disabled{% endif %}>
+                                    <span>Wybierz</span></label>
+                            {% elif is_selected %}<input type="hidden" value="{{ training.id }}" data-training-price="{{ training.price or 0 }}">{% endif %}
+                            {% if is_selected and input_disabled %}<input type="hidden" name="{{ field.get('name') or 'selected_trainings' }}" value="{{ training.id }}" data-training-price="{{ training.price or 0 }}">{% endif %}
+                        </div>
+                    </article>
+                {% else %}<p class="training-picker__empty">Brak szkoleń dostępnych do wyboru.</p>{% endfor %}
             </div>
         </section>
 
-        <div class="training-picker__limit-alert" data-training-limit-alert role="alert" tabindex="-1" hidden></div>
-
-        <div class="training-card-list">
-            {% for training in catalog %}
-                {% set is_selected = training.is_selected %}
-                {% set is_locked = training.is_locked %}
-                {% set unavailable = training.get('available_seats') == 0 and not is_selected %}
-                {% set input_disabled = is_locked or not selection_open or unavailable or not training.active %}
-                <article
-                    class="training-card{% if is_selected %} is-selected{% endif %}{% if is_locked %} is-locked{% endif %}{% if unavailable %} is-unavailable{% endif %}"
-                    data-training-card
-                >
-                    <div class="training-card__heading">
-                        <div>
-                            <div class="training-card__badges">
-                                <span class="training-badge {{ 'is-active' if training.active else 'is-inactive' }}">
-                                    {{ "Aktywne" if training.active else "Nieaktywne" }}
-                                </span>
-                                {% if training.is_low_availability %}
-                                    <span class="training-badge is-warning">Mało miejsc</span>
-                                {% endif %}
-                                {% if training.has_no_dates %}
-                                    <span class="training-badge is-warning">Brak terminów</span>
-                                {% endif %}
-                                <span class="training-badge is-participant" data-training-status>
-                                    {{ training.participant_status_label }}
-                                </span>
+        {% if contracted_trainings %}
+            <section class="training-picker__section" aria-labelledby="contracted-training-title">
+                <h3 id="contracted-training-title">Szkolenia z podpisaną umową</h3>
+                <div class="training-card-list">
+                    {% for training in contracted_trainings %}
+                        <article class="training-card training-card--contracted">
+                            <div class="training-card__main"><h4>{{ training.name }}</h4>
+                                <p class="training-card__meta">{% if training.dates %}{% for date in training.dates %}<span>{{ date.label }}{% if date.location %} · {{ date.location }}{% endif %}</span>{% endfor %}{% elif training.location %}<span>{{ training.location }}</span>{% endif %}<span>{{ training.participant_status_label }}</span></p>
                             </div>
-                            <h3>{{ training.name }}</h3>
-                        </div>
-                        <strong class="training-card__price">{{ training.price_formatted }}</strong>
-                    </div>
-
-                    {% if training.description %}
-                        <p class="training-card__description">{{ training.description }}</p>
-                    {% endif %}
-
-                    <div class="training-card__details">
-                        <section class="training-card__section">
-                            <h4>Terminy i lokalizacja</h4>
-                            {% if training.dates %}
-                                <ul class="training-card__schedule">
-                                    {% for date in training.dates %}
-                                        <li>
-                                            <strong>{{ date.label }}</strong>
-                                            {% if date.location %}<span>{{ date.location }}</span>{% endif %}
-                                            {% if date.description %}<small>{{ date.description }}</small>{% endif %}
-                                        </li>
-                                    {% endfor %}
-                                </ul>
-                            {% else %}
-                                <p>Brak zaplanowanych terminów.</p>
-                                {% if training.location %}<p>{{ training.location }}</p>{% endif %}
-                            {% endif %}
-                        </section>
-
-                        <section class="training-card__section">
-                            <h4>Miejsca</h4>
-                            <dl class="training-card__places">
-                                <div>
-                                    <dt>Dostępne</dt>
-                                    <dd>{{ training.display_available_seats if training.display_available_seats is not none else "Brak danych" }}</dd>
-                                </div>
-                                <div>
-                                    <dt>Zajęte</dt>
-                                    <dd>{{ training.display_occupied_seats }}</dd>
-                                </div>
-                                <div>
-                                    <dt>Limit</dt>
-                                    <dd>{{ training.capacity if training.capacity is not none else "Brak danych" }}</dd>
-                                </div>
-                            </dl>
-                        </section>
-                    </div>
-
-                    {% if training.admin_comment or training.low_seats_comment_visible %}
-                        <div class="training-card__comment">
-                            <strong>Komentarz administratora</strong>
-                            <p>{{ training.admin_comment or training.low_seats_comment_visible }}</p>
-                        </div>
-                    {% endif %}
-
-                    {% if is_locked %}
-                        <div class="training-card__lock">
-                            Podpisana umowa wgrana. To szkolenie zostało zablokowane i nie może zostać usunięte z wyboru.
-                        </div>
-                    {% endif %}
-
-                    <div class="training-card__action">
-                        <label>
-                            <input
-                                type="checkbox"
-                                name="{{ field.get('name') or 'selected_trainings' }}"
-                                value="{{ training.id }}"
-                                data-training-price="{{ training.price or 0 }}"
-                                data-selection-group="{{ training.selection_group or '' }}"
-                                data-training-base-disabled="{{ 'true' if input_disabled else 'false' }}"
-                                data-training-locked="{{ 'true' if is_locked else 'false' }}"
-                                data-training-default-status="{{ training.participant_status_label }}"
-                                {% if is_selected %}checked{% endif %}
-                                {% if input_disabled %}disabled{% endif %}
-                            >
-                            <span>
-                                {% if is_locked %}
-                                    Szkolenie zablokowane
-                                {% elif unavailable %}
-                                    Brak wolnych miejsc
-                                {% elif not training.active %}
-                                    Szkolenie nieaktywne
-                                {% else %}
-                                    Wybierz szkolenie
-                                {% endif %}
-                            </span>
-                        </label>
-                        {% if is_selected and input_disabled %}
-                            <input type="hidden" name="{{ field.get('name') or 'selected_trainings' }}" value="{{ training.id }}">
-                        {% endif %}
-                    </div>
-                </article>
-            {% else %}
-                <div class="training-picker__empty">Brak aktywnych szkoleń skonfigurowanych dla tego formularza.</div>
-            {% endfor %}
-        </div>
-
-        {% if selection_open %}
-            <div class="training-picker__submit-row">
-                <button type="submit" class="btn-primary training-picker__submit" data-training-submit>
-                    Zapisz wybór szkoleń
-                </button>
-            </div>
+                            <strong class="training-card__price">{{ training.price_formatted }}</strong>
+                            <span class="training-badge is-locked">Zablokowane</span>
+                            <input type="hidden" {% if training.selection_preserved %}name="{{ field.get('name') or 'selected_trainings' }}"{% endif %} value="{{ training.id }}" data-training-price="{{ training.price or 0 }}" data-contracted-selection-group="{{ training.selection_group or '' }}">
+                        </article>
+                    {% endfor %}
+                </div>
+            </section>
         {% endif %}
+
+        {% if historical_trainings %}
+            <details class="training-picker__history"><summary>Szkolenia historyczne ({{ historical_trainings|length }})</summary>
+                <div class="training-card-list">
+                    {% for training in historical_trainings %}
+                        <article class="training-card training-card--historical">
+                            <div class="training-card__main"><h4>{{ training.name }}</h4><p class="training-card__meta">{{ training.participant_status_label }}{% if training.dates %} · {% for date in training.dates %}{{ date.label }}{% if date.location %}, {{ date.location }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}{% elif training.location %} · {{ training.location }}{% endif %}</p></div>
+                            <strong class="training-card__price">{{ training.price_formatted }}</strong>
+                            {% if training.is_locked or training.selection_preserved %}<input type="hidden" {% if training.selection_preserved %}name="{{ field.get('name') or 'selected_trainings' }}"{% endif %} value="{{ training.id }}" data-training-price="{{ training.price or 0 }}">{% endif %}
+                        </article>
+                    {% endfor %}
+                </div>
+            </details>
+        {% endif %}
+
+        {% if selection_open %}<div class="training-picker__submit-row"><span>Zmiany zostaną zapisane po potwierdzeniu.</span><button type="submit" class="btn-primary training-picker__submit" data-training-submit>Zapisz wybór szkoleń</button></div>{% endif %}
     </form>
 </section>

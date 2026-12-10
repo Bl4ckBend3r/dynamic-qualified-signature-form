@@ -380,6 +380,7 @@ class SubmissionTrainingService:
                 catalog.append({**historical, "active": False})
 
         items = []
+        version_upgrade = bool((submission.data_json or {}).get("_form_version_upgrade"))
         for item in catalog:
             row = rows.get(item["id"])
             is_selected = bool(
@@ -403,6 +404,7 @@ class SubmissionTrainingService:
                     **item,
                     "is_selected": is_selected,
                     "is_locked": is_locked,
+                    "selection_preserved": bool(is_selected and (is_locked or not version_upgrade)),
                     "seat_occupied": seat_occupied,
                     "participant_status": status,
                     "participant_status_label": self.status_label(status, is_locked),
@@ -413,7 +415,19 @@ class SubmissionTrainingService:
                     ),
                 }
             )
-        return {"catalog": items, "summary": summary}
+        available_trainings = [item for item in items if item.get("active") and not item["is_locked"]]
+        contracted_trainings = [item for item in items if item.get("active") and item["is_locked"]]
+        historical_trainings = [item for item in items if not item.get("active")]
+        historical_ids = {item["id"] for item in historical_trainings}
+        for item in summary["history_items"]:
+            if item["id"] not in historical_ids and item["id"] not in catalog_ids and item.get("agreement_generated"):
+                historical_trainings.append({**item, "active": False, "is_selected": False,
+                                             "selection_preserved": False,
+                                             "participant_status_label": item["status_label"]})
+                historical_ids.add(item["id"])
+        return {"catalog": items, "available_trainings": available_trainings,
+                "contracted_trainings": contracted_trainings, "historical_trainings": historical_trainings,
+                "summary": summary}
 
     @staticmethod
     def status_label(status: str, is_locked: bool = False) -> str:
@@ -453,7 +467,7 @@ class SubmissionTrainingService:
             and (row.status in ACTIVE_STATUSES or row.is_locked)
         }
         version_upgrade = bool((submission.data_json or {}).get("_form_version_upgrade"))
-        if selected - set(catalog) - (set() if version_upgrade else historical):
+        if selected - set(catalog) - locked - (set() if version_upgrade else historical):
             raise TrainingSelectionError(
                 "Wybrano szkolenie, które nie jest już dostępne."
             )

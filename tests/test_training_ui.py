@@ -135,20 +135,24 @@ def test_declaration_template_contains_no_training_picker_ui():
     assert 'field.type == "training_selection"' not in template
 
 
-def test_public_training_picker_uses_full_training_cards():
+def test_public_training_picker_uses_compact_sections_and_summary():
     template = Path("templates/training_selection.html").read_text(encoding="utf-8") + Path("templates/partials/training_picker.html").read_text(encoding="utf-8")
     script = Path("static/js/training_selection.js").read_text(encoding="utf-8")
 
     assert "training-card-list" in template
     assert "training-card__price" in template
-    assert "Terminy i lokalizacja" in template
-    assert "Dostępne" in template
-    assert "Zajęte" in template
+    assert "available_trainings" in template
+    assert "contracted_trainings" in template
+    assert "historical_trainings" in template
     assert "Limit" in template
-    assert "Komentarz administratora" in template
-    assert "Mało miejsc" in template
-    assert "Brak terminów" in template
-    assert "Podpisana umowa wgrana. To szkolenie zostało zablokowane" in template
+    assert "Wykorzystano" in template
+    assert "Pozostało" in template
+    assert "data-training-progress" in template
+    assert "data-training-pending" not in template
+    assert "data-training-total" not in template
+    assert "type=\"checkbox\"" in template
+    assert "training-card--contracted" in template
+    assert "training-card--historical" in template
     assert "Zapisz wybór szkoleń" in template
     assert "training_selection.css" in template
     assert "training_selection.js" in template
@@ -161,14 +165,15 @@ def test_public_training_picker_uses_full_training_cards():
 
 def test_public_agreement_cards_render_actions_from_per_training_state():
     template = Path("templates/documents_to_sign.html").read_text(encoding="utf-8")
+    documents = Path("templates/_participant_document_list.html").read_text(encoding="utf-8")
+    agreements = Path("templates/_training_agreements_overview.html").read_text(encoding="utf-8")
 
-    assert "{{ agreement.state_title }}" in template
-    assert "{{ agreement.state_description }}" in template
-    assert "result.uploadable_training_agreements" in template
-    assert "agreement.beneficiary_uploaded" in template
-    assert "Pobierz wygenerowaną umowę PDF" in template
-    assert "Pobierz wgraną podpisaną umowę" in template
-    assert "Pobierz finalną umowę podpisaną przez urząd" in template
+    assert template.count('include "_participant_document_list.html"') == 1
+    assert "row.document_id == 'agreement'" in documents
+    assert "result.uploadable_training_agreements" in agreements
+    assert "file.upload_url" in documents
+    assert "row.download_url" in documents
+    assert "data-bulk-agreement-upload" in agreements
     assert "Możesz wygenerować umowę, podpisać ją i wgrać podpisany plik PDF." not in template
 
 
@@ -179,6 +184,7 @@ def test_training_picker_styles_are_wide_and_responsive():
     assert "grid-template-columns: minmax(0, 1fr)" in stylesheet
     assert ".training-picker__submit" in stylesheet
     assert "width: auto" in stylesheet
+    assert "position: sticky" in stylesheet
     assert "@media (max-width: 900px)" in stylesheet
     assert "@media (max-width: 640px)" in stylesheet
     assert "width: 100%" in stylesheet
@@ -296,8 +302,10 @@ def test_training_picker_script_updates_and_enforces_limit():
     template = Path("templates/training_selection.html").read_text(encoding="utf-8") + Path("templates/partials/training_picker.html").read_text(encoding="utf-8")
 
     assert "data-training-price" in script
-    assert "used > limit" in script
+    assert "selectedTotal();" in script
     assert "submitButton.disabled = exceeded" in script
+    assert "new Map()" in script
+    assert "progress.value" in script
     assert 'useGrouping: "always"' in script
     assert "Pozostało" not in script  # label stays in HTML, amount is updated in JS
     assert "Wybrane szkolenia przekraczają limit" in script
@@ -305,6 +313,39 @@ def test_training_picker_script_updates_and_enforces_limit():
     assert "5000" not in template
     assert "Excel" not in script
     assert "Excel" not in template
+
+
+def test_training_picker_finances_and_groups_ignore_history_in_browser():
+    playwright_api = pytest.importorskip("playwright.sync_api")
+    script = Path("static/js/training_selection.js").read_text(encoding="utf-8")
+    markup = """
+        <form data-training-picker data-training-limit="5000" data-training-locked-total="1000" data-training-currency="PLN">
+          <strong data-training-used></strong><strong data-training-remaining></strong>
+          <progress data-training-progress max="5000"></progress>
+          <p data-training-limit-alert hidden tabindex="-1"></p>
+          <input type="hidden" value="old" data-training-price="1000">
+          <article data-training-card><span data-training-status></span>
+            <input type="checkbox" value="new" data-training-price="2000" data-selection-group="shared" data-training-default-status="Dostępne">
+          </article>
+          <input type="checkbox" value="other" data-training-price="5000" data-selection-group="shared">
+          <button data-training-submit type="submit">Zapisz</button>
+        </form>
+    """
+    with playwright_api.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content(markup + f"<script>{script}</script>")
+        assert page.locator("[data-training-remaining]").evaluate("node => node.textContent.replace(/\\D/g, '')") == "400000"
+        page.locator('input[value="new"]').check()
+        assert page.locator("[data-training-remaining]").evaluate("node => node.textContent.replace(/\\D/g, '')") == "200000"
+        assert page.locator('input[value="other"]').is_disabled()
+        assert page.locator("[data-training-progress]").evaluate("node => node.value") == 3000
+        page.locator('input[value="new"]').uncheck()
+        assert page.locator('input[value="other"]').is_enabled()
+        page.locator('input[value="other"]').check()
+        assert page.locator("[data-training-submit]").is_disabled()
+        assert page.locator("[data-training-limit-alert]").is_visible()
+        browser.close()
 
 
 def test_status_training_picker_is_collapsed_with_accessible_toggle():

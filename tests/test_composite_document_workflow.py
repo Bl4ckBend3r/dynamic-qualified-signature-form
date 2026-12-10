@@ -611,19 +611,19 @@ def test_participant_stage_generated_and_own_pdf_bulk_flow(composite_env):
     assert "statement_a" in page.text and "statement_b" in page.text
     assert 'data-bulk-document-upload' not in page.text and 'data-document-upload' not in page.text
     assert 'Wgraj podpisane dokumenty' not in page.text
-    card_a = page.text.split('data-document-card="statement_a"', 1)[1].split('</article>', 1)[0]
-    card_b = page.text.split('data-document-card="statement_b"', 1)[1].split('</article>', 1)[0]
+    card_a = page.text.split('data-document-card="statement_a"', 1)[1].split('</li>', 1)[0]
+    card_b = page.text.split('data-document-card="statement_b"', 1)[1].split('</li>', 1)[0]
 
-    assert 'Pobierz dokument' in card_a
+    assert 'Pobierz PDF' in card_a
     assert 'Wygeneruj dokument' not in card_a
     assert 'name="document_ids" value="statement_a"' in " ".join(card_a.split())
     assert 'name="document_files"' in card_a
     assert '<select' not in card_a
-    assert 'Wgraj podpisany dokument (PDF)' in card_a
+    assert 'Podpisany PDF' in card_a
     assert 'name="document_ids" value="statement_b"' in " ".join(card_b.split())
     assert 'name="document_files"' in card_b
     assert '<select' not in card_b
-    assert 'Wgraj podpisany dokument (PDF)' in card_b
+    assert 'Podpisany PDF' in card_b
     csrf = page.text.split('name="csrf_token" value="')[1].split('"')[0]
     generate_url = f"/document-steps/{row['form_slug']}/{env.public_id}/paper/generate/statement_a?token={row['access_token']}"
     # When: the first document is generated and downloaded.
@@ -633,13 +633,13 @@ def test_participant_stage_generated_and_own_pdf_bulk_flow(composite_env):
     assert client.get(f"/document-steps/{row['form_slug']}/{env.public_id}/paper/download/{generated['filename']}?token={row['access_token']}").status_code == 200
     assert env.row()["workflow_step"] == "paper"
     generated_page = client.get(f"/do-podpisania?submission_id={env.public_id}&token={row['access_token']}")
-    first_card = generated_page.text.split('data-document-card="statement_a"', 1)[1].split('</article>', 1)[0]
+    first_card = generated_page.text.split('data-document-card="statement_a"', 1)[1].split('</li>', 1)[0]
     assert 'name="document_ids" value="statement_a"' in " ".join(first_card.split())
     assert 'name="document_files"' in first_card
     assert '<select' not in first_card
     assert "Oświadczenie uczestnika" in first_card
     assert "Oświadczenie A" not in first_card
-    assert first_card.index('Pobierz dokument') < first_card.index('Wgraj podpisany dokument (PDF)')
+    assert 'Pobierz PDF' in first_card and 'Podpisany PDF' in first_card
     assert env.document.view(env.row(), env.definition, signer="office")["files"][0]["label"] == "Oświadczenie uczestnika"
     bulk_url = f"/document-steps/{row['form_slug']}/{env.public_id}/paper/bulk-upload?token={row['access_token']}"
     without_csrf = client.post(bulk_url, data={"access_token": row["access_token"],
@@ -737,25 +737,18 @@ def test_document_cards_fit_mobile_and_both_themes(composite_env, tmp_path):
             page.locator("html").evaluate("(element, value) => element.setAttribute('data-theme', value)", theme)
             for width in (390, 1280):
                 page.set_viewport_size({"width": width, "height": 900})
-                cards = page.locator(".document-stage-file")
+                cards = page.locator(".participant-document")
                 assert cards.count() == 2
                 for card in cards.all():
                     layout = card.evaluate("""element => {
                         const style = getComputedStyle(element);
                         const bounds = element.getBoundingClientRect();
-                        const download = element.querySelector('.document-stage-file__download');
-                        const upload = element.querySelector('.document-stage-file__upload');
-                        return {border: style.borderTopWidth, radius: style.borderTopLeftRadius,
-                            padding: style.paddingLeft, background: style.backgroundColor,
+                        return {border: style.borderBottomWidth, padding: style.paddingTop,
                             left: bounds.left, right: bounds.right,
-                            downloadBottom: download?.getBoundingClientRect().bottom,
-                            uploadTop: upload?.getBoundingClientRect().top,
                             overflow: element.scrollWidth > element.clientWidth};
                     }""")
-                    assert layout["border"] != "0px" and layout["radius"] != "0px"
-                    assert layout["padding"] != "0px" and layout["background"] != "rgba(0, 0, 0, 0)"
+                    assert layout["border"] != "0px" and layout["padding"] != "0px"
                     assert layout["left"] >= 0 and layout["right"] <= width
-                    assert layout["downloadBottom"] <= layout["uploadTop"]
                     assert not layout["overflow"]
                 page.screenshot(path=str(tmp_path / f"document-cards-{theme}-{width}.png"), full_page=True)
         browser.close()

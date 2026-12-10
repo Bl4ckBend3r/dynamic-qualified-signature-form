@@ -89,7 +89,8 @@ def test_closed_after_render_rejects_post_and_keeps_readonly_selection(picker_en
     page = env.client.get(env.status_url)
     assert "Wybór szkoleń jest zamknięty." in page.text
     doc = html.fromstring(page.text)
-    assert doc.xpath('//input[@value="course-a" and @checked and @disabled]')
+    assert not doc.xpath('//input[@type="checkbox" and @value="course-a"]')
+    assert doc.xpath('//input[@type="hidden" and @value="course-a" and @data-training-price]')
     assert not doc.xpath('//button[@data-training-submit]')
 
 
@@ -162,7 +163,29 @@ def test_locked_training_and_signed_history_survive_other_changes(picker_env, st
         assert file.status == "signed"
         assert db.query(SubmissionTraining).filter_by(training_id="course-a").one().status == status
     doc = html.fromstring(env.client.get(env.status_url).text)
-    assert doc.xpath('//input[@type="checkbox" and @value="course-a" and @disabled]')
+    assert not doc.xpath('//input[@type="checkbox" and @value="course-a"]')
+    assert doc.xpath('//input[@type="hidden" and @value="course-a" and @data-training-price]')
+
+
+def test_inactive_contracted_training_is_rendered_only_in_history(picker_env):
+    env = picker_env
+    assert env.unlock()
+    with env.repo.session_factory() as db:
+        row = db.query(SubmissionTraining).filter_by(training_id="course-a").one()
+        row.status = "agreement_signed_by_office"
+        row.is_locked = True
+        form = db.get(Form, env.form_id)
+        definition = deepcopy(form.definition_json)
+        definition["documents"][0]["fields"][1]["catalog"][0]["active"] = False
+        form.definition_json = definition
+        db.commit()
+
+    page = html.fromstring(env.client.get(env.status_url).text)
+    history = page.xpath('//details[contains(@class, "training-picker__history")]')
+    assert len(history) == 1
+    assert len(history[0].xpath('.//input[@type="hidden" and @value="course-a" and @data-training-price]')) == 1
+    assert not page.xpath('//input[@type="checkbox" and @value="course-a"]')
+    assert page.xpath('//input[@type="checkbox" and @value="course-b"]')
 
 
 def test_access_and_csrf(picker_env):
@@ -274,7 +297,7 @@ def test_composite_agreement_generates_only_new_training_and_keeps_both_download
     pending_page = html.fromstring(env.client.get(env.status_url).text)
     assert pending_page.xpath('//a[contains(@href, "/agreement/download/")]')
     generate_form = pending_page.xpath('//form[contains(@action, "/agreement/generate/agreement")]')
-    assert generate_form and "Wygeneruj umowę" in generate_form[0].text_content()
+    assert generate_form and "Wygeneruj dokument" in generate_form[0].text_content()
 
     # When the participant generates again, only B is rendered and both PDFs stay available.
     assert env.client.post(generate_form[0].action, data={"csrf_token": env.csrf, "access_token": token}).status_code == 302
@@ -361,7 +384,8 @@ def test_completed_workflow_reopens_contract_for_new_training_with_old_course_un
     page = html.fromstring(env.client.get(env.status_url).text)
     with env.repo.session_factory() as db:
         assert {file.id for file in db.query(SubmissionFile).filter_by(training_key="course-a").all()} == set(old_files)
-    assert page.xpath('//input[@value="course-a" and @checked and @disabled]')
+    assert not page.xpath('//input[@type="checkbox" and @value="course-a"]')
+    assert page.xpath('//input[@type="hidden" and @value="course-a" and @data-training-price]')
     assert env.post(["course-a", "course-b"]).status_code == 302
     assert env.row()["workflow_step"] == "contracts"
     with env.repo.session_factory() as db:
@@ -420,7 +444,7 @@ def test_removed_current_catalog_id_and_disabled_configuration_rejected(picker_e
         db.commit()
     assert env.post(["course-a"]).status_code == 409
     doc = html.fromstring(env.client.get(env.status_url).text)
-    assert doc.xpath('//input[@type="checkbox" and @value="course-a" and @checked and @disabled]')
+    assert doc.xpath('//input[@type="hidden" and @value="course-a" and @data-training-price]')
 
 
 def test_unselection_after_declaration_signature_keeps_row_history(picker_env):

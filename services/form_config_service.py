@@ -11,6 +11,22 @@ from services.qualification_condition_service import QualificationConditionServi
 
 logger = logging.getLogger(__name__)
 
+FORM_LOGO_WIDTH_MIN = 50
+FORM_LOGO_WIDTH_MAX = 1200
+
+
+def parse_form_logo_width(value: object) -> int | None:
+    """Return a safe pixel width; None keeps the legacy logo size."""
+    if value is None or value == "":
+        return None
+    raw = str(value).strip()
+    if isinstance(value, bool) or not raw.isascii() or not raw.isdecimal():
+        raise ValueError("Szerokość logo musi być liczbą całkowitą od 50 do 1200 px.")
+    width = int(raw)
+    if not FORM_LOGO_WIDTH_MIN <= width <= FORM_LOGO_WIDTH_MAX:
+        raise ValueError("Szerokość logo musi mieć wartość od 50 do 1200 px.")
+    return width
+
 TRIGGER_DESCRIPTIONS = {
     "application_submitted": "Uruchamiany po wysłaniu formularza przez użytkownika.",
     "officer_accepted": "Uruchamiany po zaakceptowaniu wniosku przez urzędnika.",
@@ -29,6 +45,11 @@ TRIGGER_DESCRIPTIONS = {
 class FormConfigService:
     def normalize_form_config(self, raw_config: dict) -> dict:
         config = deepcopy(raw_config or {})
+        if "logo_width_px" in config:
+            try:
+                config["logo_width_px"] = parse_form_logo_width(config["logo_width_px"])
+            except ValueError:
+                pass  # The validator reports malformed saved/imported values.
         if "description" in config:
             config["description"] = sanitize_form_description_html(config["description"])
         config["fields"] = self.normalize_fields_config(config.get("fields") or [])

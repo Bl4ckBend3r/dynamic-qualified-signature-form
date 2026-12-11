@@ -4271,6 +4271,32 @@ def test_form_edit_saves_logo_alignment(admin_app, admin_client):
         assert db.get(Form, form_id).logo_alignment == "right"
 
 
+def test_form_edit_saves_validates_and_resets_logo_width(admin_app, admin_client):
+    create_user(admin_app)
+    form_id = create_form(admin_app, slug="logo_width_form", name="Logo Width")
+    login(admin_client)
+    url = f"/admin/forms/{form_id}/edit?tab=appearance"
+    page = admin_client.get(url).get_data(as_text=True)
+    token = page.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    assert 'name="logo_width_px"' in page
+    assert "Przywróć domyślny rozmiar" in page
+    payload = {"csrf_token": token, "active_tab": "appearance", "name": "Logo Width",
+               "slug": "logo_width_form", "title": "Logo Width", "logo_width_px": "720"}
+    assert admin_client.post(url, data=payload).status_code == 302
+    factory = create_session_factory(admin_app.config["DATABASE_URL"])
+    with factory() as db:
+        assert db.get(Form, form_id).definition_json["logo_width_px"] == 720
+    for invalid in ("49", "1201", "12.5"):
+        response = admin_client.post(url, data={**payload, "logo_width_px": invalid})
+        assert response.status_code == 400
+        assert "Szerokość logo" in response.get_data(as_text=True)
+    with factory() as db:
+        assert db.get(Form, form_id).definition_json["logo_width_px"] == 720
+    assert admin_client.post(url, data={**payload, "logo_width_px": ""}).status_code == 302
+    with factory() as db:
+        assert db.get(Form, form_id).definition_json["logo_width_px"] is None
+
+
 def test_form_description_editor_persists_and_renders_in_preview(admin_app, admin_client):
     create_user(admin_app)
     form_id = create_form(admin_app, slug="rich_description", name="Opis")

@@ -133,6 +133,24 @@ def test_system_mail_setting_is_frozen_per_form_version(tmp_path):
         assert draft.definition_json["system_mail_disabled"] is False
 
 
+def test_form_logo_width_is_frozen_per_version(tmp_path):
+    _, factory = _database(tmp_path)
+    service = FormVersionService()
+    with factory() as db:
+        form = _form_with_field(db, slug="logo-width-versions")
+        form.definition_json = {**form.definition_json, "logo_width_px": 480}
+        published = service.create_initial_version(db, form, actor_id=None, status=FORM_VERSION_PUBLISHED)
+        assert published.definition_json["_form_metadata"]["logo_width_px"] == 480
+        draft = service.clone_to_draft(db, form, published, actor_id=None)
+        updated = deepcopy(draft.definition_json)
+        updated["logo_width_px"] = 960
+        service.update_definition(draft, updated)
+        service.publish(db, form, draft, actor_id=None, synchronize_submissions=False)
+        assert published.definition_json["logo_width_px"] == 480
+        assert draft.definition_json["logo_width_px"] == 960
+        assert draft.definition_json["_form_metadata"]["logo_width_px"] == 960
+
+
 def test_form_description_survives_version_snapshot_and_json_export(tmp_path):
     _url, Session = _database(tmp_path)
     description = '<p class="form-description-align-center"><strong>Opis</strong></p><ol><li>Etap</li></ol>'

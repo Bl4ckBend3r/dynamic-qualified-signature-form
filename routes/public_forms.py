@@ -24,6 +24,7 @@ from services.process_service import ProcessStatus
 from services.contact_page_service import ensure_contact_defaults, normalized_phones
 from services.site_document_service import SERVICE_DOCUMENT_TYPES
 from services.nextcloud_storage import NextcloudStorageError
+from services.form_config_service import parse_form_logo_width
 
 from services.form_access_service import verify_share_token
 from routes.participant_access import require_participant_submission_access
@@ -1489,6 +1490,11 @@ def version_to_public_form(db, form: Form, version: FormVersion) -> tuple[dict, 
     definition["logo_alignment"] = normalize_logo_alignment(
         str(metadata.get("logo_alignment") or definition.get("logo_alignment") or "left")
     )
+    try:
+        definition["logo_width_px"] = parse_form_logo_width(
+            metadata.get("logo_width_px", definition.get("logo_width_px")))
+    except ValueError:
+        definition["logo_width_px"] = None
     normalized = normalize_form_definition(definition)
     return form_to_public_meta(form, definition=normalized, logo=logo), normalized
 
@@ -1529,6 +1535,10 @@ def form_to_definition(form: Form, fields: list[FormField]) -> dict:
     definition["label_background"] = form.label_background
     definition["regulation_url"] = url_for("public_forms.form_regulation_file", slug=form.slug) if form.regulation else ""
     definition["logo_alignment"] = logo_alignment
+    try:
+        definition["logo_width_px"] = parse_form_logo_width(definition.get("logo_width_px"))
+    except ValueError:
+        definition["logo_width_px"] = None
     return normalize_form_definition(definition)
 
 

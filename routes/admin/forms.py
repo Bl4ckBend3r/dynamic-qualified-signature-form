@@ -979,7 +979,8 @@ def form_edit(form_id: int):
                     or (updated_definition.get("system_mail_disabled") is True)
                     != (current_definition.get("system_mail_disabled") is True)
                 )
-                if mail_settings_changed and not current_app.extensions["services"].permission_service.has_permission(
+                appearance_changed = updated_definition.get("logo_width_px") != current_definition.get("logo_width_px")
+                if (mail_settings_changed or appearance_changed) and not current_app.extensions["services"].permission_service.has_permission(
                     db, g.admin_user, "can_edit_form", form=form,
                 ):
                     abort(403)
@@ -2553,6 +2554,8 @@ def _normalize_form_editor_tab(value: str | None, role: str) -> str:
 
 def _tab_for_form_error(errors: list[str], fallback: str, form_data) -> str:
     text = " ".join(errors).lower()
+    if "szerokość logo" in text:
+        return "appearance"
     if (
         form_data.get("workflow_use_advanced_json") == "on"
         or form_data.get("use_form_definition_json") == "on"

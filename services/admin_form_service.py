@@ -24,7 +24,7 @@ from form_loader import (
 )
 from models import Form, FormField
 from services.documents.declaration_flow_service import training_section_insert_index
-from services.form_config_service import FormConfigService
+from services.form_config_service import FormConfigService, parse_form_logo_width
 from services.field_availability_service import FieldAvailabilityService
 from services.qualification_condition_service import QualificationConditionService
 from services.training_catalog_service import TrainingCatalogService
@@ -590,6 +590,8 @@ def build_form_definition_from_admin_form(
         definition["qualification_conditions"] = qualification_config
     definition = apply_training_selection_from_admin_form(definition, form_data)
     definition = normalize_admin_form_definition(definition)
+    if "logo_width_px" in form_data:
+        definition["logo_width_px"] = parse_form_logo_width(form_data.get("logo_width_px"))
     if form_data.get("new_submission_notification_present") == "1":
         definition["system_mail_disabled"] = form_data.get("system_mail_disabled") == "on"
     if form_data.get("new_submission_notification_present") == "1":

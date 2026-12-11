@@ -29,10 +29,12 @@ endblock %} {% block extra_js %}
     <h2>{{ form_definition.title }}</h2>
 
     {% if form_definition.logo_url %}
+    {% set logo_width = form_definition.logo_width_px|default(None) %}
+    {% set logo_width_valid = logo_width is number and logo_width >= 50 and logo_width <= 1200 %}
     <div
       class="form-logo-row form-logo-row--{{ form_definition.logo_alignment or 'left' }}"
     >
-      <img class="form-logo" src="{{ form_definition.logo_url }}" alt="" />
+      <img class="form-logo{% if logo_width_valid %} form-logo--custom{% endif %}" src="{{ form_definition.logo_url }}" alt=""{% if logo_width_valid %} style="--form-logo-max-width: {{ logo_width }}px"{% endif %} />
     </div>
     {% endif %} {% if form_definition.project_logo_url %}
     <div class="form-project-logo-row">

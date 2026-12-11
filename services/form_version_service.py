@@ -180,6 +180,7 @@ class FormVersionService:
         definition["label_color"] = form.label_color
         definition["label_background"] = form.label_background
         definition["logo_alignment"] = form.logo_alignment
+        definition["logo_width_px"] = (form.definition_json or {}).get("logo_width_px")
         definition["project_logo_id"] = form.project_logo_id
         definition["_form_metadata"] = {
             "name": form.name,
@@ -194,6 +195,7 @@ class FormVersionService:
             "logo_id": form.logo_id,
             "project_logo_id": form.project_logo_id,
             "logo_alignment": form.logo_alignment,
+            "logo_width_px": definition["logo_width_px"],
         }
         return definition
 
@@ -259,6 +261,7 @@ class FormVersionService:
         form.logo_id = metadata.get("logo_id")
         form.project_logo_id = metadata.get("project_logo_id")
         form.logo_alignment = str(snapshot_value("logo_alignment", "left") or "left")
+        snapshot["logo_width_px"] = snapshot_value("logo_width_px", None)
         form.definition_json = snapshot
         sync_form_fields(db, form, snapshot)
         db.flush()
@@ -476,6 +479,9 @@ class FormVersionService:
             raise FormVersionValidationError(errors)
 
         definition = deepcopy(version.definition_json or {})
+        metadata = dict(definition.get("_form_metadata") or {})
+        metadata["logo_width_px"] = definition.get("logo_width_px")
+        definition["_form_metadata"] = metadata
         definition["mail_footer"] = self.snapshot_mail_footer(db, form.id)
         version.definition_json = definition
 

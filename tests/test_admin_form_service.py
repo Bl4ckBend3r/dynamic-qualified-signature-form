@@ -57,6 +57,20 @@ def test_form_description_json_round_trip_and_html_safety():
         assert sanitize_form_description_html(aligned) == aligned
 
 
+def test_form_logo_width_round_trip_reset_and_backend_limits():
+    original = normalize_admin_form_definition({"title": "Wniosek", "fields": []})
+    assert original.get("logo_width_px") is None
+    configured = build_form_definition_from_admin_form(original, {"logo_width_px": "720"})
+    assert configured["logo_width_px"] == 720
+    assert normalize_admin_form_definition({**configured, "logo_width_px": "720"})["logo_width_px"] == 720
+    assert build_form_definition_from_admin_form(configured, {"logo_width_px": ""})["logo_width_px"] is None
+    for value in ("49", "1201", "12.5", "1e3", "invalid"):
+        with pytest.raises(ValueError, match="Szerokość logo"):
+            build_form_definition_from_admin_form(original, {"logo_width_px": value})
+        assert any("Szerokość logo" in error for error in validate_admin_form_config(
+            {**original, "logo_width_px": value}))
+
+
 def test_new_submission_notification_admin_round_trip_and_validation():
     original = normalize_admin_form_definition({"title": "Wniosek", "fields": []})
     assert original["new_submission_notification"] == {

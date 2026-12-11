@@ -6,7 +6,7 @@ from pathlib import Path
 
 from form_loader import EMAIL_REGEX, SUPPORTED_FIELD_STAGES, SUPPORTED_FIELD_TYPES
 from services.field_availability_service import FieldAvailabilityService
-from services.form_config_service import TRIGGER_DESCRIPTIONS
+from services.form_config_service import TRIGGER_DESCRIPTIONS, parse_form_logo_width
 from services.qualification_condition_service import QualificationConditionService
 from services.workflow_config_service import WorkflowConfigValidator, is_workflow_step_active, is_participant_stage
 from services.upload_validation import SAFE_ATTACHMENT_EXTENSIONS, SAFE_ATTACHMENT_MIME_TYPES
@@ -38,6 +38,10 @@ class FormConfigValidator:
         errors: list[str] = []
         if not str(form_config.get("title") or "").strip():
             errors.append("title is required")
+        try:
+            parse_form_logo_width(form_config.get("logo_width_px"))
+        except ValueError as exc:
+            errors.append(str(exc))
         if not isinstance(form_config.get("fields"), list):
             errors.append("fields must be a list")
         else:

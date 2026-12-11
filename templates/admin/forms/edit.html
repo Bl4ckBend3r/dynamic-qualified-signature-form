@@ -680,6 +680,8 @@
     </section>
 
     <section class="admin-form-tab-panel" id="form-tab-appearance" role="tabpanel" data-form-tab-panel="appearance" {% if active_tab != 'appearance' %}hidden{% endif %}>
+        {% set form_logo_width = form.workflow_editor_definition.get('logo_width_px') %}
+        {% set logo_width_valid = form_logo_width is number and form_logo_width >= 50 and form_logo_width <= 1200 %}
         <div class="admin-section-heading"><div><h2>Logo i wygląd</h2><p>Dostosuj oznaczenie i nagłówek publicznego formularza.</p></div></div>
         <div class="admin-form-grid">
         <label><span>Wariant etykiety</span><input name="label_variant" value="{{ form.label_variant }}"></label>
@@ -713,8 +715,13 @@
             </select>
         </label>
         </div>
+        <div class="admin-form-logo-size" data-form-logo-size>
+            <label><span>Maksymalna szerokość logo</span><input type="range" min="50" max="1200" step="1" value="{{ form_logo_width if logo_width_valid else 180 }}" data-logo-width-range></label>
+            <label><span>Szerokość (px)</span><input type="number" name="logo_width_px" min="50" max="1200" step="1" value="{{ form_logo_width if logo_width_valid else '' }}" placeholder="Domyślny" data-logo-width-number></label>
+            <div class="admin-form-logo-size__actions"><button class="admin-button-secondary" type="button" data-logo-width-reset>Przywróć domyślny rozmiar</button><span data-logo-width-status aria-live="polite">{{ (form_logo_width|string ~ ' px') if logo_width_valid else 'Domyślnie: wysokość do 84 px' }}</span></div>
+        </div>
         <div class="admin-form-header-preview" data-form-header-preview>
-            <div class="admin-form-header-logo admin-align-{{ form.logo_alignment or 'left' }}" data-header-logo-wrap>{% if form.logo_id %}<img class="admin-form-header-logo__image" src="{{ url_for('admin.logo_asset', logo_id=form.logo_id) }}" alt="Podgląd logo" data-header-logo>{% else %}<img class="admin-form-header-logo__image" alt="Podgląd logo" data-header-logo hidden>{% endif %}</div>
+            <div class="form-logo-row form-logo-row--{{ form.logo_alignment or 'left' }}" data-header-logo-wrap>{% if form.logo_id %}<img class="form-logo{% if logo_width_valid %} form-logo--custom{% endif %}" src="{{ url_for('admin.logo_asset', logo_id=form.logo_id) }}" alt="Podgląd logo" data-header-logo{% if logo_width_valid %} style="--form-logo-max-width: {{ form_logo_width }}px"{% endif %}>{% else %}<img class="form-logo" alt="Podgląd logo" data-header-logo hidden>{% endif %}</div>
             <div class="admin-form-header-logo admin-align-center" data-project-logo-wrap>{% if form.project_logo_id %}<img class="admin-form-header-logo__image" src="{{ url_for('admin.logo_asset', logo_id=form.project_logo_id) }}" alt="Podgląd logo projektu" data-project-logo>{% else %}<img class="admin-form-header-logo__image" alt="Podgląd logo projektu" data-project-logo hidden>{% endif %}</div>
             <span class="admin-form-header-preview__label" data-header-label>{{ form.label_text or 'Etykieta formularza' }}</span>
             <h3 data-header-title>{{ form.title or form.name }}</h3>
@@ -1765,6 +1772,9 @@ mailMode?.addEventListener("change", syncMailSettingsVisibility);
 syncMailSettingsVisibility();
 
 const headerPreview = document.querySelector("[data-form-header-preview]");
+const logoWidthRange = document.querySelector("[data-logo-width-range]");
+const logoWidthNumber = document.querySelector("[data-logo-width-number]");
+const logoWidthStatus = document.querySelector("[data-logo-width-status]");
 function refreshHeaderPreview() {
     if (!headerPreview) return;
     const label = headerPreview.querySelector("[data-header-label]");
@@ -1782,10 +1792,40 @@ function refreshHeaderPreview() {
     if (title) title.textContent = document.querySelector("[data-header-title-input]")?.value || document.querySelector('[name="name"]')?.value || "Tytuł formularza";
     const logoUrl = logoSelect?.selectedOptions[0]?.dataset.logoUrl || "";
     if (logo) { logo.src = logoUrl; logo.hidden = !logoUrl; }
+    const rawWidth = logoWidthNumber?.value.trim() || "";
+    const width = /^\d+$/.test(rawWidth) ? Number(rawWidth) : null;
+    const validWidth = width !== null && width >= 50 && width <= 1200;
+    if (logo) {
+        logo.classList.toggle("form-logo--custom", validWidth);
+        if (validWidth) logo.style.setProperty("--form-logo-max-width", `${width}px`);
+        else logo.style.removeProperty("--form-logo-max-width");
+    }
+    if (logoWidthStatus) logoWidthStatus.textContent = !rawWidth
+        ? "Domyślnie: wysokość do 84 px"
+        : validWidth ? `${width} px` : "Wpisz szerokość od 50 do 1200 px";
     const projectLogoUrl = projectLogoSelect?.selectedOptions[0]?.dataset.logoUrl || "";
     if (projectLogo) { projectLogo.src = projectLogoUrl; projectLogo.hidden = !projectLogoUrl; }
-    if (logoWrap) logoWrap.style.textAlign = document.querySelector("[data-header-logo-alignment]")?.value || "left";
+    if (logoWrap) {
+        logoWrap.classList.remove("form-logo-row--left", "form-logo-row--center", "form-logo-row--right");
+        logoWrap.classList.add(`form-logo-row--${document.querySelector("[data-header-logo-alignment]")?.value || "left"}`);
+    }
 }
+logoWidthRange?.addEventListener("input", () => {
+    if (logoWidthNumber) logoWidthNumber.value = logoWidthRange.value;
+    refreshHeaderPreview();
+});
+logoWidthNumber?.addEventListener("input", () => {
+    const width = Number(logoWidthNumber.value);
+    if (logoWidthRange && Number.isInteger(width) && width >= 50 && width <= 1200) logoWidthRange.value = String(width);
+    refreshHeaderPreview();
+});
+document.querySelector("[data-logo-width-reset]")?.addEventListener("click", () => {
+    if (logoWidthNumber) {
+        logoWidthNumber.value = "";
+        logoWidthNumber.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if (logoWidthRange) logoWidthRange.value = "180";
+});
 [
     "[data-header-label-input]", "[data-header-label-color]", "[data-header-label-background]",
     "[data-header-title-input]", '[name="name"]', '[name="logo_id"]', '[name="project_logo_id"]', "[data-header-logo-alignment]",

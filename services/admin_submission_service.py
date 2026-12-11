@@ -543,6 +543,18 @@ TECHNICAL_FIELDS = {
     "updated_at",
 }
 
+# These values describe the submission process, not answers to form fields.
+SYSTEM_DETAIL_FIELDS = set(STATUS_DEFAULTS) | {
+    "submission_id", "form_name", "created_at", "declaration_required",
+    "agreement_required", "correction_required",
+}
+SYSTEM_METADATA_FIELDS = SYSTEM_DETAIL_FIELDS | TECHNICAL_FIELDS | {
+    "form_slug", "form_version_id", "deleted_at", "deleted_by_user_id",
+    "assigned_to_user_id", "assigned_at", "assigned_by_user_id", "priority", "due_at",
+    "correction_message", "correction_fields", "correction_requested_at",
+    "correction_completed_at", "agreement_generated_at",
+}
+
 BUILTIN_SENSITIVE_FIELDS = {
     "imiona", "nazwisko", "obywatelstwo", "wyksztalcenie",
     "pesel", "data_urodzenia", "miejsce_urodzenia", "plec", "wiek",
@@ -590,6 +602,13 @@ def build_submission_detail_sections(
         if isinstance(document, dict):
             field_groups.append(document.get("fields") or [])
 
+    configured_fields = {
+        str(field["name"]): field
+        for fields in field_groups for field in fields
+        if isinstance(field, dict) and field.get("name")
+    }
+    configured_columns = {FORM_FIELD_MAP.get(name, name) for name in configured_fields}
+
     for fields in field_groups:
         section_checkboxes = []
 
@@ -628,6 +647,8 @@ def build_submission_detail_sections(
         field = checkbox_fields.get(name)
 
         if name not in grouped_checkboxes or not field:
+            if isinstance(value, bool):
+                return format_admin_value(value)
             return format_field_display_value(
                 options_by_field.get(name), value
             )
@@ -657,64 +678,85 @@ def build_submission_detail_sections(
         return "✓" if checked else ""
 
     classified_fields = {
-        str(field.get("name") or field.get("key") or "")
-        for field in form_config.get("fields", []) if isinstance(field, dict)
-        and str(field.get("data_classification") or field.get("sensitivity") or "normal") != "normal"
+        name for name, field in configured_fields.items()
+        if str(field.get("data_classification") or field.get("sensitivity") or "normal") != "normal"
     }
-    sensitive_fields = BUILTIN_SENSITIVE_FIELDS | classified_fields
-    row = {column.name: getattr(submission, column.name) for column in submission.__table__.columns}
-    row.update(submission.data_json or {})
+    sensitive_fields = BUILTIN_SENSITIVE_FIELDS | classified_fields | {
+        name for name in configured_fields
+        if FORM_FIELD_MAP.get(name, name) in BUILTIN_SENSITIVE_FIELDS
+    }
+    columns = list(submission.__table__.columns)
+    column_values = {column.name: getattr(submission, column.name) for column in columns}
+    saved_answers = submission.data_json or {}
+    row = {**column_values, **saved_answers}
+
+    def item_for(name, value, *, historical=False):
+        if is_empty_admin_value(value):
+            return None
+        if not include_sensitive and (historical or name in sensitive_fields):
+            display_value = "Dane ukryte — brak uprawnienia"
+        elif name == "created_at":
+            display_value = format_business_datetime(value, "%d.%m.%Y %H:%M", timezone_name=timezone_name)
+        else:
+            display_value = display_submission_field(name, value)
+            if name in grouped_checkboxes and not display_value:
+                return None
+        return {"label": labels.get(name, DEFAULT_LABELS.get(name, name)), "value": display_value}
+
     used_fields: set[str] = set()
     sections = []
     for title, field_names in SECTION_FIELDS:
         items = []
         for field_name in field_names:
-            value = row.get(field_name)
-            if is_empty_admin_value(value):
+            if field_name not in SYSTEM_DETAIL_FIELDS and field_name not in configured_fields:
                 continue
-            if not include_sensitive and field_name in sensitive_fields:
-                display_value = "Dane ukryte — brak uprawnienia"
-            elif field_name == "created_at":
-                display_value = format_business_datetime(value, "%d.%m.%Y %H:%M", timezone_name=timezone_name)
-            
-            else:
-                display_value = display_submission_field(
-                    field_name, value
-                )
-
-                if (
-                    field_name in grouped_checkboxes
-                    and not display_value
-                ):
-                    used_fields.add(field_name)
-                    continue
-
-            items.append({"label": labels.get(field_name, DEFAULT_LABELS.get(field_name, field_name)), "value": display_value})
+            value = column_values.get(field_name) if field_name in SYSTEM_DETAIL_FIELDS else row.get(field_name)
+            item = item_for(field_name, value)
+            if item is not None:
+                items.append(item)
             used_fields.add(field_name)
         if items:
             sections.append({"title": title, "items": items})
 
     dynamic_items = []
-    for key, value in (submission.data_json or {}).items():
-        if str(key).startswith("_") or key in used_fields or key in TECHNICAL_FIELDS or is_empty_admin_value(value):
+    for key in configured_fields:
+        if key in used_fields or key in SYSTEM_METADATA_FIELDS:
             continue
-        display_value = (
-            "Dane ukryte — brak uprawnienia"
-            if not include_sensitive and key in sensitive_fields
-            else display_submission_field(key, value)
-        )
-        if (
-            include_sensitive or key not in sensitive_fields
-        ) and key in grouped_checkboxes and not display_value:
-            continue
-        dynamic_items.append({"label": labels.get(key, key), "value": display_value})
+        item = item_for(key, row.get(key, column_values.get(FORM_FIELD_MAP.get(key, key))))
+        if item is not None:
+            dynamic_items.append(item)
         used_fields.add(key)
     if dynamic_items:
         sections.append({"title": "Dodatkowe dane formularza", "items": dynamic_items})
 
+    historical_items = []
+    for key, value in saved_answers.items():
+        if (str(key).startswith("_") or key in configured_columns or key in SYSTEM_METADATA_FIELDS
+                or is_empty_admin_value(value)):
+            continue
+        item = item_for(key, value, historical=True)
+        if item is not None:
+            historical_items.append(item)
+        used_fields.add(key)
+    for column in columns:
+        key = column.name
+        if (key in used_fields or key in configured_columns
+                or key in SYSTEM_METADATA_FIELDS):
+            continue
+        value = column_values[key]
+        default = getattr(column, "default", None)
+        if (is_empty_admin_value(value) or (default is None and value is False)
+                or (default is not None and getattr(default, "is_scalar", False) and value == default.arg)):
+            continue
+        item = item_for(key, value, historical=True)
+        if item is not None:
+            historical_items.append(item)
+    if historical_items:
+        sections.append({"title": "Historyczne odpowiedzi", "items": historical_items})
+
     technical_items = [
         {"label": key, "value": format_admin_value(value)}
-        for key, value in row.items()
+        for key, value in column_values.items()
         if key in TECHNICAL_FIELDS and key not in {"access_token", "data_json"} and not is_empty_admin_value(value)
     ]
     return {

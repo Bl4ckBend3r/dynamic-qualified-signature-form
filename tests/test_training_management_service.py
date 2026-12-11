@@ -1,4 +1,5 @@
 from datetime import date, datetime, timezone
+import json
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -17,6 +18,8 @@ from models import (
     TrainingSurveyInvitation,
 )
 from services.training_management_service import TrainingManagementError, TrainingManagementService
+from services.submission_training_service import SubmissionTrainingService, TrainingSelectionError
+from services.training_catalog_service import TrainingCatalogService
 
 
 def _definition():
@@ -125,6 +128,95 @@ def test_cancelled_historical_agreement_does_not_block_removing_new_selection():
         assert db.execute(select(TrainingParticipantActionHistory.action)).scalars().all() == [
             "participation_and_agreement_cancelled", "participant_removed_from_training"
         ]
+
+
+def test_cancelled_agreement_releases_selection_limit_and_allows_fresh_signup():
+    with _db() as db:
+        form, _version, submission, excel, python = _seed(db)
+        field = TrainingCatalogService.get_training_field(form)
+        training_service = SubmissionTrainingService()
+        training_service.refresh_selection_mirror(db, submission, field)
+        submission.data_json = {"selected_trainings": submission.selected_trainings}
+        submission.training_agreements = json.dumps([{
+            "id": "excel", "training_id": "excel", "filename": "old.pdf",
+            "signature_valid": True,
+        }])
+        service = TrainingManagementService()
+
+        service.cancel_participation(db, form, "excel", excel.id, actor_id=None, reason="Rezygnacja")
+        summary = training_service.summary(db, submission, field)
+        assert excel.status == "cancelled" and not excel.is_locked
+        assert [item["id"] for item in summary["items"]] == ["python"]
+        assert [item["id"] for item in summary["history_items"]] == ["excel"]
+        assert summary["limit_used"] == 0 and summary["limit_pending"] == 1200
+        assert [item["id"] for item in json.loads(submission.selected_trainings)] == ["python"]
+        assert [item["id"] for item in json.loads(submission.data_json["selected_trainings"])] == ["python"]
+        assert json.loads(submission.training_agreements) == []
+        cancelled_history = db.execute(select(TrainingParticipantActionHistory).where(
+            TrainingParticipantActionHistory.action == "participation_and_agreement_cancelled"
+        )).scalar_one()
+        assert cancelled_history.metadata_json["archived_agreements"][0]["signature_valid"] is True
+
+        view = training_service.selection_view(db, submission, field, {"excel": {"available_seats": 2}})
+        assert next(item for item in view["available_trainings"] if item["id"] == "excel")["is_selected"] is False
+        assert next(item for item in view["historical_trainings"] if item["id"] == "excel")["status"] == "cancelled"
+        with pytest.raises(TrainingSelectionError, match="Brak wolnych miejsc"):
+            training_service.save(db, submission, field, ["excel", "python"], {"excel": {"available_seats": 0}})
+        assert excel.status == "cancelled"
+        field["catalog"][0]["price"] = "1500.00"
+        summary = training_service.save(db, submission, field, ["excel", "python"], {"excel": {"available_seats": 1}})
+        assert excel.status == "selected" and not excel.is_locked
+        assert excel.agreement_id == "" and excel.agreement_file_id is None
+        assert summary["limit_pending"] == 2700
+        assert excel.training_price_snapshot == "1500.00"
+        assert json.loads(submission.training_agreements) == []
+        assert db.execute(select(SubmissionFile.status).where(SubmissionFile.training_key == "excel")).scalar_one() == "cancelled"
+        assert service.remove_participation(
+            db, form, "excel", excel.id, actor_id=None, reason="Usunięcie po ponownym wyborze"
+        )
+        assert excel.status == "removed"
+        assert [item["id"] for item in json.loads(submission.selected_trainings)] == ["python"]
+        assert training_service.summary(db, submission, field)["limit_pending"] == 1200
+
+
+def test_catalog_removal_retires_unsigned_enrollment_without_erasing_history():
+    with _db() as db:
+        form, _version, submission, excel, python = _seed(db)
+        field = TrainingCatalogService.get_training_field(form)
+        training_service = SubmissionTrainingService()
+        training_service.refresh_selection_mirror(db, submission, field)
+        generated = SubmissionFile(
+            submission_id=submission.id, public_submission_id=submission.submission_id,
+            form_slug=form.slug, document_type="training_agreement", training_key="python",
+            filename="python.pdf", storage_path="archive/python.pdf", status="generated", signed=False,
+        )
+        db.add(generated)
+        db.flush()
+        submission.training_agreements = json.dumps([{
+            "id": "python", "training_id": "python", "filename": "python.pdf",
+        }])
+        definition = _definition()
+        definition["documents"][0]["fields"][0]["catalog"] = [field["catalog"][0]]
+        form.definition_json = definition
+
+        changed = TrainingManagementService().retire_catalog_participations(
+            db, form, {"python"}, actor_id=None
+        )
+        assert changed == [submission]
+        assert python.status == "unselected" and not python.is_locked
+        assert generated.status == "superseded"
+        assert json.loads(submission.training_agreements) == []
+        assert excel.status == "agreement_signed_by_office" and excel.is_locked
+        assert [item["id"] for item in json.loads(submission.selected_trainings)] == ["excel"]
+        view = training_service.selection_view(db, submission, TrainingCatalogService.get_training_field(form))
+        assert all(item["id"] != "python" for item in view["available_trainings"])
+        assert next(item for item in view["historical_trainings"] if item["id"] == "python")["status"] == "unselected"
+        assert view["summary"]["limit_pending"] == 0
+        with pytest.raises(TrainingSelectionError, match="nie jest już dostępne"):
+            training_service.save(db, submission, TrainingCatalogService.get_training_field(form), ["excel", "python"])
+        history = db.execute(select(TrainingParticipantActionHistory)).scalar_one()
+        assert history.action == "participant_unselected_catalog_removed"
+        assert history.metadata_json["archived_agreements"][0]["filename"] == "python.pdf"
 
 
 def test_attendance_token_is_hashed_and_confirmation_is_idempotent():

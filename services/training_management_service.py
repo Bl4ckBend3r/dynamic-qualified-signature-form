@@ -56,7 +56,74 @@ def _not_expired(value: datetime | None) -> bool:
 
 
 class TrainingManagementService:
-    """Operational training state. This service never mutates FormVersion or form definitions."""
+    """Operational training state without changing form versions or definitions."""
+
+    @staticmethod
+    def _archive_agreement_mirror(submission, training_id: str) -> list[dict]:
+        import json
+
+        raw = submission.training_agreements or "[]"
+        try:
+            agreements = json.loads(raw) if isinstance(raw, str) else raw
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(agreements, list):
+            return []
+        active, archived = [], []
+        for agreement in agreements:
+            if not isinstance(agreement, dict):
+                active.append(agreement)
+                continue
+            nested = agreement.get("training") if isinstance(agreement.get("training"), Mapping) else {}
+            key = str(nested.get("id") or agreement.get("training_id") or agreement.get("id") or "").strip()
+            (archived if key == training_id else active).append(agreement)
+        if archived:
+            submission.training_agreements = json.dumps(active, ensure_ascii=False)
+        return archived
+
+    def retire_catalog_participations(self, db, form, training_ids: set[str], *, actor_id: int | None = None):
+        """Retire unsigned enrollments removed from the operational catalog."""
+        if not training_ids:
+            return []
+        training_service = SubmissionTrainingService()
+        field = TrainingCatalogService.get_training_field(form) or {}
+        changed_submissions = []
+        submissions = db.execute(select(FormSubmission).where(
+            FormSubmission.form_slug == form.slug, FormSubmission.deleted_at.is_(None)
+        )).scalars().all()
+        for submission in submissions:
+            training_service.synchronize_legacy(db, submission)
+            rows = db.execute(select(SubmissionTraining).where(
+                SubmissionTraining.submission_id == submission.id,
+                SubmissionTraining.training_id.in_(training_ids),
+            )).scalars().all()
+            retired_ids = set()
+            for row in rows:
+                if row.is_locked or row.status not in ACTIVE_STATUSES or row.status in LOCKING_STATUSES:
+                    continue
+                previous = row.status
+                row.status = "unselected"
+                row.unselected_at = row.updated_at = _utcnow()
+                retired_ids.add(row.training_id)
+                archived_agreements = self._archive_agreement_mirror(submission, row.training_id)
+                db.add(TrainingParticipantActionHistory(
+                    form_id=form.id, training_id=row.training_id,
+                    submission_training_id=row.id, action="participant_unselected_catalog_removed",
+                    previous_value=previous, new_value="unselected",
+                    reason="Szkolenie usunięto z katalogu.", actor_user_id=actor_id,
+                    metadata_json={"archived_agreements": archived_agreements},
+                ))
+            if retired_ids:
+                for file in db.execute(select(SubmissionFile).where(
+                    SubmissionFile.submission_id == submission.id,
+                    SubmissionFile.training_key.in_(retired_ids),
+                    SubmissionFile.status == "generated",
+                    SubmissionFile.signed.is_(False),
+                )).scalars():
+                    file.status = "superseded"
+                training_service.refresh_selection_mirror(db, submission, field)
+                changed_submissions.append(submission)
+        return changed_submissions
 
     def list_trainings(self, db, form) -> list[dict]:
         training_field = TrainingCatalogService.get_training_field(form)
@@ -220,6 +287,7 @@ class TrainingManagementService:
         participant, submission = self.participant(db, form, training_id, participant_id)
         db.refresh(submission, with_for_update=True)
         db.refresh(participant, with_for_update=True)
+        SubmissionTrainingService().synchronize_legacy(db, submission)
         if participant.status == "removed":
             return False
         inactive_removable = {"cancelled", "unselected", "cancelled_before_signed_agreement"}
@@ -283,18 +351,11 @@ class TrainingManagementService:
         participant.updated_at = now
 
         previous_selection = parse_training_snapshots(submission.selected_trainings)
-        remaining = [
-            item for item in previous_selection
-            if str(item.get("id") or item.get("training_id") or "").strip() != training_id
-        ]
-        serialized = json.dumps(remaining, ensure_ascii=False)
-        submission.selected_trainings = serialized
-        data = dict(submission.data_json or {})
-        current_field = TrainingCatalogService.get_training_field(form) or {}
-        for key in {"selected_trainings", str(current_field.get("name") or "selected_trainings")}:
-            if key in data:
-                data[key] = remaining if isinstance(data[key], list) else serialized
-        submission.data_json = data
+        SubmissionTrainingService().refresh_selection_mirror(
+            db, submission, TrainingCatalogService.get_training_field(form) or {}
+        )
+        remaining = parse_training_snapshots(submission.selected_trainings)
+        archived_agreements = self._archive_agreement_mirror(submission, training_id)
 
         db.add(TrainingParticipantActionHistory(
             form_id=form.id,
@@ -310,6 +371,7 @@ class TrainingManagementService:
                 "selected_trainings_before": len(previous_selection),
                 "selected_trainings_after": len(remaining),
                 "documents_preserved": True,
+                "archived_agreements": archived_agreements,
             },
         ))
         return True
@@ -319,6 +381,7 @@ class TrainingManagementService:
         if not reason:
             raise TrainingManagementError("Podaj powód unieważnienia.")
         participant, submission = self.participant(db, form, training_id, participant_id)
+        SubmissionTrainingService().synchronize_legacy(db, submission)
         previous = participant.status
         participant.status = "cancelled"
         participant.is_locked = False
@@ -334,6 +397,10 @@ class TrainingManagementService:
         previous_files = {str(item.id): item.status for item in files}
         for item in files:
             item.status = "cancelled"
+        archived_agreements = self._archive_agreement_mirror(submission, training_id)
+        SubmissionTrainingService().refresh_selection_mirror(
+            db, submission, TrainingCatalogService.get_training_field(form) or {}
+        )
         db.add(TrainingParticipantActionHistory(
             form_id=form.id,
             training_id=training_id,
@@ -342,7 +409,10 @@ class TrainingManagementService:
             previous_value=previous,
             new_value="cancelled",
             reason=reason,
-            metadata_json={"agreement_file_previous_statuses": previous_files},
+            metadata_json={
+                "agreement_file_previous_statuses": previous_files,
+                "archived_agreements": archived_agreements,
+            },
             actor_user_id=actor_id,
         ))
         return participant

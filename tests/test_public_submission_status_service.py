@@ -53,6 +53,30 @@ def test_removed_last_training_does_not_expose_old_signed_agreement_as_current()
     assert status["agreement_completed"] is False
 
 
+def test_explicit_agreement_step_does_not_offer_old_document_after_cancellation():
+    config = {
+        "documents": [{"id": "declaration", "fields": [{
+            "type": "training_selection", "name": "selected_trainings",
+            "catalog": [{"id": "python", "name": "Python", "price": "100"}],
+        }]}],
+        "workflow": {"flow_mode": "explicit", "steps": [{
+            "id": "agreement", "stage_type": "user_action", "type": "generate_document",
+            "document_id": "agreement", "action": "await_signature",
+            "status": "AGREEMENT_WAITING_FOR_BENEFICIARY_SIGNATURE",
+        }]},
+    }
+    status = build_public_submission_status(accepted_row(
+        process_status="AGREEMENT_WAITING_FOR_BENEFICIARY_SIGNATURE",
+        workflow_step="agreement", selected_trainings="[]",
+        training_agreements=json.dumps([{"id": "python", "filename": "old.pdf"}]),
+        agreement_filename="old.pdf",
+    ), form_config=config)
+    assert status["agreement_status"] == "Oczekuje na wybór szkolenia"
+    assert status["can_generate_agreement"] is False
+    assert status["can_download_agreement"] is False
+    assert status["can_upload_signed_agreement"] is False
+
+
 @pytest.mark.parametrize(
     ("row", "title", "next_action"),
     [

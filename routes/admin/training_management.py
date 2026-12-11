@@ -157,7 +157,19 @@ def _record_catalog_history(db, form, actions):
 
 
 
-def _save_training_catalog_with_draft(db, form, updated_definition):
+def _refresh_participant_training_documents(db, form, submission):
+    services = current_app.extensions["services"]
+    definition = services.form_version_service.public_definition_for_submission(db, form, submission)
+    if definition is None:
+        return
+    field = services.submission_training_service.selection_field(form, definition)
+    if field is not None:
+        services.document_service.document_workflow.training_selection_changed(
+            db, submission, definition, field
+        )
+
+
+def _save_training_catalog_with_draft(db, form, updated_definition, actions=()):
     """Persist a catalog change in the editor mirror and editable version."""
     from models import FormVersion
 
@@ -166,34 +178,38 @@ def _save_training_catalog_with_draft(db, form, updated_definition):
 
     if draft is None:
         form.definition_json = updated_definition
-        return
+    else:
+        draft = db.execute(
+            select(FormVersion)
+            .where(FormVersion.id == draft.id)
+            .with_for_update()
+        ).scalar_one()
 
-    draft = db.execute(
-        select(FormVersion)
-        .where(FormVersion.id == draft.id)
-        .with_for_update()
-    ).scalar_one()
+        draft_definition = deepcopy(draft.definition_json or {})
+        draft_field = TrainingCatalogService.get_training_field(draft_definition)
+        updated_field = TrainingCatalogService.get_training_field(updated_definition)
 
-    draft_definition = deepcopy(draft.definition_json or {})
-    draft_field = TrainingCatalogService.get_training_field(draft_definition)
-    updated_field = TrainingCatalogService.get_training_field(updated_definition)
+        if updated_field is None:
+            raise ValueError("Brak operacyjnego katalogu szkoleń.")
+        if draft_field is not None:
+            draft_field["catalog"] = deepcopy(updated_field.get("catalog") or [])
+            draft_field["enabled"] = updated_field.get(
+                "enabled", draft_field.get("enabled", True)
+            )
+            TrainingCatalogService._replace_training_field(
+                draft_definition, draft_field
+            )
 
-    if updated_field is None:
-        raise ValueError("Brak operacyjnego katalogu szkoleń.")
-    if draft_field is None:
+            version_service.update_definition(draft, draft_definition)
         form.definition_json = updated_definition
-        return
 
-    draft_field["catalog"] = deepcopy(updated_field.get("catalog") or [])
-    draft_field["enabled"] = updated_field.get(
-        "enabled", draft_field.get("enabled", True)
-    )
-    TrainingCatalogService._replace_training_field(
-        draft_definition, draft_field
-    )
-
-    version_service.update_definition(draft, draft_definition)
-    form.definition_json = updated_definition
+    retired_ids = {action["training_id"] for action in actions
+                   if action.get("action") in {"deleted", "archived"}}
+    if retired_ids:
+        for submission in _training_service().retire_catalog_participations(
+            db, form, retired_ids, actor_id=g.admin_user.id
+        ):
+            _refresh_participant_training_documents(db, form, submission)
 
 
 def _require_permission(db, form, permission: str) -> None:
@@ -323,7 +339,7 @@ def training_catalog_create_inline(form_id: int):
             )
             if errors:
                 raise ValueError(" ".join(errors))
-            _save_training_catalog_with_draft(db, form, updated_definition)
+            _save_training_catalog_with_draft(db, form, updated_definition, actions)
             _record_catalog_history(db, form, actions)
             db.commit()
             _audit_training_catalog_actions(form.slug, actions)
@@ -403,7 +419,7 @@ def training_catalog_update_inline(form_id: int, training_id: str):
             )
             if errors:
                 raise ValueError(" ".join(errors))
-            _save_training_catalog_with_draft(db, form, updated_definition)
+            _save_training_catalog_with_draft(db, form, updated_definition, actions)
             _record_catalog_history(db, form, actions)
             occupied = TrainingAvailabilityService(
                 current_app.extensions["services"].submission_repository
@@ -469,7 +485,7 @@ def training_catalog_delete_inline(form_id: int, training_id: str):
             errors = catalog_service.validate_field(catalog_service.get_training_field(updated_definition))
             if errors:
                 raise ValueError(" ".join(errors))
-            _save_training_catalog_with_draft(db, form, updated_definition)
+            _save_training_catalog_with_draft(db, form, updated_definition, actions)
             _record_catalog_history(db, form, actions)
             db.commit()
             _audit_training_catalog_actions(form.slug, actions)
@@ -506,7 +522,7 @@ def training_catalog_delete_all(form_id: int):
             errors = service.validate_field(service.get_training_field(updated_definition))
             if errors:
                 raise ValueError(" ".join(errors))
-            _save_training_catalog_with_draft(db, form, updated_definition)
+            _save_training_catalog_with_draft(db, form, updated_definition, actions)
             _record_catalog_history(db, form, actions)
             db.commit()
             _audit_training_catalog_actions(form.slug, actions)
@@ -543,7 +559,7 @@ def training_catalog_restore(form_id: int, training_id: str):
                     historical if not historical["in_catalog"] else None
                 ),
             )
-            _save_training_catalog_with_draft(db, form, updated_definition)
+            _save_training_catalog_with_draft(db, form, updated_definition, actions)
             _record_catalog_history(db, form, actions)
             db.commit()
             _audit_training_catalog_actions(form.slug, actions)
@@ -631,13 +647,18 @@ def training_participant_remove(form_id: int, training_id: str, participant_id: 
                 db, form, training_id, participant_id,
                 actor_id=g.admin_user.id, reason=request.form.get("reason", ""),
             )
+            if removed:
+                participant = db.get(SubmissionTraining, participant_id)
+                _refresh_participant_training_documents(
+                    db, form, db.get(FormSubmission, participant.submission_id)
+                )
             db.commit()
             flash(
                 "Uczestnik został usunięty ze szkolenia. Zgłoszenie, dokumenty i historia zostały zachowane."
                 if removed else "Uczestnik został już wcześniej usunięty ze szkolenia.",
                 "success" if removed else "info",
             )
-        except TrainingManagementError as exc:
+        except ValueError as exc:
             db.rollback()
             flash(str(exc), "error")
     return redirect(url_for("admin.training_management_detail", form_id=form_id, training_id=training_id))
@@ -651,10 +672,16 @@ def training_participant_cancel(form_id: int, training_id: str, participant_id: 
         form = ensure_form_access(db, form_id, permission="can_view_submissions")
         _require_permission(db, form, "can_manage_documents")
         try:
-            _training_service().cancel_participation(db, form, training_id, participant_id, actor_id=g.admin_user.id, reason=request.form.get("reason", ""))
+            participant = _training_service().cancel_participation(
+                db, form, training_id, participant_id,
+                actor_id=g.admin_user.id, reason=request.form.get("reason", ""),
+            )
+            _refresh_participant_training_documents(
+                db, form, db.get(FormSubmission, participant.submission_id)
+            )
             db.commit()
             flash("Uczestnictwo i powiązane umowy zostały unieważnione bez usuwania historii.", "success")
-        except TrainingManagementError as exc:
+        except ValueError as exc:
             db.rollback()
             flash(str(exc), "error")
     return redirect(url_for("admin.training_management_detail", form_id=form_id, training_id=training_id))

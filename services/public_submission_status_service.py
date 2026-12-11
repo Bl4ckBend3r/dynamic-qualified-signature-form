@@ -304,6 +304,9 @@ def build_public_submission_status(
     if pdf_generation_failed:
         can_fill_declaration = can_generate_agreement = can_download_declaration = can_download_agreement = False
         can_upload_signed_declaration = can_upload_signed_agreement = False
+    from services.training_catalog_service import TrainingCatalogService
+    if TrainingCatalogService.get_training_field(form_config or {}) is not None and not has_active_agreement_selection:
+        can_generate_agreement = can_download_agreement = can_upload_signed_agreement = False
     from services.instruction_html_service import sanitize_workflow_instruction_html
 
     description = sanitize_workflow_instruction_html(description)

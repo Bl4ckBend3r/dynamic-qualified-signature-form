@@ -6,6 +6,8 @@ from lxml import html
 from werkzeug.datastructures import MultiDict
 
 from models import Form, FormVersion, FormSubmission, SubmissionTraining, SubmissionFile
+from services.training_management_service import TrainingManagementService
+from services.training_availability_service import TrainingAvailabilityService
 from test_admin_panel import admin_app
 from test_composite_document_workflow import composite_env, configure_document_fields
 
@@ -75,6 +77,103 @@ def test_status_picker_unlocks_after_signed_declaration(picker_env, signed):
         added = db.query(SubmissionTraining).filter_by(training_id="course-b").one()
         assert added.training_name_snapshot == "Szkolenie B"
         assert str(added.training_price_snapshot) == "200.00"
+
+
+def test_admin_cancellation_and_catalog_removal_update_public_picker_and_seats(picker_env):
+    env = picker_env
+    assert env.unlock()
+    availability = TrainingAvailabilityService(env.repo)
+    with env.repo.session_factory() as db:
+        form = db.get(Form, env.form_id)
+        submission = db.get(FormSubmission, env.row()["id"])
+        row = db.query(SubmissionTraining).filter_by(
+            submission_id=submission.id, training_id="course-a"
+        ).one()
+        row.status = "agreement_uploaded_by_beneficiary"
+        row.is_locked = True
+        data = dict(submission.data_json or {})
+        data["wybor_szkolen"] = submission.selected_trainings
+        submission.data_json = data
+        submission.training_agreements = json.dumps([{
+            "id": "course-a", "training_id": "course-a", "signature_valid": True,
+            "filename": "old-agreement.pdf",
+        }])
+        db.add(SubmissionFile(
+            submission_id=submission.id, public_submission_id=submission.submission_id,
+            form_slug=submission.form_slug, document_type="training_agreement",
+            training_key="course-a", filename="old-agreement.pdf",
+            storage_path="archive/old-agreement.pdf", status="signed", signed=True,
+        ))
+        db.commit()
+        row_id = row.id
+    assert availability.occupied_counts(form_slug=env.row()["form_slug"])["course-a"] == 1
+
+    with env.repo.session_factory() as db:
+        form = db.get(Form, env.form_id)
+        TrainingManagementService().cancel_participation(
+            db, form, "course-a", row_id, actor_id=None, reason="Rezygnacja"
+        )
+        db.commit()
+    assert availability.occupied_counts(form_slug=env.row()["form_slug"])["course-a"] == 0
+    assert json.loads(env.row()["data_json"]["wybor_szkolen"]) == []
+
+
+    page = env.client.get(env.url)
+    assert page.status_code == 200
+    document = html.fromstring(page.text)
+    assert document.xpath('//input[@value="course-a" and @type="checkbox" and not(@checked)]')
+    assert document.xpath('//article[contains(@class, "training-card--historical")][contains(., "Anulowane")]')
+    assert document.xpath('//article[contains(@class, "training-card--historical")][contains(., "Umowa unieważniona")]')
+    assert document.xpath('//details[contains(@class, "training-picker__history") and not(@open)]')
+    status_page = env.client.get(env.status_url)
+    assert status_page.status_code == 200
+    assert html.fromstring(status_page.text).xpath('//form[@data-training-picker] | //a[contains(@href, "/trainings")]')
+    assert env.post(["course-a"]).status_code == 302
+    with env.repo.session_factory() as db:
+        row = db.get(SubmissionTraining, row_id)
+        assert row.status == "selected" and not row.is_locked
+        form = db.get(Form, env.form_id)
+        updated = deepcopy(form.definition_json)
+        field = updated["documents"][0]["fields"][1]
+        field["catalog"] = [item for item in field["catalog"] if item["id"] != "course-a"]
+        form.definition_json = updated
+        TrainingManagementService().retire_catalog_participations(
+            db, form, {"course-a"}, actor_id=None
+        )
+        db.commit()
+    page = env.client.get(env.url)
+    assert page.status_code == 200
+    document = html.fromstring(page.text)
+    assert not document.xpath('//input[@value="course-a" and @type="checkbox"]')
+    assert document.xpath('//article[contains(@class, "training-card--historical")][contains(., "Szkolenie A")]')
+    assert env.post(["course-a"]).status_code == 400
+    assert json.loads(env.row()["selected_trainings"]) == []
+    assert json.loads(env.row()["data_json"]["wybor_szkolen"]) == []
+
+
+def test_past_training_date_obeys_catalog_and_recruitment_controls(picker_env):
+    env = picker_env
+    assert env.unlock()
+    with env.repo.session_factory() as db:
+        form = db.get(Form, env.form_id)
+        definition = deepcopy(form.definition_json)
+        field = definition["documents"][0]["fields"][1]
+        next(item for item in field["catalog"] if item["id"] == "course-b")["dates"] = [
+            {"start_date": "2020-01-01"}
+        ]
+        form.definition_json = definition
+        db.commit()
+
+    page = html.fromstring(env.client.get(env.url).text)
+    assert page.xpath('//input[@type="checkbox" and @value="course-b" and not(@disabled)]')
+    assert env.post(["course-a", "course-b"]).status_code == 302
+    assert {item["id"] for item in json.loads(env.row()["selected_trainings"])} == {"course-a", "course-b"}
+
+    with env.repo.session_factory() as db:
+        db.get(Form, env.form_id).training_selection_open = False
+        db.commit()
+    assert env.post(["course-a"]).status_code == 409
+    assert {item["id"] for item in json.loads(env.row()["selected_trainings"])} == {"course-a", "course-b"}
 
 
 def test_training_correction_clears_upgrade_marker_and_uses_training_action(picker_env):

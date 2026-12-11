@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any, Mapping
 
 from flask import current_app, has_app_context
+from sqlalchemy import select
 
 from models import Form, FormSubmission, SubmissionFile, SubmissionTraining, SubmissionWorkflowEvent
 from services.process_service import ProcessStatus
@@ -36,6 +37,7 @@ LOCKING_STATUSES = {
     "agreement_signed_by_office",
     "locked",
 }
+RESELECTABLE_STATUSES = {"removed", "cancelled", "unselected", "cancelled_before_signed_agreement"}
 PARTICIPANT_STATUS_LABELS = {
     "selected": "Wybrane",
     "agreement_generated": "Umowa wygenerowana",
@@ -177,7 +179,7 @@ class SubmissionTrainingService:
         previously_selected = {row.training_id for row in rows if row.status in ACTIVE_STATUSES or row.is_locked}
         previous_status, previous_step = submission.process_status, submission.workflow_step
         reselected_ids = {row.training_id for row in rows
-                          if row.status == "removed" and not row.is_locked
+                          if row.status in RESELECTABLE_STATUSES and not row.is_locked
                           and row.training_id in selected_ids}
         self.save(db, submission, field, selected_ids, availability, advance_workflow=False)
         if reselected_ids or parse_training_snapshots(previous) != parse_training_snapshots(submission.selected_trainings):
@@ -262,7 +264,7 @@ class SubmissionTrainingService:
                 agreement.get("training_id") or agreement.get("id") or ""
             ).strip()
             row = rows.get(training_id)
-            if row is None or row.is_locked or row.status == "removed":
+            if row is None or row.is_locked or row.status not in ACTIVE_STATUSES:
                 continue
             row.status = "agreement_uploaded_by_beneficiary"
             row.is_locked = True
@@ -286,6 +288,29 @@ class SubmissionTrainingService:
                 ):
                     row.status = "agreement_signed_by_office"
         db.flush()
+
+    def refresh_selection_mirror(self, db, submission, field: Mapping[str, Any]) -> None:
+        """Keep legacy selection fields derived from active participation rows."""
+        rows = db.query(SubmissionTraining).filter(
+            SubmissionTraining.submission_id == submission.id
+        ).order_by(SubmissionTraining.id).all()
+        selected = [
+            self._row_snapshot(row, field) for row in rows
+            if row.status in ACTIVE_STATUSES or row.is_locked
+        ]
+        serialized = json.dumps(selected, ensure_ascii=False)
+        submission.selected_trainings = serialized
+        data = dict(submission.data_json or {})
+        names = {"selected_trainings", str(field.get("name") or "selected_trainings")}
+        version_field = TrainingCatalogService.get_training_field(
+            (submission.form_version.definition_json if submission.form_version else {}) or {}
+        )
+        if version_field:
+            names.add(str(version_field.get("name") or "selected_trainings"))
+        for name in names:
+            if name in data:
+                data[name] = selected if isinstance(data[name], list) else serialized
+        submission.data_json = data
 
     def summary(self, db, submission, field: Mapping[str, Any]) -> dict[str, Any]:
         self.synchronize_legacy(db, submission)
@@ -314,6 +339,11 @@ class SubmissionTrainingService:
             ).all()
             if (file.signature_validation_result or {}).get("assignment_status") == "EXACT_FILENAME_MATCH"
         }
+        cancelled_agreement_keys = set(db.execute(select(SubmissionFile.training_key).where(
+            SubmissionFile.submission_id == submission.id,
+            SubmissionFile.document_type.like("%agreement%"),
+            SubmissionFile.status == "cancelled",
+        )).scalars())
         items = []
         history_items = []
         for row in rows:
@@ -330,6 +360,11 @@ class SubmissionTrainingService:
             agreement = agreements.get(row.agreement_id) or agreements.get(row.training_id) or {}
             signed_file = db.get(SubmissionFile, row.agreement_file_id) if row.agreement_file_id else None
             signed_filename = str(agreement.get("signed_filename") or getattr(signed_file, "filename", "") or "")
+            has_agreement = bool(
+                row.agreement_id or row.agreement_file_id or row.agreement_generated_at
+                or agreement.get("filename") or row.training_id in cancelled_agreement_keys
+                or row.status in ACTIVE_STATUSES - {"selected"}
+            )
             item = {
                 **source, "id": row.training_id, "name": row.training_name_snapshot or source.get("name"),
                 "price": row.training_price_snapshot, "price_formatted": format_price_pln(price, currency),
@@ -338,10 +373,12 @@ class SubmissionTrainingService:
                 "is_locked": bool(row.is_locked or row.status in LOCKING_STATUSES),
                 "agreement_id": row.agreement_id,
                 "agreement_file_id": row.agreement_file_id,
-                "agreement_generated": bool(
-                    row.agreement_generated_at
-                    or agreement.get("filename")
-                    or row.status in ACTIVE_STATUSES - {"selected"}
+                "agreement_generated": has_agreement,
+                "agreement_status_label": (
+                    "Umowa unieważniona" if has_agreement and row.status not in ACTIVE_STATUSES
+                    and (row.status == "cancelled" or row.training_id in cancelled_agreement_keys)
+                    else self.agreement_stage_label(row.status) if row.status in ACTIVE_STATUSES and has_agreement
+                    else "Umowa historyczna" if has_agreement else ""
                 ),
                 "agreement_downloaded": bool(row.agreement_downloaded_at or row.status in {
                     "agreement_downloaded", "agreement_waiting_for_beneficiary_signature",
@@ -412,17 +449,12 @@ class SubmissionTrainingService:
             )
         )
         catalog_ids = {item["id"] for item in catalog}
-        for historical in summary["items"]:
-            if historical["id"] not in catalog_ids:
-                catalog.append({**historical, "active": False})
 
         items = []
         version_upgrade = bool((submission.data_json or {}).get("_form_version_upgrade"))
         for item in catalog:
             row = rows.get(item["id"])
-            is_selected = bool(
-                row and (row.status in ACTIVE_STATUSES or row.is_locked)
-            )
+            is_selected = bool(row and (row.status in ACTIVE_STATUSES or row.is_locked))
             is_locked = bool(row and (row.is_locked or row.status in LOCKING_STATUSES))
             if is_selected:
                 snapshot = self._row_snapshot(row, field)
@@ -435,7 +467,7 @@ class SubmissionTrainingService:
             display_available = (
                 max(int(capacity) - occupied, 0) if capacity is not None else None
             )
-            status = row.status if row and row.status != "removed" else "available"
+            status = row.status if is_selected else "available"
             items.append(
                 {
                     **item,
@@ -454,14 +486,14 @@ class SubmissionTrainingService:
             )
         available_trainings = [item for item in items if item.get("active") and not item["is_locked"]]
         contracted_trainings = [item for item in items if item.get("active") and item["is_locked"]]
-        historical_trainings = [item for item in items if not item.get("active")]
-        historical_ids = {item["id"] for item in historical_trainings}
-        for item in summary["history_items"]:
-            if item["id"] not in historical_ids and item["id"] not in catalog_ids and item.get("agreement_generated"):
-                historical_trainings.append({**item, "active": False, "is_selected": False,
-                                             "selection_preserved": False,
-                                             "participant_status_label": item["status_label"]})
-                historical_ids.add(item["id"])
+        historical_rows = [item for item in summary["items"] if item["id"] not in catalog_ids]
+        historical_rows.extend(summary["history_items"])
+        historical_trainings = [
+            {**item, "active": False, "is_selected": False,
+             "selection_preserved": bool(item["is_locked"]),
+             "participant_status_label": item["status_label"]}
+            for item in historical_rows
+        ]
         return {"catalog": items, "available_trainings": available_trainings,
                 "contracted_trainings": contracted_trainings, "historical_trainings": historical_trainings,
                 "summary": summary}
@@ -495,13 +527,12 @@ class SubmissionTrainingService:
         selected = {str(item).strip() for item in selected_ids if str(item).strip()}
         rows = {row.training_id: row for row in db.query(SubmissionTraining).filter(SubmissionTraining.submission_id == submission.id).all()}
         reselected = {key for key in selected if key in rows
-                      and rows[key].status == "removed" and not rows[key].is_locked}
+                      and rows[key].status in RESELECTABLE_STATUSES
+                      and not rows[key].is_locked}
         locked = {key for key, row in rows.items() if row.is_locked or row.status in LOCKING_STATUSES}
         historical = {
-            key
-            for key, row in rows.items()
-            if key not in catalog
-            and (row.status in ACTIVE_STATUSES or row.is_locked)
+            key for key, row in rows.items()
+            if key not in catalog and (row.status in ACTIVE_STATUSES or row.is_locked)
         }
         version_upgrade = bool((submission.data_json or {}).get("_form_version_upgrade"))
         if selected - set(catalog) - locked - (set() if version_upgrade else historical):
@@ -617,10 +648,8 @@ class SubmissionTrainingService:
                     row.agreement_downloaded_at = row.signed_agreement_uploaded_at = None
                     row.locked_at = None
                     row.is_locked = False
-                elif training_id not in protected and row.status in {"cancelled", "unselected", "cancelled_before_signed_agreement"}:
-                    row.status, row.unselected_at = "selected", None
                 row.updated_at = now
-            elif row is not None and training_id not in protected:
+            elif row is not None and training_id not in protected and row.status in ACTIVE_STATUSES:
                 row.status, row.unselected_at, row.updated_at = "unselected", now, now
         if version_upgrade:
             for training_id in historical - protected:

@@ -392,7 +392,8 @@ def test_super_admin_deletes_used_training_and_preserves_history(
                 "price": "1000.00",
                 "dates": [{"start_date": "2026-10-12"}],
             },
-            status="selected",
+            status="agreement_uploaded_by_beneficiary",
+            is_locked=True,
         )
 
         file = SubmissionFile(
@@ -523,7 +524,7 @@ def test_training_catalog_delete_all_and_restore_keep_draft_and_history(admin_ap
             filename="signed.pdf", storage_path="output/signed.pdf", signed=True, status="signed")
         db.add_all([training, signed])
         db.commit()
-        published_id, draft_id, training_pk, signed_pk = published.id, draft.id, training.id, signed.id
+        published_id, draft_id, training_pk, signed_pk, submission_pk = published.id, draft.id, training.id, signed.id, submission.id
     captured = []
     monkeypatch.setattr(admin_app.extensions["services"].audit_log_service, "log_event",
         lambda *args, **kwargs: captured.append((args, kwargs)))
@@ -543,11 +544,15 @@ def test_training_catalog_delete_all_and_restore_keep_draft_and_history(admin_ap
         assert [(item["id"], item["archived"]) for item in current["catalog"]] == [("excel", True)]
         assert db.get(FormVersion, published_id).definition_json == definition
         assert db.get(SubmissionTraining, training_pk).training_snapshot["name"] == "Excel"
+        assert db.get(SubmissionTraining, training_pk).status == "unselected"
+        assert json.loads(db.get(FormSubmission, submission_pk).selected_trainings or "[]") == []
         assert db.get(SubmissionFile, signed_pk).status == "signed"
         history = db.execute(select(TrainingParticipantActionHistory).where(
             TrainingParticipantActionHistory.form_id == form_id,
         )).scalars().all()
-        assert {item.action for item in history} == {"catalog_archived", "catalog_deleted"}
+        assert {item.action for item in history} == {
+            "catalog_archived", "catalog_deleted", "participant_unselected_catalog_removed",
+        }
     assert [item[0][0] for item in captured] == ["TRAINING_ARCHIVED", "TRAINING_DELETED", "TRAINING_DELETED"]
     current_html = admin_client.get(page_url).get_data(as_text=True)
     assert "Brak aktualnych szkoleń. Możesz dodać nowe szkolenie lub przywrócić szkolenie z archiwum" in current_html
@@ -572,7 +577,9 @@ def test_training_catalog_delete_all_and_restore_keep_draft_and_history(admin_ap
             TrainingParticipantActionHistory.form_id == form_id,
             TrainingParticipantActionHistory.training_id == "excel",
         )).scalars().all()
-        assert {item.action for item in history} == {"catalog_archived", "catalog_restored"}
+        assert {item.action for item in history} == {
+            "catalog_archived", "catalog_restored", "participant_unselected_catalog_removed",
+        }
     assert captured[-1][0][0] == "TRAINING_RESTORED"
     assert captured[-1][1]["metadata"]["actor_id"] == actor_id
     assert "Excel</h2>" in admin_client.get(page_url).get_data(as_text=True)
@@ -12841,6 +12848,7 @@ def test_training_participant_remove_keeps_documents_and_other_trainings(admin_a
         submission = FormSubmission(
             submission_id="participant-remove-1", form_slug="participant_remove_test",
             selected_trainings=json.dumps(selected), data_json={"selected_trainings": json.dumps(selected)},
+            training_agreements=json.dumps([{"id": "excel", "training_id": "excel", "filename": "generated.pdf"}]),
         )
         db.add(submission)
         db.flush()
@@ -12881,11 +12889,13 @@ def test_training_participant_remove_keeps_documents_and_other_trainings(admin_a
         submission = db.get(FormSubmission, submission_id)
         assert [item["id"] for item in json.loads(submission.selected_trainings)] == ["python"]
         assert [item["id"] for item in json.loads(submission.data_json["selected_trainings"])] == ["python"]
+        assert json.loads(submission.training_agreements) == []
         history = db.execute(select(TrainingParticipantActionHistory).where(
             TrainingParticipantActionHistory.submission_training_id == excel_id,
             TrainingParticipantActionHistory.action == "participant_removed_from_training",
         )).scalars().all()
         assert len(history) == 1 and history[0].actor_user_id == actor_id
+        assert history[0].metadata_json["archived_agreements"][0]["filename"] == "generated.pdf"
     page = admin_client.get(f"/admin/forms/{form_id}/training-management/excel").get_data(as_text=True)
     assert "Usunięte operacyjnie" not in page
     hidden_history = admin_client.get(
@@ -12921,6 +12931,49 @@ def test_training_participant_remove_rejects_signed_agreement(admin_app, admin_c
             TrainingParticipantActionHistory.submission_training_id == participant_id,
             TrainingParticipantActionHistory.action == "participant_removed_from_training",
         )).first()
+
+
+def test_training_participant_cancel_clears_active_selection_and_keeps_agreement(admin_app, admin_client):
+    create_user(admin_app)
+    form_id = create_form(admin_app, slug="participant_cancel_sync", definition_json=_training_management_definition())
+    factory = create_session_factory(admin_app.config["DATABASE_URL"])
+    selected = [{"id": "excel", "name": "Excel"}]
+    with factory() as db:
+        submission = FormSubmission(
+            submission_id="participant-cancel-sync", form_slug="participant_cancel_sync",
+            selected_trainings=json.dumps(selected), data_json={"selected_trainings": json.dumps(selected)},
+            training_agreements=json.dumps([{"id": "excel", "training_id": "excel", "signature_valid": True}]),
+        )
+        db.add(submission)
+        db.flush()
+        participant = SubmissionTraining(
+            submission_id=submission.id, training_id="excel", training_name_snapshot="Excel",
+            training_snapshot=selected[0], status="agreement_uploaded_by_beneficiary", is_locked=True,
+        )
+        file = SubmissionFile(
+            submission_id=submission.id, public_submission_id=submission.submission_id,
+            form_slug=submission.form_slug, document_type="training_agreement", training_key="excel",
+            filename="signed.pdf", storage_path="output/signed.pdf", signed=True, status="signed",
+        )
+        db.add_all([participant, file])
+        db.commit()
+        participant_id, submission_pk, file_id = participant.id, submission.id, file.id
+    login(admin_client)
+    url = f"/admin/forms/{form_id}/training-management/excel/participants/{participant_id}/cancel"
+    assert admin_client.post(url, data={"csrf_token": admin_csrf(admin_client), "reason": "Rezygnacja"}).status_code == 302
+    with factory() as db:
+        participant = db.get(SubmissionTraining, participant_id)
+        submission = db.get(FormSubmission, submission_pk)
+        assert participant.status == "cancelled" and not participant.is_locked
+        assert json.loads(submission.selected_trainings) == []
+        assert json.loads(submission.data_json["selected_trainings"]) == []
+        assert json.loads(submission.training_agreements) == []
+        assert db.get(SubmissionFile, file_id).status == "cancelled"
+        history = db.execute(select(TrainingParticipantActionHistory).where(
+            TrainingParticipantActionHistory.submission_training_id == participant_id,
+            TrainingParticipantActionHistory.action == "participation_and_agreement_cancelled",
+        )).scalar_one()
+        assert history.metadata_json["archived_agreements"][0]["signature_valid"] is True
 
 def test_training_participant_remove_cancelled_preserves_original_agreement(admin_app, admin_client):
     create_user(admin_app)

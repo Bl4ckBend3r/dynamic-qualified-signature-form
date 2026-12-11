@@ -412,6 +412,8 @@ def _enrich_training_agreement_states(submission: dict) -> None:
             row = by_key.get(key)
             if not row:
                 continue
+            if get_services().submission_training_service.agreement_stage(row.status) is None:
+                continue
             if row.status == "selected" and not row.agreement_id:
                 # The JSON mirror can still contain an older generation.
                 continue

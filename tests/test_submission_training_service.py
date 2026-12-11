@@ -485,15 +485,46 @@ def test_locked_inactive_training_remains_visible_as_history(db):
         {},
     )
 
-    historical = next(
-        item for item in view["catalog"] if item["id"] == "inactive"
-    )
+    assert all(item["id"] != "inactive" for item in view["catalog"])
+    historical = next(item for item in view["historical_trainings"] if item["id"] == "inactive")
     assert historical["active"] is False
-    assert historical["is_selected"] is True
+    assert historical["is_selected"] is False
     assert historical["is_locked"] is True
+    assert historical["selection_preserved"] is True
     assert historical["participant_status_label"] == "Podpisana umowa wgrana"
     assert [item["id"] for item in view["historical_trainings"]] == ["inactive"]
     assert all(item["id"] != "inactive" for item in view["available_trainings"] + view["contracted_trainings"])
+
+
+def test_cancelled_and_removed_snapshots_do_not_repopulate_active_catalog(db):
+    submission = make_submission(db)
+    service = SubmissionTrainingService()
+    service.save(db, submission, FIELD, ["python"])
+    row = db.query(SubmissionTraining).one()
+    row.status = "cancelled"
+    db.add(SubmissionFile(
+        submission_id=submission.id, public_submission_id=submission.submission_id,
+        form_slug=submission.form_slug, document_type="training_agreement",
+        training_key="python", filename="old.pdf", storage_path="archive/old.pdf",
+        status="cancelled", signed=True,
+    ))
+    db.flush()
+
+    view = service.selection_view(db, submission, FIELD)
+    assert next(item for item in view["available_trainings"] if item["id"] == "python")["is_selected"] is False
+    history = next(item for item in view["historical_trainings"] if item["id"] == "python")
+    assert history["status"] == "cancelled"
+    assert history["agreement_status_label"] == "Umowa unieważniona"
+
+    row.status = "removed"
+    field_without_python = {**FIELD, "catalog": [item for item in FIELD["catalog"] if item["id"] != "python"]}
+    view = service.selection_view(db, submission, field_without_python)
+    assert all(item["id"] != "python" for item in view["catalog"] + view["available_trainings"])
+    removed_history = next(item for item in view["historical_trainings"] if item["id"] == "python")
+    assert removed_history["status"] == "removed"
+    assert removed_history["agreement_status_label"] == "Umowa unieważniona"
+    with pytest.raises(TrainingSelectionError, match="nie jest już dostępne"):
+        service.save(db, submission, field_without_python, ["python"])
 
 
 def test_historical_contract_counts_towards_limit_without_blocking_new_group(db):

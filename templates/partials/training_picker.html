@@ -89,7 +89,7 @@
                 <div class="training-card-list">
                     {% for training in historical_trainings %}
                         <article class="training-card training-card--historical">
-                            <div class="training-card__main"><h4>{{ training.name }}</h4><p class="training-card__meta">{{ training.participant_status_label }}{% if training.dates %} · {% for date in training.dates %}{{ date.label }}{% if date.location %}, {{ date.location }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}{% elif training.location %} · {{ training.location }}{% endif %}</p></div>
+                            <div class="training-card__main"><h4>{{ training.name }}</h4><p class="training-card__meta">{{ training.participant_status_label }}{% if training.agreement_status_label %} · {{ training.agreement_status_label }}{% endif %}{% if training.dates %} · {% for date in training.dates %}{{ date.label }}{% if date.location %}, {{ date.location }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}{% elif training.location %} · {{ training.location }}{% endif %}</p></div>
                             <strong class="training-card__price">{{ training.price_formatted }}</strong>
                             {% if training.is_locked or training.selection_preserved %}<input type="hidden" {% if training.selection_preserved %}name="{{ field.get('name') or 'selected_trainings' }}"{% endif %} value="{{ training.id }}" data-training-price="{{ training.price or 0 }}">{% endif %}
                         </article>

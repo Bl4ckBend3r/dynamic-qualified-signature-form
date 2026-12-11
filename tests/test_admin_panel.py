@@ -1,4 +1,5 @@
 import io
+import csv
 import json
 import logging
 import re
@@ -1413,6 +1414,10 @@ def test_rbac_backend_separates_view_decision_and_mail(admin_app, admin_client):
     assert admin_client.get(f"/admin/forms/{form_id}/submissions/{submission_pk}/mail").status_code == 403
     assert admin_client.get(f"/admin/forms/{form_id}/submissions/export.csv").status_code == 403
     assert admin_client.post(
+        f"/admin/forms/{form_id}/submissions/export.csv",
+        data={"csrf_token": admin_csrf(admin_client), "submission_pk_ids": str(submission_pk)},
+    ).status_code == 403
+    assert admin_client.post(
         f"/admin/forms/{form_id}/submissions/{submission_pk}/decision",
         data={"csrf_token": admin_csrf(admin_client), "officer_decision": "accepted"},
     ).status_code == 403
@@ -1428,6 +1433,52 @@ def test_rbac_backend_separates_view_decision_and_mail(admin_app, admin_client):
         f"/admin/forms/{form_id}/submissions/{submission_pk}/decision",
         data={"csrf_token": admin_csrf(admin_client), "officer_decision": "accepted"},
     ).status_code == 302
+
+
+def test_submission_csv_export_all_pages_and_selected_ids(admin_app, admin_client):
+    create_user(admin_app)
+    form_id = create_form(admin_app, slug="csv_export_form")
+    create_form(admin_app, slug="csv_other_form")
+    factory = create_session_factory(admin_app.config["DATABASE_URL"])
+    with factory() as db:
+        records = [
+            FormSubmission(submission_id="CSV-ONE", form_slug="csv_export_form", process_status="FORM_SUBMITTED"),
+            FormSubmission(submission_id="CSV-TWO", form_slug="csv_export_form", process_status="FORM_SUBMITTED"),
+            FormSubmission(submission_id="CSV-THREE", form_slug="csv_export_form", process_status="FORM_SUBMITTED"),
+            FormSubmission(submission_id="CSV-FOREIGN", form_slug="csv_other_form", process_status="FORM_SUBMITTED"),
+            FormSubmission(submission_id="CSV-ARCHIVED", form_slug="csv_export_form", process_status="FORM_SUBMITTED", deleted_at=datetime.now(timezone.utc)),
+        ]
+        records.extend(
+            FormSubmission(submission_id=f"CSV-EXTRA-{index}", form_slug="csv_export_form", process_status="FORM_SUBMITTED")
+            for index in range(10)
+        )
+        db.add_all(records)
+        db.commit()
+        ids = [record.id for record in records]
+    login(admin_client)
+    url = f"/admin/forms/{form_id}/submissions/export.csv"
+    page = admin_client.get(f"/admin/forms/{form_id}/submissions?per_page=10&page=2")
+    assert page.status_code == 200
+    assert 'id="submission-export-menu"' in page.get_data(as_text=True)
+    assert 'data-export-selected-button disabled' in page.get_data(as_text=True)
+
+    def exported_ids(response):
+        assert response.status_code == 200
+        assert response.data.startswith(b"\xef\xbb\xbf")
+        rows = list(csv.reader(io.StringIO(response.data.decode("utf-8-sig"))))
+        assert rows[0][0] == "Numer zgłoszenia"
+        return [row[0] for row in rows if row and row[0].startswith("CSV-")]
+
+    assert set(exported_ids(admin_client.get(f"{url}?per_page=10&page=2"))) == {
+        "CSV-ONE", "CSV-TWO", "CSV-THREE", *(f"CSV-EXTRA-{index}" for index in range(10)),
+    }
+    token = admin_csrf(admin_client)
+    assert exported_ids(admin_client.post(url, data={
+        "csrf_token": token, "submission_pk_ids": [str(ids[0]), str(ids[2])],
+    })) == ["CSV-ONE", "CSV-THREE"]
+    for selected in ([], ["bad"], ["0"], ["9" * 5000], [str(ids[0]), str(ids[3])], [str(ids[4])], ["99999999"]):
+        assert admin_client.post(url, data={"csrf_token": token, "submission_pk_ids": selected}).status_code == 400
+    assert admin_client.post(url, data={"submission_pk_ids": str(ids[0])}).status_code == 400
 
 
 def test_rbac_sensitive_attachment_download_requires_permission(admin_app, admin_client):

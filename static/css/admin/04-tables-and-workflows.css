@@ -218,11 +218,15 @@
   overflow-wrap: anywhere;
 }
 .admin-action-menu a:hover,
-.admin-action-menu button:hover,
+.admin-action-menu button:hover:not(:disabled),
 .admin-action-menu a:focus-visible,
 .admin-action-menu button:focus-visible {
   background: var(--surface-alt);
   outline: 2px solid var(--navy);
+}
+.admin-action-menu button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 .admin-action-menu .is-danger {
   color: var(--color-danger);

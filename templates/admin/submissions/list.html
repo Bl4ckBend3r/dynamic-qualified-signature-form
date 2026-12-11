@@ -6,7 +6,15 @@
         <p class="admin-eyebrow">{{ form.name }}</p>
         <h1>Zgłoszenia formularza</h1>
     </div>
-    {% if can_export_data %}<a class="admin-button-secondary" href="{{ url_for('admin.submissions_export', form_id=form.id) }}">Eksportuj CSV</a>{% endif %}
+    {% if can_export_data %}
+    <div class="admin-action-dropdown">
+        <button type="button" class="admin-button-secondary admin-action-toggle" data-admin-action-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="submission-export-menu">Eksportuj CSV</button>
+        <div id="submission-export-menu" class="admin-action-menu" data-admin-action-menu role="menu" hidden>
+            <a href="{{ url_for('admin.submissions_export', form_id=form.id) }}">Wszystko</a>
+            <button type="submit" form="bulk-export-form" data-export-selected-button disabled>Zaznaczone (<span data-export-selected-count>0</span>)</button>
+        </div>
+    </div>
+    {% endif %}
 </div>
 <div class="admin-filter-summary admin-submissions-summary"><span>Znaleziono: <strong>{{ pagination.total }}</strong></span></div>
 {% if read_only %}<div class="admin-alert admin-alert-info"><strong>Ograniczony zakres działań.</strong> Dostępne operacje wynikają z ról przypisanych do tego formularza.</div>{% endif %}
@@ -84,6 +92,10 @@
     <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
     <input type="hidden" name="compose" value="1">
 </form>
+{% if can_export_data %}<form id="bulk-export-form" method="post" action="{{ url_for('admin.submissions_export', form_id=form.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+    <div data-export-selection></div>
+</form>{% endif %}
 <form id="bulk-office-agreements-form" method="post" action="{{ url_for('admin.check_office_signed_agreements_bulk', form_id=form.id) }}">
 
     <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
@@ -118,8 +130,9 @@
     <input type="hidden" name="next" value="{{ request.full_path }}">
 </form>
 {% endfor %}{% endif %}
-{% set can_select_rows = can_make_decision or can_send_email or can_sign_office_agreement or can_assign_submissions or not read_only %}
-{% if can_select_rows %}<div class="admin-bulk-actions admin-submission-bulk" role="region"
+{% set can_bulk_actions = can_make_decision or can_send_email or can_sign_office_agreement or can_assign_submissions or not read_only %}
+{% set can_select_rows = can_export_data or can_bulk_actions %}
+{% if can_bulk_actions %}<div class="admin-bulk-actions admin-submission-bulk" role="region"
      aria-label="Akcje dla zaznaczonych zgłoszeń">
 
     <div class="admin-submission-bulk__heading">
@@ -291,6 +304,9 @@ document.addEventListener("DOMContentLoaded", function () {
     const selectAll = document.getElementById("select-all-submissions");
     const checks = document.querySelectorAll(".submission-check");
     const selectedCount = document.querySelector("[data-selected-count]");
+    const exportButton = document.querySelector("[data-export-selected-button]");
+    const exportCount = document.querySelector("[data-export-selected-count]");
+    const exportSelection = document.querySelector("[data-export-selection]");
     const deleteForm = document.getElementById("bulk-delete-form");
     const deleteButton = document.querySelector("[data-delete-button]");
     const deleteSelection = document.querySelector("[data-delete-selection]");
@@ -320,6 +336,17 @@ document.addEventListener("DOMContentLoaded", function () {
     function syncDeleteButton() {
         const selected = Array.from(checks).filter(item => item.checked);
         if (selectedCount) selectedCount.textContent = String(selected.length);
+        if (exportButton) exportButton.disabled = selected.length === 0;
+        if (exportCount) exportCount.textContent = String(selected.length);
+        if (exportSelection) {
+            exportSelection.replaceChildren(...selected.map(item => {
+                const input = document.createElement("input");
+                input.type = "hidden";
+                input.name = "submission_pk_ids";
+                input.value = item.dataset.submissionPk || "";
+                return input;
+            }));
+        }
         if (selectAll) {
             selectAll.checked = checks.length > 0 && selected.length === checks.length;
             selectAll.indeterminate = selected.length > 0 && selected.length < checks.length;

@@ -572,15 +572,28 @@ def submissions_list(form_id: int):
             priority_labels=PRIORITY_LABELS,
             read_only=not can_manage_form(db, g.admin_user, form),
         )
-@bp.get("/forms/<int:form_id>/submissions/export.csv")
+@bp.route("/forms/<int:form_id>/submissions/export.csv", methods=["GET", "POST"])
 @login_required
 def submissions_export(form_id: int):
     with db_session_factory()() as db:
         form = ensure_form_access(db, form_id, permission="can_export_data")
         fields = active_fields_for_form(db, form.id)
-        submissions = db.execute(
-            select(FormSubmission).where(FormSubmission.form_slug == form.slug, FormSubmission.deleted_at.is_(None)).order_by(FormSubmission.created_at)
-        ).scalars().all()
+        query = select(FormSubmission).where(
+            FormSubmission.form_slug == form.slug, FormSubmission.deleted_at.is_(None)
+        )
+        if request.method == "POST":
+            raw_ids = request.form.getlist("submission_pk_ids")
+            if not raw_ids or any(
+                not value.isascii() or not value.isdecimal() or len(value) > 19
+                or not 0 < int(value) <= 9223372036854775807
+                for value in raw_ids
+            ):
+                abort(400)
+            selected_ids = {int(value) for value in raw_ids}
+            query = query.where(FormSubmission.id.in_(selected_ids))
+        submissions = db.execute(query.order_by(FormSubmission.created_at)).scalars().all()
+        if request.method == "POST" and len(submissions) != len(selected_ids):
+            abort(400)
         can_view_sensitive = has_permission(db, "can_view_sensitive_data", form=form)
         classified = {
             field.name for field in fields

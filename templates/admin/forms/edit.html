@@ -725,6 +725,11 @@
     <section class="admin-form-tab-panel" id="form-tab-emails" role="tabpanel" data-form-tab-panel="emails" {% if active_tab != 'emails' %}hidden{% endif %}>
     {% set new_submission_notification = form.workflow_editor_definition.get('new_submission_notification') or {} %}
     <div class="admin-section">
+        <h2>Wiadomości systemowe</h2>
+        <label class="admin-check"><input type="checkbox" name="system_mail_disabled" {% if form.workflow_editor_definition.get('system_mail_disabled') is sameas true %}checked{% endif %}><span>Nie wysyłaj maili systemowych</span></label>
+        <p>Dotyczy automatycznych wiadomości tego formularza do uczestników i administratorów. Wiadomości workflow i wysyłane ręcznie pozostają aktywne.</p>
+    </div>
+    <div class="admin-section">
         <h2>Powiadomienia o nowych zgłoszeniach</h2>
         <p>Jedna wiadomość na adres odbiorcy po złożeniu nowego wniosku. Używa ustawień SMTP tego formularza.</p>
         <input type="hidden" name="new_submission_notification_present" value="1">

@@ -116,6 +116,23 @@ def _seed_active_versioned_submission(db, service, *, status="SUBMITTED"):
     return form, first, submission
 
 
+def test_system_mail_setting_is_frozen_per_form_version(tmp_path):
+    _, factory = _database(tmp_path)
+    service = FormVersionService()
+    with factory() as db:
+        form = _form_with_field(db)
+        form.definition_json = {**form.definition_json, "system_mail_disabled": True}
+        published = service.create_initial_version(db, form, actor_id=None, status=FORM_VERSION_PUBLISHED)
+        draft = service.clone_to_draft(db, form, published, actor_id=None)
+        assert draft.definition_json["system_mail_disabled"] is True
+        updated = deepcopy(draft.definition_json)
+        updated["system_mail_disabled"] = False
+        service.update_definition(draft, updated)
+        service.publish(db, form, draft, actor_id=None, synchronize_submissions=False)
+        assert published.definition_json["system_mail_disabled"] is True
+        assert draft.definition_json["system_mail_disabled"] is False
+
+
 def test_form_description_survives_version_snapshot_and_json_export(tmp_path):
     _url, Session = _database(tmp_path)
     description = '<p class="form-description-align-center"><strong>Opis</strong></p><ol><li>Etap</li></ol>'

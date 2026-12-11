@@ -2690,6 +2690,31 @@ def test_return_for_correction_commits_audit_pending_and_retries_without_repeati
     assert operation_id
 
 
+def test_return_for_correction_finishes_when_system_mail_is_disabled(admin_app, admin_client):
+    create_user(admin_app)
+    create_form(admin_app, slug="rollback_form", name="Rollback Form",
+                definition_json={"title": "Rollback Form", "fields": [],
+                                 "system_mail_disabled": True})
+    submission_pk, submission_id = create_rollback_submission(admin_app)
+    login(admin_client)
+    response = admin_client.post(
+        f"/admin/submissions/{submission_id}/return-for-correction",
+        data={"csrf_token": admin_csrf(admin_client), "reason": "Wymagana poprawa",
+              "message_to_user": "Uzupełnij dane.", "send_email": "on"},
+    )
+    assert response.status_code == 302
+    factory = create_session_factory(admin_app.config["DATABASE_URL"])
+    with factory() as db:
+        saved = db.get(FormSubmission, submission_pk)
+        assert saved.process_status == "RETURNED_FOR_CORRECTION"
+        assert "_audit_pending" not in (saved.data_json or {})
+        log = db.execute(select(EmailLog).where(
+            EmailLog.submission_id == submission_pk,
+            EmailLog.event_type == "returned_for_correction",
+        )).scalar_one()
+        assert log.status == "skipped" and log.error_message == "SYSTEM_MAIL_DISABLED"
+
+
 def test_required_audit_retry_finishes_second_training_agreement_event_without_repeating_continuation(
     admin_app, admin_client, monkeypatch,
 ):
@@ -4677,6 +4702,8 @@ def test_new_submission_notification_editor_saves_draft_and_requires_form_permis
     assert page.status_code == 200
     assert "Powiadomienia o nowych zgłoszeniach" in page.get_data(as_text=True)
     assert "Powiadomienia o dokumentach" in page.get_data(as_text=True)
+    assert 'name="system_mail_disabled"' in page.get_data(as_text=True)
+    assert 'name="system_mail_disabled" checked' not in page.get_data(as_text=True)
     assert 'name="document_notifications_enabled"' in page.get_data(as_text=True)
     step_ids = re.findall(r'name="document_notification_steps" value="([^"]+)"', page.get_data(as_text=True))
     assert len(step_ids) >= 2
@@ -4686,6 +4713,7 @@ def test_new_submission_notification_editor_saves_draft_and_requires_form_permis
     payload = {"csrf_token": token, "active_tab": "emails", "name": "Wniosek",
                "slug": "admin-notice-settings", "title": "Wniosek",
                "new_submission_notification_present": "1",
+               "system_mail_disabled": "on",
                "new_submission_notification_enabled": "on",
                "new_submission_notification_email": "office@example.org",
                "document_notifications_enabled": "on",
@@ -4704,9 +4732,12 @@ def test_new_submission_notification_editor_saves_draft_and_requires_form_permis
             "enabled": True, "recipient_email": "office@example.org",
             "document_notifications_enabled": True, "document_notification_steps": step_ids[:2],
         }
+        assert form.definition_json["system_mail_disabled"] is True
         version = db.execute(select(FormVersion).where(FormVersion.form_id == form_id)).scalars().first()
         assert version and version.definition_json["new_submission_notification"]["recipient_email"] == "office@example.org"
+        assert version.definition_json["system_mail_disabled"] is True
     reloaded = admin_client.get(f"/admin/forms/{form_id}/edit?tab=emails").get_data(as_text=True)
+    assert 'name="system_mail_disabled" checked' in reloaded
     assert 'name="document_notifications_enabled" checked' in reloaded
     for step_id in step_ids[:2]:
         assert f'name="document_notification_steps" value="{step_id}" checked' in reloaded
@@ -4723,6 +4754,10 @@ def test_new_submission_notification_editor_saves_draft_and_requires_form_permis
         **payload, "csrf_token": workflow_token, "active_tab": "workflow",
         "new_submission_notification_email": "stolen@example.org"})
     assert denied.status_code == 403
+    denied_switch = limited.post(f"/admin/forms/{form_id}/edit", data={
+        **{key: value for key, value in payload.items() if key != "system_mail_disabled"},
+        "csrf_token": workflow_token, "active_tab": "workflow"})
+    assert denied_switch.status_code == 403
     with factory() as db:
         assert db.get(Form, form_id).definition_json["new_submission_notification"]["recipient_email"] == "office@example.org"
 

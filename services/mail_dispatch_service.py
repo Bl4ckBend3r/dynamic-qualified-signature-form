@@ -78,9 +78,30 @@ class MailDispatchResult:
     def sent(self) -> bool:
         return self.status == "sent"
 
+    @property
+    def skipped_by_policy(self) -> bool:
+        return self.status == "skipped" and self.error_message == "SYSTEM_MAIL_DISABLED"
+
 
 class MailDispatchService:
     """Central facade for rendering, sending and logging application e-mails."""
+
+    def _disabled_system_mail_result(self, *, db, form, submission, event_type,
+                                     recipient="", system_mail=False, definition=None):
+        if not system_mail or event_type not in SYSTEM_MAIL_BY_ID or form is None:
+            return None
+        if definition is None:
+            version = getattr(submission, "form_version", None)
+            if getattr(submission, "form_version_id", None) and version is None:
+                return None
+            definition = (version.definition_json if version else getattr(form, "definition_json", {})) or {}
+        if not isinstance(definition, dict) or definition.get("system_mail_disabled") is not True:
+            return None
+        reason = "SYSTEM_MAIL_DISABLED"
+        log = self.log_email(db, form=form, submission=submission, to_email=str(recipient or ""),
+                             status="skipped", event_type=event_type, error_message=reason)
+        current_app.logger.info("mail_skipped reason=%s event=%s form_id=%s", reason, event_type, form.id)
+        return MailDispatchResult("skipped", recipient=str(recipient or ""), error_message=reason, log=log)
 
     def __init__(
         self,
@@ -404,6 +425,11 @@ class MailDispatchService:
                                   action_text="", action_url="", action_link_label="",
                                   template_context=None):
         """Render a plain event notice through the same submission mail layout."""
+        system_mail = event_type in SYSTEM_MAIL_BY_ID and sent_by_id is None
+        skipped = self._disabled_system_mail_result(db=db, form=form, submission=submission,
+            event_type=event_type, recipient=recipient, system_mail=system_mail)
+        if skipped is not None:
+            return skipped
         context = self.build_context_for_submission(form, submission, [])
         version = getattr(submission, "form_version", None)
         definition = (version.definition_json if version else {}) or {}
@@ -577,9 +603,14 @@ class MailDispatchService:
         at_most_once_marker: str = "",
         repeatable_group_key: str = "",
         repeatable_item_id: str = "",
+        system_mail: bool = False,
     ) -> MailDispatchResult:
         if _is_archived_submission(db, submission):
             return MailDispatchResult("skipped", error_message="Zgłoszenie jest archiwalne.")
+        skipped = self._disabled_system_mail_result(db=db, form=form, submission=submission,
+            event_type=event_type, recipient=recipient, system_mail=system_mail)
+        if skipped is not None:
+            return skipped
         recipient = str(recipient or "").strip()
         subject = str(subject or "").strip()
         if not recipient:
@@ -808,9 +839,16 @@ class MailDispatchService:
         force_send: bool = False,
         at_most_once_key: str = "",
         use_configured_sources: bool = True,
+        system_mail: bool = False,
+        system_definition: dict | None = None,
     ) -> MailDispatchResult:
         if _is_archived_submission(db, submission):
             return MailDispatchResult("skipped", error_message="Zgłoszenie jest archiwalne.")
+        skipped = self._disabled_system_mail_result(db=db, form=form, submission=submission,
+            event_type=event_type, recipient=to_email or getattr(submission, "email", ""),
+            system_mail=system_mail, definition=system_definition)
+        if skipped is not None:
+            return skipped
         if bool(record_uuid) != bool(group_key) or (participant_snapshot is not None and not record_uuid):
             return MailDispatchResult('failed', error_message='Zdarzenie osoby wymaga grupy i UUID odbiorcy.')
         version = getattr(submission, "form_version", None)
@@ -894,6 +932,10 @@ class MailDispatchService:
         """Deliver one registered office agreement with its verified stored bytes attached."""
         from hashlib import sha256
 
+        skipped = self._disabled_system_mail_result(db=db, form=form, submission=submission,
+            event_type="agreement_signed_by_office", recipient=submission.email, system_mail=True)
+        if skipped is not None:
+            return skipped
         template = self.resolve_system_template(db, event_type="agreement_signed_by_office", form=form)
         try:
             content = storage.read_bytes(final_file.storage_path)
@@ -917,6 +959,7 @@ class MailDispatchService:
                            "signed_agreements_text": final_file.filename},
             at_most_once_key=f"office-agreement-file:{final_file.id}",
             use_configured_sources=False,
+            system_mail=True,
         )
 
     def dispatch_decision_email(self, submission_id: str, decision: str) -> MailDispatchResult:
@@ -1009,6 +1052,11 @@ class MailDispatchService:
             form = db.execute(select(Form).where(Form.slug == submission.form_slug)).scalar_one_or_none()
             if form is None:
                 return MailDispatchResult("skipped", error_message="Brak formularza.")
+            skipped = self._disabled_system_mail_result(db=db, form=form, submission=submission,
+                event_type=NEW_SUBMISSION_ADMIN_EVENT, recipient=recipient, system_mail=True)
+            if skipped is not None:
+                self._commit_email_log(db)
+                return skipped
             already_recorded = db.execute(select(EmailLog.id).where(
                 EmailLog.submission_id == submission.id,
                 EmailLog.event_type == NEW_SUBMISSION_ADMIN_EVENT,
@@ -1041,7 +1089,7 @@ class MailDispatchService:
                 event_type=NEW_SUBMISSION_ADMIN_EVENT, recipient=recipient,
                 subject=self.render_subject(template.subject, context),
                 html_body=html_body, text_body=text_body, db=db, form=form, submission=submission,
-                footer=footer, inline_images=inline_images,
+                footer=footer, inline_images=inline_images, system_mail=True,
             )
             self._commit_email_log(db)
             return result
@@ -1112,6 +1160,11 @@ class MailDispatchService:
             form = db.execute(select(Form).where(Form.slug == submission.form_slug)).scalar_one_or_none()
             if form is None or submission.form_version.form_id != form.id:
                 return MailDispatchResult("skipped", error_message="Brak formularza.")
+            skipped = self._disabled_system_mail_result(db=db, form=form, submission=submission,
+                event_type=DOCUMENT_RECEIVED_ADMIN_EVENT, recipient=recipient, system_mail=True)
+            if skipped is not None:
+                self._commit_email_log(db)
+                return skipped
             title = " ".join(str(definition.get("title") or form.title or form.name or form.slug).split())
             step_label = str(next((matching.get(key) for key in
                 ("admin_label", "user_label", "label", "name", "id") if matching.get(key)), ""))
@@ -1146,7 +1199,7 @@ class MailDispatchService:
                 event_type=DOCUMENT_RECEIVED_ADMIN_EVENT, recipient=recipient,
                 subject=self.render_subject(template.subject, context), html_body=html_body,
                 text_body=text_body, db=db, form=form, submission=submission,
-                footer=footer, inline_images=inline_images,
+                footer=footer, inline_images=inline_images, system_mail=True,
             )
             if result.log is not None:
                 result.log.administrator_message = event_id
@@ -1175,6 +1228,11 @@ class MailDispatchService:
             if submission is None:
                 return MailDispatchResult("skipped", error_message="Brak zgłoszenia.")
             form = db.execute(select(Form).where(Form.slug == submission.form_slug)).scalar_one_or_none()
+            skipped = self._disabled_system_mail_result(db=db, form=form, submission=submission,
+                event_type="submission_received", recipient=submission.email, system_mail=True)
+            if skipped is not None:
+                self._commit_email_log(db)
+                return skipped
             template = self.resolve_system_template(db, event_type="submission_received")
             if form is None or template is None or not template.is_active:
                 current_app.logger.warning("mail_skipped reason=submission_template_missing_or_inactive form_slug=%s", submission.form_slug)
@@ -1200,7 +1258,7 @@ class MailDispatchService:
                     return self._dispatch_record_notifications(db=db, form=form, submission=submission, template=template,
                         definition=definition, sources=sources, event_type=event,
                         event_id=operation_id or 'submission_created',
-                        at_most_once_key=operation_id)
+                        at_most_once_key=operation_id, system_mail=True)
             if any(isinstance(field, dict) and field.get("type") == "repeatable_group"
                    and (field.get("submission_confirmation") or {}).get("enabled")
                    for field in definition.get("fields") or []):
@@ -1258,6 +1316,7 @@ class MailDispatchService:
                     if operation_id
                     else ""
                 ),
+                system_mail=True,
             )
             self._commit_email_log(db)
             return result
@@ -1278,6 +1337,12 @@ class MailDispatchService:
             form = db.get(Form, draft.form_id)
             if form is None:
                 return MailDispatchResult("skipped", error_message="Brak formularza.")
+            skipped = self._disabled_system_mail_result(db=db, form=form, submission=None,
+                event_type="form_draft_resume", recipient=draft.email, system_mail=True,
+                definition=(draft.form_version.definition_json if draft.form_version else form.definition_json))
+            if skipped is not None:
+                self._commit_email_log(db)
+                return skipped
             template = self.resolve_system_template(db, event_type="form_draft_resume", form=form)
             result = self.dispatch_to_submission(
                 db=db,
@@ -1286,6 +1351,8 @@ class MailDispatchService:
                 template=template,
                 to_email=draft.email,
                 event_type="form_draft_resume",
+                system_mail=True,
+                system_definition=(draft.form_version.definition_json if draft.form_version else form.definition_json),
                 extra_context={
                     "draft_resume_url": resume_url,
                     "draft_expires_at": draft.expires_at.isoformat(),
@@ -1344,10 +1411,18 @@ class MailDispatchService:
     def _dispatch_record_notifications(self, *, db, form, submission, template, definition, sources,
             event_type, event_id='', record_uuid='', group_key='', participant_snapshot=None,
             item_decision_id=None, sent_by_id=None, extra_context=None, subject_template='',
-            force_send=False, legacy_confirmation=False, at_most_once_key='', attachments=None):
+            force_send=False, legacy_confirmation=False, at_most_once_key='', attachments=None,
+            system_mail=False):
         from sqlalchemy import or_, select
         from models import EmailLog, FormSubmission, MailTemplate
         from form_loader import EMAIL_REGEX
+
+        skipped = self._disabled_system_mail_result(db=db, form=form, submission=submission,
+            event_type=event_type, recipient=getattr(submission, "email", ""),
+            system_mail=system_mail, definition=definition)
+        if skipped is not None:
+            self._commit_email_log(db)
+            return skipped
 
         if template is None or getattr(template, 'is_active', True) is False:
             return MailDispatchResult('skipped', error_message='Brak aktywnego szablonu maila.')
@@ -1516,6 +1591,11 @@ class MailDispatchService:
             form = db.execute(select(Form).where(Form.slug == submission.form_slug)).scalar_one_or_none()
             if form is None:
                 return MailDispatchResult("skipped", error_message="Brak formularza.")
+            skipped = self._disabled_system_mail_result(db=db, form=form, submission=submission,
+                event_type=event_type, recipient=recipient or submission.email, system_mail=True)
+            if skipped is not None:
+                self._commit_email_log(db)
+                return skipped
             template = self.resolve_system_template(db, event_type=event_type, form=form)
             context = dict(extra_context)
             if include_correction_url:
@@ -1538,6 +1618,7 @@ class MailDispatchService:
                 extra_context=context,
                 event_id=operation_id,
                 at_most_once_key=operation_id,
+                system_mail=True,
             )
             self._commit_email_log(db)
             return result

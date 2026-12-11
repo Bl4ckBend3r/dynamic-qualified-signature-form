@@ -974,11 +974,13 @@ def form_edit(form_id: int):
                 current_notification = current_app.extensions["services"].form_config_service.normalize_form_config(
                     current_definition
                 ).get("new_submission_notification")
-                if (
+                mail_settings_changed = (
                     updated_definition.get("new_submission_notification") != current_notification
-                    and not current_app.extensions["services"].permission_service.has_permission(
-                        db, g.admin_user, "can_edit_form", form=form,
-                    )
+                    or (updated_definition.get("system_mail_disabled") is True)
+                    != (current_definition.get("system_mail_disabled") is True)
+                )
+                if mail_settings_changed and not current_app.extensions["services"].permission_service.has_permission(
+                    db, g.admin_user, "can_edit_form", form=form,
                 ):
                     abort(403)
                 current_training_field = TrainingCatalogService.get_training_field(

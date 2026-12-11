@@ -637,8 +637,10 @@ def test_dispatch_raw_missing_recipient_is_safe_and_logged():
     assert "Brak odbiorcy" in db.rows[0].error_message
 
 
-def _seed_new_submission_notice(app, slug, *, enabled, recipient, submitted_at=None):
+def _seed_new_submission_notice(app, slug, *, enabled, recipient, submitted_at=None,
+                                system_mail_disabled=False, submission_email=""):
     definition = {"title": f"Formularz {slug}", "fields": [],
+                  "system_mail_disabled": system_mail_disabled,
                   "new_submission_notification": {"enabled": enabled, "recipient_email": recipient}}
     form_id = create_form(app, slug=slug, definition_json=definition)
     factory = create_session_factory(app.config["DATABASE_URL"])
@@ -649,12 +651,56 @@ def _seed_new_submission_notice(app, slug, *, enabled, recipient, submitted_at=N
         db.flush()
         submission = FormSubmission(submission_id=f"submission-{slug}", form_slug=slug,
                                     form_version_id=version.id, pesel="12345678901",
+                                    email=submission_email,
                                     process_status="FORM_SUBMITTED")
         if submitted_at is not None:
             submission.created_at = submitted_at
         db.add(submission)
         db.commit()
     return form_id, f"submission-{slug}"
+
+
+def test_system_mail_switch_skips_form_mail_but_allows_workflow_manual_and_global(admin_app):
+    form_id, public_id = _seed_new_submission_notice(
+        admin_app, "system-mail-off", enabled=True, recipient="office@example.org",
+        system_mail_disabled=True, submission_email="participant@example.org")
+    _, enabled_id = _seed_new_submission_notice(
+        admin_app, "system-mail-on", enabled=True, recipient="office@example.org")
+    sent = []
+    dispatcher = admin_app.extensions["services"].mail_dispatch_service
+    dispatcher.smtp_sender = lambda **kwargs: sent.append(kwargs)
+    factory = create_session_factory(admin_app.config["DATABASE_URL"])
+    with admin_app.test_request_context("/"):
+        assert dispatcher.dispatch_new_submission_notification(public_id).error_message == "SYSTEM_MAIL_DISABLED"
+        assert dispatcher.dispatch_submission_received(public_id).error_message == "SYSTEM_MAIL_DISABLED"
+        assert dispatcher.dispatch_new_submission_notification(enabled_id).sent
+        with factory() as db:
+            form = db.get(Form, form_id)
+            submission = db.execute(select(FormSubmission).where(
+                FormSubmission.submission_id == public_id)).scalar_one()
+            form.definition_json = {**form.definition_json, "system_mail_disabled": False}
+            db.flush()
+            workflow = dispatcher.dispatch_to_submission(
+                db=db, form=form, submission=submission,
+                template=SimpleNamespace(subject="Workflow", html_body="<p>Workflow</p>",
+                                         text_body="Workflow", is_active=True),
+                to_email=submission.email, event_type="stage_rollback")
+            manual = dispatcher.dispatch_raw(
+                db=db, form=form, submission=submission, event_type="manual",
+                recipient=submission.email, subject="Ręczna", html_body="<p>Ręczna</p>")
+            db.commit()
+            assert workflow.sent and manual.sent
+        global_result = MailDispatchService(smtp_sender=lambda **kwargs: sent.append(kwargs)).dispatch_raw(
+            event_type="password_reset", recipient="user@example.org", subject="Reset",
+            html_body="<p>Reset</p>", system_mail=True)
+        assert global_result.sent
+    with factory() as db:
+        logs = db.execute(select(EmailLog).where(
+            EmailLog.public_submission_id == public_id)).scalars().all()
+        assert {log.event_type for log in logs if log.error_message == "SYSTEM_MAIL_DISABLED"} == {
+            "new_submission_admin", "submission_received"}
+        assert all(log.status == "skipped" for log in logs if log.error_message == "SYSTEM_MAIL_DISABLED")
+    assert len(sent) == 4
 
 
 def test_new_submission_notice_is_per_form_version_and_idempotent(admin_app):

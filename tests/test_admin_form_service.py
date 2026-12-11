@@ -91,6 +91,20 @@ def test_new_submission_notification_admin_round_trip_and_validation():
     }
 
 
+def test_system_mail_checkbox_is_form_scoped_and_defaults_to_unchecked():
+    original = normalize_admin_form_definition({"title": "Wniosek", "fields": []})
+    assert original.get("system_mail_disabled") is not True
+    enabled = build_form_definition_from_admin_form(original, {
+        "new_submission_notification_present": "1", "system_mail_disabled": "on",
+    })
+    assert enabled["system_mail_disabled"] is True
+    assert normalize_admin_form_definition(enabled)["system_mail_disabled"] is True
+    disabled = build_form_definition_from_admin_form(enabled, {
+        "new_submission_notification_present": "1",
+    })
+    assert disabled["system_mail_disabled"] is False
+
+
 def test_document_notification_steps_save_one_or_many_and_validate_ids():
     definition = normalize_admin_form_definition({
         "title": "Wniosek", "fields": [],

@@ -1051,7 +1051,8 @@ def submission_audit_retry(form_id: int, submission_pk: int):
                     operation_id=str(marker.get("operation_id") or ""),
                 )
                 already_recorded = mail_result.error_message == "Wiadomość została już trwale zarejestrowana."
-                if continuation.get("recipient") and mail_result.status not in {"sent", "queued"} and not already_recorded:
+                if (continuation.get("recipient") and mail_result.status not in {"sent", "queued"}
+                        and not already_recorded and not mail_result.skipped_by_policy):
                     continuation_failed = True
             except Exception as exc:
                 continuation_failed = True
@@ -1549,7 +1550,7 @@ def submission_stage_rollback(submission_id: str):
                     mail_result = None
                 if mail_result is None:
                     flash("Etap cofnięto, ale nie udało się przygotować powiadomienia e-mail.", "warning")
-                elif mail_result.status != "sent":
+                elif mail_result.status != "sent" and not mail_result.skipped_by_policy:
                     flash(
                         "Etap cofnięto, ale powiadomienie e-mail nie zostało wysłane: "
                         + (mail_result.error_message or "brak szczegółów błędu"),
@@ -1956,6 +1957,7 @@ def submission_return_for_correction(submission_id: str):
             )
             return redirect(url_for("admin.submission_detail", form_id=form.id, submission_pk=submission.id))
         mail_status = "not_requested"
+        mail_result = None
         if send_email:
             if not result.recipient_email:
                 mail_status = "skipped_no_recipient"
@@ -1978,7 +1980,8 @@ def submission_return_for_correction(submission_id: str):
                         exc.__class__.__name__,
                     )
 
-        if mail_status in {"not_requested", "skipped_no_recipient", "sent", "queued"}:
+        if (mail_status in {"not_requested", "skipped_no_recipient", "sent", "queued"}
+                or (mail_result is not None and mail_result.skipped_by_policy)):
             _finish_required_audit_continuation(db, submission, audit_marker)
 
         if request.is_json:
@@ -1991,7 +1994,7 @@ def submission_return_for_correction(submission_id: str):
                 "superseded_files": result.superseded_files,
                 "mail_status": mail_status,
             }
-        if send_email and mail_status not in {"sent", "queued"}:
+        if send_email and mail_status not in {"sent", "queued"} and not (mail_result and mail_result.skipped_by_policy):
             flash("Zgłoszenie wysłano do poprawy, ale wiadomość e-mail nie została wysłana.", "warning")
         flash("Zgłoszenie zostało wysłane do ponownego uzupełnienia.", "success")
         return redirect(request.form.get("next") or url_for("admin.submission_detail", form_id=form.id, submission_pk=submission.id))
@@ -2038,6 +2041,7 @@ def _send_stage_rollback_email(db, form, submission, reason: str, target_status:
         to_email=submission.email,
         subject_template=template.subject,
         event_type="stage_rollback",
+        system_mail=True,
         sent_by_id=g.admin_user.id,
         files=files,
         context_builders={
@@ -2282,6 +2286,7 @@ def _notify_beneficiary_agreement_decision(
     to_email=submission.email,
     subject_template=template.subject,
     event_type=("agreement_signed_by_office" if confirmed else "agreement_rejected_by_office"),
+    system_mail=True,
     sent_by_id=g.admin_user.id,
     files=files,
     attachments=attachments,
@@ -2328,7 +2333,7 @@ def _notify_beneficiary_agreement_decision(
 
     db.commit()
 
-    if not mail_result.sent:
+    if not mail_result.sent and not mail_result.skipped_by_policy:
         flash(
             "Decyzję zapisano, ale e-mail nie został wysłany: "
             + (mail_result.error_message or "brak szczegółów błędu"),

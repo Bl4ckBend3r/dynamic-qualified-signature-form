@@ -591,6 +591,8 @@ def build_form_definition_from_admin_form(
     definition = apply_training_selection_from_admin_form(definition, form_data)
     definition = normalize_admin_form_definition(definition)
     if form_data.get("new_submission_notification_present") == "1":
+        definition["system_mail_disabled"] = form_data.get("system_mail_disabled") == "on"
+    if form_data.get("new_submission_notification_present") == "1":
         available_steps = {
             str(step.get("id")) for step in (definition.get("workflow") or {}).get("steps") or []
             if isinstance(step, dict) and str(step.get("id") or "").strip()

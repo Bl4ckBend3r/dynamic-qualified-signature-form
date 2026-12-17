@@ -33,6 +33,11 @@ projektu i szybki start pozostają w [`README.md`](../README.md).
 - [`testing/test-reczny-csrf-logowania.md`](testing/test-reczny-csrf-logowania.md) —
   ręczny test ochrony CSRF logowania.
 
+## Narzędzia deweloperskie
+
+- [`GRAPHIFY_INTEGRATION.md`](GRAPHIFY_INTEGRATION.md) — lokalny graf kodu Graphify,
+  integracja z Claude Code i hooki Git.
+
 ## Archiwum i raporty
 
 - `archive/` — historyczne plany i raporty zachowane wyłącznie jako kontekst.

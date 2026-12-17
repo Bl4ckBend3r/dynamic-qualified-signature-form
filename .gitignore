@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 .venv/
+.venv_backup/
 
 # Python and test caches
 __pycache__/
@@ -20,6 +21,7 @@ __pycache__/
 .coverage.*
 coverage.xml
 htmlcov/
+.codex*
 
 # Runtime-generated data
 # `data/` is the legacy runtime location; new local runtime data belongs in
@@ -99,3 +101,11 @@ docs\archive
 *.back*
 *.bak*
 diagnose_signed_pdf.py
+
+# Graphify: lokalny, odtwarzalny graf i jego pamiec podreczna
+# (strategia: docs/GRAPHIFY_INTEGRATION.md)
+graphify-out/cache/
+graphify-out/
+
+# Robocze notatki sesji Claude Code
+STATE.md

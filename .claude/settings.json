@@ -1,0 +1,70 @@
+{
+  "disableClaudeAiConnectors": true,
+  "env": {
+    "GRAPHIFY_BACKEND": "none"
+  },
+  "permissions": {
+    "deny": [
+      "Bash(graphify label *)",
+      "Bash(graphify add *)",
+      "Bash(graphify clone *)",
+      "Bash(graphify prs *)",
+      "Bash(graphify * --backend*)",
+      "Bash(graphify * --google-workspace*)",
+      "Bash(graphify * --postgres*)",
+      "Bash(graphify * --no-gitignore*)",
+      "Bash(graphify export * --push*)",
+      "Bash(graphify hook install*)",
+      "Bash(*graphify.llm*)",
+      "Bash(*GRAPHIFY_BACKEND=claude*)",
+      "PowerShell(graphify label *)",
+      "PowerShell(graphify add *)",
+      "PowerShell(graphify clone *)",
+      "PowerShell(graphify prs *)",
+      "PowerShell(graphify * --backend*)",
+      "PowerShell(graphify * --google-workspace*)",
+      "PowerShell(graphify * --postgres*)",
+      "PowerShell(graphify * --no-gitignore*)",
+      "PowerShell(graphify export * --push*)",
+      "PowerShell(graphify hook install*)",
+      "PowerShell(*graphify.llm*)",
+      "PowerShell(*GRAPHIFY_BACKEND=claude*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphify hook-guard search",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphify hook-guard read",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphify hook-guard compact",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

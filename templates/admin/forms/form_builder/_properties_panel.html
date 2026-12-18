@@ -1,173 +1,32 @@
-<aside
-  class="form-builder__properties"
-  data-properties-panel
-  aria-label="Właściwości pola"
->
-  <div class="form-builder__properties-empty" data-properties-empty>
-    <h3>Właściwości pola</h3>
-    <p>Kliknij pole na formularzu, aby zmienić jego ustawienia.</p>
-  </div>
-  <div data-properties-content hidden>
-    <div class="form-builder__properties-heading">
-      <h3>Właściwości pola</h3>
-      <button
-        type="button"
-        class="admin-link-button"
-        data-close-properties
-        aria-label="Zamknij właściwości"
-      >
-        ×
-      </button>
+<aside class="fb-panel fb-panel--right form-builder__properties" id="fb-properties-panel" data-properties-panel aria-labelledby="fb-properties-title">
+    <div class="fb-panel__head">
+        <h2 class="fb-panel__title" id="fb-properties-title" data-properties-title>Właściwości</h2>
+        <div class="fb-panel__actions">
+            <button type="button" class="fb-iconbtn" data-properties-duplicate aria-label="Duplikuj pole" title="Duplikuj pole">
+                <svg class="fb-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h12v12H8zM4 16V4h12"/></svg>
+            </button>
+            <button type="button" class="fb-iconbtn fb-iconbtn--danger" data-properties-delete aria-label="Usuń pole" title="Usuń pole">
+                <svg class="fb-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>
+            </button>
+            <button type="button" class="fb-iconbtn" data-close-properties aria-label="Odznacz pole i zamknij właściwości" title="Zamknij">
+                <svg class="fb-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+        </div>
     </div>
-
-    <label data-label-setting>
-      <span>Etykieta</span>
-      <input data-property="label" />
-    </label>
-
-    <label data-static-text-setting hidden>
-      <span>Treść informacji</span>
-      <textarea rows="6" data-static-text-content></textarea>
-    </label>
-
-    <label data-name-setting>
-      <span>Nazwa pola</span>
-      <input data-property="name" spellcheck="false" />
-    </label>
-
-    <small data-name-help>
-      Nazwy istniejącego pola nie można zmienić, aby nie zerwać powiązań z
-      danymi.
-    </small>
-
-    <label data-type-setting>
-      <span>Typ</span>
-      <select data-property="type"></select>
-    </label>
-
-    <fieldset class="form-builder__widths" data-width-setting>
-      <legend>Szerokość</legend>
-      <div data-width-options></div>
-    </fieldset>
-    <label data-placeholder-setting
-      ><span>Placeholder</span><input data-property="placeholder"
-    /></label>
-    <fieldset class="form-builder__availability">
-      <legend>Dostępność w etapach</legend>
-      <p>
-        Określ osobno, kiedy pole jest widoczne, możliwe do edycji i wymagane.
-      </p>
-      <div
-        class="form-builder__availability-table"
-        data-availability-settings
-      ></div>
-
-      <div data-file-settings hidden>
-        <label>
-          <span>Dozwolone formaty plików</span>
-          <input
-            type="text"
-            data-property="allowed_extensions"
-            placeholder="pdf, docx, jpg, png"
-          />
-          <small>Rozszerzenia oddziel przecinkami.</small>
-        </label>
-
-        <label class="form-builder__checkbox">
-          <input type="checkbox" data-property="verify_electronic_signature" />
-          <span>Weryfikuj podpis elektroniczny</span>
-        </label>
-      </div>
-    </fieldset>
-    <fieldset data-conditions-setting>
-      <legend>Warunki pola</legend>
-      {% for kind, title in [('visible_if', 'Widoczne, gdy'), ('required_if', 'Wymagane, gdy')] %}
-      <div data-condition="{{ kind }}">
-        <strong>{{ title }}</strong>
-        <label><span>Pole sterujące</span><select data-condition-part="field"><option value="">Wybierz pole</option></select></label>
-        <label><span>Operator</span><select data-condition-part="operator">
-          {% for operator, label in [('equals', 'równa się'), ('not_equals', 'nie równa się'), ('in', 'jest jedną z'), ('not_in', 'nie jest żadną z'), ('is_empty', 'jest puste'), ('is_not_empty', 'nie jest puste'), ('contains', 'zawiera'), ('not_contains', 'nie zawiera'), ('contains_any', 'zawiera dowolną z'), ('contains_all', 'zawiera wszystkie'), ('contains_none', 'nie zawiera żadnej')] %}<option value="{{ operator }}">{{ label }}</option>{% endfor %}
-        </select></label>
-        <label data-condition-value-setting><span>Wartość</span><input data-condition-part="value" /><select data-condition-option-value hidden></select></label>
-      </div>
-      {% endfor %}
-    </fieldset>
-    <label class="form-builder__checkbox" data-consent-setting hidden>
-      <input type="checkbox" data-property="consent" />
-      <span>Pole jest zgodą lub oświadczeniem</span>
-    </label>
-    <label class="form-builder__checkbox" data-multiple-setting hidden>
-      <input type="checkbox" data-property="multiple" />
-      <span>Wybór wielu opcji (także przy jednej opcji)</span>
-    </label>
-    <fieldset class="form-builder__documents" data-documents-setting>
-      <legend>Dokumenty</legend>
-      <label class="form-builder__checkbox">
-        <input type="checkbox" data-document-usage="declaration" />
-        <span>Użyj w deklaracji</span>
-      </label>
-    </fieldset>
-    <label data-options-setting hidden
-      ><span>Opcje (jedna w wierszu)</span
-      ><textarea rows="6" data-property="options"></textarea>
-    </label>
-    <div data-repeatable-group-settings hidden>
-      <label>
-        <span>Minimalna liczba elementów</span>
-        <input type="number" min="0" data-property="min_items" />
-      </label>
-
-      <label>
-        <span>Maksymalna liczba elementów</span>
-        <input type="number" min="1" data-property="max_items" />
-      </label>
-
-      <label>
-        <span>Tekst przycisku dodawania</span>
-        <input data-property="add_label" placeholder="Dodaj" />
-      </label>
-
-      <label>
-        <span>Nazwa pojedynczego elementu</span>
-        <input data-property="item_label" placeholder="Element" />
-      </label>
-
-      <p>Pola wewnętrzne grupy zostaną skonfigurowane w kolejnym etapie.</p>
+    <div class="fb-panel__body fb-properties-empty form-builder__properties-empty" data-properties-empty>
+        <p><strong>Zaznacz pole</strong> w obszarze roboczym lub w zakładce „Struktura”, aby zmienić jego ustawienia.</p>
+        <p class="fb-panel__hint">Ustawienia są pogrupowane:</p>
+        <ul class="fb-properties-empty__list">
+            <li><strong>Ogólne</strong> – etykieta, nazwa techniczna, typ, wymagalność, tekst pomocniczy</li>
+            <li><strong>Opcje odpowiedzi</strong> – dla list, jednokrotnego i wielokrotnego wyboru, zgód</li>
+            <li><strong>Wygląd i układ</strong> – szerokość pola w wierszu</li>
+            <li><strong>Walidacja</strong> – reguły właściwe dla typu pola</li>
+            <li><strong>Logika warunkowa</strong> – warunki widoczności i wymagalności</li>
+            <li><strong>Dostępność w etapach</strong> – widoczność, edycja i wymagalność w procesie</li>
+            <li><strong>Dane i bezpieczeństwo</strong> – klasyfikacja danych, etykieta w dokumentach, „Użyj w deklaracji”</li>
+        </ul>
+        <p class="fb-panel__hint">Dostępność w procesie i specjalistyczna konfiguracja pola są zachowywane bez zmian – edytor zmienia tylko ustawienia, które edytujesz.</p>
+        <p class="fb-panel__hint">Skróty: Ctrl+Z cofnij, Ctrl+Y ponów, Ctrl+S zapisz, Alt+↑/↓ przenieś pole, Delete usuń zaznaczone pole.</p>
     </div>
-    <details class="form-builder__advanced">
-      <summary>Dodatkowe ustawienia</summary>
-      <label
-        ><span>Sekcja</span
-        ><input data-property="section" placeholder="np. Dane kandydata"
-      /></label>
-      <label
-        ><span>Klasyfikacja danych</span
-        ><select data-property="data_classification">
-          <option value="normal">Zwykłe</option>
-          <option value="personal">Osobowe</option>
-          <option value="sensitive">Wrażliwe</option>
-        </select></label
-      >
-      <label
-        ><span>Etykieta w dokumentach</span
-        ><input data-property="document_label"
-      /></label>
-      <p>
-        Dostępność w procesie i specjalistyczna konfiguracja pola są zachowywane
-        bez zmian.
-      </p>
-    </details>
-    <div class="form-builder__field-actions">
-      <button type="button" class="admin-button-secondary" data-duplicate-field>
-        Duplikuj
-      </button>
-      <button
-        type="button"
-        class="admin-link-button admin-danger-link"
-        data-delete-field
-      >
-        Usuń pole
-      </button>
-    </div>
-  </div>
+    <div class="fb-panel__body fb-properties" data-properties-body data-properties-content hidden></div>
 </aside>

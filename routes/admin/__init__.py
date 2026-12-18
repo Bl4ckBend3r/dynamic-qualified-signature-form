@@ -926,6 +926,7 @@ def mail_template_type_score(template: MailTemplate, submission: FormSubmission)
 
 from . import dashboard  # noqa: E402,F401
 from . import forms  # noqa: E402,F401
+from . import form_import  # noqa: E402,F401
 from . import logos  # noqa: E402,F401
 from . import mail  # noqa: E402,F401
 from . import mail_settings  # noqa: E402,F401

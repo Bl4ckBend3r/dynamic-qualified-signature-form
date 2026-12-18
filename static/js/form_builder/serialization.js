@@ -8,6 +8,7 @@ export function readBuilderConfig(root) {
         widths: readJson("[data-builder-widths]", {full: 12}),
         types: readJson("[data-builder-types]", ["text"]),
         workflowSteps: readJson("[data-builder-workflow-steps]", []),
+        editor: readJson("[data-builder-editor]", {}),
     };
 }
 
@@ -36,6 +37,18 @@ export function withKey(field) {
 
 export function serializeFields(fields) {
     return fields.map(serializeField);
+}
+
+/*
+ * Serializacja do zapisu. Identyfikatory nadane przez serwer po wcześniejszym zapisie
+ * są uzupełniane po nazwie, także dla stanów przywróconych przez Cofnij.
+ */
+export function serializeForSave(fields, idsByName = new Map()) {
+    return serializeFields(fields).map((field) =>
+        (field.id === null || field.id === undefined || field.id === "") && idsByName.has(field.name)
+            ? { ...field, id: idsByName.get(field.name) }
+            : field,
+    );
 }
 
 function serializeField(field) {

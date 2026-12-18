@@ -5,13 +5,25 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from flask import render_template, render_template_string
+from flask import render_template
+from jinja2.sandbox import SandboxedEnvironment
 from playwright.sync_api import sync_playwright
 
 from services.nextcloud_storage import create_nextcloud_storage_from_env
 
 
 NEXTCLOUD_LOGO_DIR = "Strona WWW/Formularze/Logo"
+
+# Application values available to administrator-edited document templates.
+# ``config``, ``request``, ``session`` and ``g`` are withheld on purpose.
+DOCUMENT_TEMPLATE_APP_VALUES = (
+    "app_name",
+    "app_base_path",
+    "APP_BASE_PATH",
+    "footer_service_documents",
+    "footer_contact",
+    "site_footer",
+)
 
 
 def inject_pdf_styles(app, html_string: str) -> str:
@@ -196,7 +208,24 @@ def generate_pdf_from_html(app, template_html: str, context: dict, output_path: 
     )
 
 
+def create_document_environment(app) -> SandboxedEnvironment:
+    """Build the sandbox for document templates, which are untrusted input."""
+    environment = SandboxedEnvironment(
+        autoescape=app.jinja_env.autoescape,
+        loader=app.jinja_env.loader,
+    )
+    environment.filters.update(app.jinja_env.filters)
+    environment.tests.update(app.jinja_env.tests)
+    environment.globals["url_for"] = app.url_for
+    return environment
+
+
 def render_document_html(app, template_html: str, context: dict) -> str:
     """Render the same Jinja and CSS pipeline used by final HTML-based PDFs."""
     with app.app_context():
-        return inject_pdf_styles(app, render_template_string(template_html, **context))
+        app_context: dict[str, Any] = {}
+        app.update_template_context(app_context)
+        values = {name: app_context[name] for name in DOCUMENT_TEMPLATE_APP_VALUES if name in app_context}
+        values.update(context)
+        template = create_document_environment(app).from_string(template_html)
+        return inject_pdf_styles(app, template.render(values))

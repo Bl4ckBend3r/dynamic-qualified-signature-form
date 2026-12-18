@@ -215,23 +215,34 @@ def test_builder_edit_and_preview_show_every_option_on_its_own_row(
         page.locator('[name="password"]').fill("layout-secret")
         page.locator('button[type="submit"]').click()
         page.goto(f"{live_server}/admin/forms/{form_id}/fields")
+        page.wait_for_selector("[data-form-builder].is-ready")
         for mode in ("edit", "preview"):
             page.locator(f'[data-builder-mode="{mode}"]').click()
+            # Podgląd korzysta z publicznego szablonu formularza w odizolowanej ramce (sandbox).
+            scope = page
+            if mode == "preview":
+                page.frame_locator("[data-preview-frame]").locator("[data-builder-preview-notice]").wait_for()
+                scope = page.locator("[data-preview-frame]").element_handle().content_frame()
+            radio = '.form-builder__field[data-field-type="radio"]' if mode == "edit" else '.form-row[data-field-name="termin"]'
+            checkbox = '.form-builder__field[data-field-type="checkbox"]' if mode == "edit" else '.form-row[data-field-name="zgody"]'
+            options = ".form-builder__option-preview" if mode == "edit" else ".option-list"
             for theme in ("light", "dark"):
                 page.evaluate("theme => document.documentElement.setAttribute('data-theme', theme)", theme)
+                if mode == "preview":
+                    scope.evaluate("theme => document.documentElement.setAttribute('data-theme', theme)", theme)
                 for width in (1200, 390):
                     page.set_viewport_size({"width": width, "height": 900})
-                    option_lists = page.locator('.form-builder__field[data-field-type="radio"] .form-builder__option-preview, .form-builder__field[data-field-type="checkbox"] .form-builder__option-preview')
+                    option_lists = scope.locator(f"{radio} {options}, {checkbox} {options}")
                     assert option_lists.count() == 2
-                    _assert_option_layout(page, '.form-builder__field[data-field-type="radio"] .form-builder__option-preview', 5)
-                    _assert_option_layout(page, '.form-builder__field[data-field-type="checkbox"] .form-builder__option-preview')
+                    _assert_option_layout(scope, f"{radio} {options}", 5)
+                    _assert_option_layout(scope, f"{checkbox} {options}")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                    half = page.locator('.form-builder__field[data-field-type="radio"] > .form-builder__option-preview > label').first.bounding_box()["width"]
-                    full = page.locator('.form-builder__field[data-field-type="checkbox"]').bounding_box()["width"]
+                    half = scope.locator(f"{radio} > {options} > label").first.bounding_box()["width"]
+                    full = scope.locator(checkbox).bounding_box()["width"]
                     if width == 1200 and mode == "preview":
                         assert half < full
                     if width == 390:
-                        available = page.locator('.form-builder__field[data-field-type="radio"] > .form-builder__option-preview').bounding_box()["width"]
+                        available = scope.locator(f"{radio} > {options}").bounding_box()["width"]
                         assert abs(half - available) < 2
     finally:
         context.close()
@@ -249,9 +260,11 @@ def test_builder_conditional_fields_follow_options_in_edit_and_preview(
         page.locator('[name="password"]').fill("layout-secret")
         page.locator('button[type="submit"]').click()
         page.goto(f"{live_server}/admin/forms/{form_id}/fields")
+        page.wait_for_selector("[data-form-builder].is-ready")
+        scope = {"current": page, "row": '.form-builder__field[data-field-name="{}"]'}
 
         def row(name):
-            return page.locator(f'.form-builder__field[data-field-name="{name}"]')
+            return scope["current"].locator(scope["row"].format(name))
 
         def parent_option(name):
             return row(name).evaluate(
@@ -269,6 +282,10 @@ def test_builder_conditional_fields_follow_options_in_edit_and_preview(
         assert parent_option("zgoda_obie") == "b"
 
         page.locator('[data-builder-mode="preview"]').click()
+        # Podgląd = publiczny szablon formularza w odizolowanej ramce; te same asercje na rzeczywistym rendererze.
+        page.frame_locator("[data-preview-frame]").locator("[data-builder-preview-notice]").wait_for()
+        scope["current"] = page.locator("[data-preview-frame]").element_handle().content_frame()
+        scope["row"] = '.form-row[data-field-name="{}"]'
         assert row("powod").is_hidden()
         row("termin").locator('input[value="a"]').check()
         assert row("powod").is_visible()
@@ -288,6 +305,8 @@ def test_builder_conditional_fields_follow_options_in_edit_and_preview(
         assert row("zgoda_obie").is_hidden()
         assert parent_option("zgoda_dowolna") == "b"
         page.locator('[data-builder-mode="edit"]').click()
+        scope.update(current=page, row='.form-builder__field[data-field-name="{}"]')
+        assert parent_option("zgoda_dowolna") in {"a", "b"}
         page.locator('.form-builder button[type="submit"]').click()
         page.wait_for_load_state("networkidle")
         with e2e_environment.session_factory() as db:

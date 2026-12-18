@@ -1,0 +1,57 @@
+{% macro svg(path) -%}
+<svg class="fb-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="{{ path }}"/></svg>
+{%- endmacro %}
+<header class="fb-toolbar">
+    <div class="fb-toolbar__group fb-toolbar__identity">
+        <a class="fb-iconbtn" href="{{ builder_editor.forms_url }}" title="Wróć do listy formularzy" aria-label="Wróć do listy formularzy">{{ svg("M15 6l-6 6 6 6") }}</a>
+        <div class="fb-title">
+            <span class="fb-title__eyebrow">Edytor pól formularza</span>
+            <h1 class="fb-title__name" title="{{ form.name }}">{{ form.name }}</h1>
+        </div>
+        {% if editable_version %}
+        <span class="fb-pill" data-editor-form-version="{{ editable_version.id }}" title="Edytujesz wersję {{ editable_version.version_label }} (ID {{ editable_version.id }})">v{{ editable_version.version_label }}</span>
+        <span class="fb-pill fb-pill--draft">Wersja robocza</span>
+        {% else %}
+        <span class="fb-pill fb-pill--warning" title="Formularz nie jest wersjonowany – zapis od razu zmienia formularz publiczny.">Bez wersjonowania</span>
+        {% endif %}
+        <span class="fb-save" data-builder-save-state data-state="saved" role="status">
+            <span class="fb-save__dot" aria-hidden="true"></span><span data-save-label>Wszystkie zmiany zapisane</span>
+        </span>
+        <button type="button" class="admin-link-button fb-link" data-save-retry hidden>Ponów zapis</button>
+        <span class="fb-conflict" data-conflict-actions hidden>
+            <button type="button" class="admin-button-secondary fb-button-small" data-conflict-reload>Wczytaj aktualną wersję</button>
+            <button type="button" class="admin-link-button fb-link" data-conflict-overwrite>Zapisz mimo to</button>
+        </span>
+    </div>
+
+    <div class="fb-toolbar__group" role="group" aria-label="Historia zmian">
+        <button type="button" class="fb-iconbtn" data-undo disabled aria-label="Cofnij (Ctrl+Z)" title="Cofnij (Ctrl+Z)">{{ svg("M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3") }}</button>
+        <button type="button" class="fb-iconbtn" data-redo disabled aria-label="Ponów (Ctrl+Y)" title="Ponów (Ctrl+Y / Ctrl+Shift+Z)">{{ svg("M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3") }}</button>
+    </div>
+
+    <div class="fb-toolbar__group fb-segmented form-builder__mode" role="group" aria-label="Tryb edytora">
+        <button type="button" class="is-active" data-builder-mode="edit" aria-pressed="true">Edycja</button>
+        <button type="button" data-builder-mode="preview" aria-pressed="false">Podgląd</button>
+    </div>
+
+    <div class="fb-toolbar__group fb-segmented" role="group" aria-label="Podgląd urządzenia">
+        <button type="button" data-device="desktop" aria-pressed="true" aria-label="Komputer" title="Komputer">{{ svg("M3 4h18v12H3zM8 20h8M12 16v4") }}</button>
+        <button type="button" data-device="tablet" aria-pressed="false" aria-label="Tablet" title="Tablet (820 px)">{{ svg("M6 3h12v18H6zM11 18h2") }}</button>
+        <button type="button" data-device="phone" aria-pressed="false" aria-label="Telefon" title="Telefon (390 px)">{{ svg("M8 2h8v20H8zM11 19h2") }}</button>
+    </div>
+
+    <div class="fb-toolbar__group fb-toolbar__actions">
+        <button type="button" class="fb-iconbtn" data-toggle-panel="left" aria-controls="fb-left-panel" aria-expanded="true" aria-label="Pokaż lub ukryj panel komponentów i struktury" title="Panel komponentów i struktury">{{ svg("M4 4h16v16H4zM9 4v16") }}</button>
+        <button type="button" class="fb-iconbtn" data-toggle-panel="right" aria-controls="fb-properties-panel" aria-expanded="true" aria-label="Pokaż lub ukryj panel właściwości" title="Panel właściwości">{{ svg("M4 4h16v16H4zM15 4v16") }}</button>
+        <button type="button" class="fb-iconbtn fb-hide-mobile" data-toggle-wide aria-pressed="false" aria-label="Tryb rozszerzonego obszaru roboczego" title="Rozszerzony obszar roboczy">{{ svg("M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5") }}</button>
+        <button type="button" class="fb-button fb-button--ghost" data-validate aria-expanded="false" aria-controls="fb-validation-panel">
+            {{ svg("M5 12l5 5 9-10") }}<span class="fb-hide-mobile">Walidacja</span>
+            <span class="fb-count" data-issue-count data-level="ok">0</span>
+        </button>
+        <button type="submit" class="admin-button fb-button" data-builder-save title="Zapisz (Ctrl+S)">{{ svg("M5 4h11l3 3v13H5zM8 4v5h7M8 20v-6h8v6") }}<span>Zapisz</span></button>
+        {% if builder_editor.versioned %}
+        <a class="admin-button-secondary fb-button" data-publish href="{{ builder_editor.versions_url }}" title="Zapisuje zmiany i przechodzi do listy wersji, gdzie możesz opublikować wersję roboczą.">{{ svg("M12 16V4M7 9l5-5 5 5M4 20h16") }}<span class="fb-hide-mobile">Publikacja</span></a>
+        {% endif %}
+    </div>
+    <p class="fb-toolbar__note" data-autosave-note hidden>Autozapis jest wyłączony: formularz nie jest wersjonowany, więc każdy zapis od razu zmienia formularz publiczny.</p>
+</header>

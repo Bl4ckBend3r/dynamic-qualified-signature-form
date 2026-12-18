@@ -1,14 +1,40 @@
-<main class="form-builder__canvas-panel">
-    <div class="form-builder__canvas-heading">
-        <div>
-            <span class="admin-eyebrow">Obszar formularza</span>
-            <h3>{{ form.title or form.name }}</h3>
+<main class="fb-stage form-builder__canvas-panel" aria-label="Wizualny układ formularza">
+    <div class="fb-stage__scroll" data-canvas-scroll>
+        <div class="fb-stage__frame">
+            <div class="fb-stage__heading form-builder__canvas-heading">
+                <div>
+                    <span class="fb-title__eyebrow">Wizualny układ formularza</span>
+                    <h2 class="fb-stage__title">{{ form.title or form.name }}</h2>
+                </div>
+                <span class="fb-stage__count" data-field-count></span>
+            </div>
+            <div class="form-builder__canvas fb-canvas" data-form-canvas aria-label="Pola formularza"></div>
+            <div class="form-builder__empty fb-empty" data-builder-empty>
+                <svg class="fb-icon fb-empty__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/></svg>
+                <strong>Formularz nie ma jeszcze pól</strong>
+                <span>Wybierz komponent z panelu „Komponenty” albo przeciągnij go tutaj.</span>
+                <button type="button" class="admin-button-secondary fb-section__add" data-section-add="0" data-empty-add>Dodaj pierwsze pole</button>
+            </div>
         </div>
-        <span data-field-count></span>
     </div>
-    <div class="form-builder__canvas" data-form-canvas aria-label="Układ pól formularza"></div>
-    <div class="form-builder__empty" data-builder-empty>
-        <strong>Formularz nie ma jeszcze pól</strong>
-        <span>Dodaj pierwsze pole z biblioteki po lewej stronie.</span>
+    <div class="fb-preview" data-preview-holder hidden>
+        <div class="fb-preview__bar">
+            <span>Podgląd korzysta z szablonu formularza publicznego. Wysyłanie zgłoszeń jest wyłączone.</span>
+            <button type="button" class="admin-link-button fb-link" data-preview-refresh>Odśwież podgląd</button>
+        </div>
+        <p class="fb-preview__status" data-preview-status role="status"></p>
+        <iframe class="fb-preview__frame" data-preview-frame title="Podgląd formularza publicznego" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
     </div>
+    <section class="fb-validation" id="fb-validation-panel" data-validation-panel hidden aria-labelledby="fb-validation-title">
+        <header class="fb-validation__head">
+            <h2 id="fb-validation-title" tabindex="-1">Walidacja formularza</h2>
+            <button type="button" class="fb-iconbtn" data-validation-close aria-label="Zamknij panel walidacji">
+                <svg class="fb-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+        </header>
+        <p class="fb-validation__status" data-validation-status aria-live="polite"></p>
+        <p class="fb-note fb-note--warning" data-validation-stale hidden>Formularz zmienił się od ostatniego sprawdzenia serwera – wyniki mogą być nieaktualne.</p>
+        <div class="fb-issues" data-validation-list></div>
+        <p class="fb-validation__foot">Zapis wersji roboczej dopuszcza niedokończoną konfigurację. Publikacja wymaga usunięcia błędów blokujących; checklisty weryfikacyjne są sprawdzane dodatkowo podczas publikacji.</p>
+    </section>
 </main>

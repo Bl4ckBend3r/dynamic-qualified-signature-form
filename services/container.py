@@ -21,6 +21,7 @@ from services.documents.document_download_service import DocumentDownloadService
 from services.documents.document_signing_service import DocumentSigningService
 from services.form_config_service import FormConfigService
 from services.form_version_service import FormVersionService
+from services.form_import_service import FormImportService
 from services.form_draft_service import FormDraftService
 from services.field_availability_service import FieldAvailabilityService
 from services.legacy_fallback_report_service import LegacyFallbackReportService
@@ -102,6 +103,7 @@ class ServiceContainer:
     decision_definition_service: DecisionDefinitionService
     admin_login_rate_limit_service: AdminLoginRateLimitService
     password_policy_service: PasswordPolicyService
+    form_import_service: FormImportService | None = None
 
 
 def create_services(app, storage_override=None) -> ServiceContainer:
@@ -311,4 +313,12 @@ def create_services(app, storage_override=None) -> ServiceContainer:
         decision_definition_service=decision_definition_service,
         admin_login_rate_limit_service=admin_login_rate_limit_service,
         password_policy_service=password_policy_service,
+        form_import_service=FormImportService(
+            form_config_service=form_config_service,
+            mail_settings_service=mail_settings_service,
+            form_version_service=form_version_service,
+            permission_service=permission_service,
+            audit_log_service=audit_log_service,
+            max_bytes=int(app.config.get("FORM_IMPORT_MAX_BYTES", 5 * 1024 * 1024)),
+        ),
     )

@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from urllib.parse import quote as url_quote
 import json
 import re
 from copy import deepcopy
 from datetime import datetime
 from io import BytesIO
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from flask import abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file, url_for
 from jinja2 import TemplateSyntaxError, UndefinedError, meta
+from jinja2.sandbox import SecurityError
 from sqlalchemy import func, or_, select
 from werkzeug.exceptions import HTTPException
 
@@ -16,11 +18,9 @@ from services.form_access_service import generate_share_token
 
 from form_loader import FIELD_STAGE_AFTER_ACCEPTANCE, FIELD_STAGE_INITIAL
 from models import (
-    AccessRole,
     DecisionTypeDefinition,
     Form,
     FormField,
-    FormPermission,
     FormRegulation,
     FormSubmission,
     FormVersion,
@@ -35,7 +35,6 @@ from services.admin_form_service import (
     get_declaration_training_field,
     normalize_admin_form_definition,
     normalize_field_stage,
-    parse_uploaded_form_definition,
     sync_form_fields,
     validate_admin_form_config,
 )
@@ -45,6 +44,8 @@ from services.form_builder_service import (
     FormBuilderError,
     LAYOUT_WIDTHS,
     apply_builder_state,
+    builder_revision,
+    field_references_for_messages,
     serialize_builder_fields,
 )
 from services.field_availability_service import FieldAvailabilityService
@@ -83,7 +84,6 @@ from services.process_instruction_service import (
     reconcile_instruction_config,
 )
 from services.site_document_service import (
-    get_form_import_instruction,
     save_document_upload,
     update_form_regulation_from_upload,
 )
@@ -96,7 +96,7 @@ from services.workflow_config_service import (
     workflow_status_options,
 )
 from services.decision_definition_service import DecisionDefinitionError
-from pdf_generator import render_document_html
+from pdf_generator import create_document_environment, render_document_html
 from services.form_access_service import (
     encrypt_share_token,
     decrypt_share_token,
@@ -777,140 +777,6 @@ def form_delete(form_id: int):
                 "error",
             )
     return redirect(url_for("admin.forms_list"))
-
-
-@bp.route("/forms/upload", methods=["GET", "POST"])
-@login_required
-@permission_required("can_manage_site")
-def forms_upload():
-    if request.method == "GET":
-        with db_session_factory()() as db:
-            instruction = get_form_import_instruction(db)
-            logos = list_selectable_logos(db, g.admin_user, None)
-            return render_template("admin/forms/upload.html", import_instruction=instruction, logos=logos)
-
-    uploaded_file = request.files.get("form_file")
-    if not uploaded_file or not uploaded_file.filename:
-        flash("Wybierz plik formularza.", "error")
-        return _render_forms_upload_error("fields"), 400
-    suffix = Path(uploaded_file.filename).suffix.lower()
-    if suffix not in {".json", ".html", ".docx"}:
-        flash("Dozwolone formaty to JSON, HTML i DOCX.", "error")
-        return _render_forms_upload_error("fields"), 400
-    try:
-        form_definition = parse_uploaded_form_definition(uploaded_file.read(), uploaded_file.filename)
-        if not isinstance(form_definition.get("workflow"), dict):
-            form_definition = current_app.extensions["services"].form_config_service.build_new_draft_workflow(form_definition)
-        form_definition = normalize_admin_form_definition(form_definition)
-        validation_errors = validate_admin_form_config(form_definition)
-        if validation_errors:
-            raise ValueError("; ".join(validation_errors))
-    except Exception as exc:
-        current_app.logger.warning("Niepoprawna definicja formularza: %s", exc)
-        message = str(exc).strip()
-        if suffix == ".docx" and "Nie wykryto" not in message:
-            message = (
-                "Nie udało się odczytać pól z DOCX. Użyj etykiet zakończonych dwukropkiem, "
-                "pustych linii do wypełnienia albo znaczników {{ nazwa_pola }}."
-            )
-        flash(message or "Plik nie zawiera poprawnej definicji formularza.", "error")
-        return _render_forms_upload_error("fields"), 400
-
-    slug = request.form.get("slug", "").strip() or form_definition.get("slug") or Path(uploaded_file.filename).stem
-    slug = normalize_slug(slug)
-    name = request.form.get("name", "").strip() or form_definition.get("name") or form_definition.get("title") or slug
-    title = request.form.get("title", "").strip() or form_definition.get("title") or name
-    description = sanitize_form_description_html(request.form.get("description", "").strip() or form_definition.get("description"))
-    form_definition["description"] = description
-    is_active = request.form.get("is_active", "on") == "on"
-    is_public = request.form.get("is_public", "on") == "on"
-    user_instruction = str(form_definition.pop("user_instruction", "") or "").strip() or None
-    instruction_config = normalize_instruction_config(
-        form_definition.pop("user_instruction_config", None),
-        legacy_description=user_instruction,
-    )
-    user_instruction = instruction_config["description"] or None
-    with db_session_factory()() as db:
-        if db.execute(select(Form).where(Form.slug == slug)).scalar_one_or_none():
-            flash("Formularz o takim slugu już istnieje.", "error")
-            return _render_forms_upload_error("basic"), 400
-        selected_logo_id = parse_optional_int(request.form.get("logo_id"))
-        if selected_logo_id and not can_select_logo(db, g.admin_user, selected_logo_id):
-            abort(403)
-        logo_alignment = request.form.get("logo_alignment", "left").strip()
-        form = Form(
-            slug=slug,
-            name=name,
-            title=title,
-            description=description,
-            user_instruction=user_instruction,
-            user_instruction_config=instruction_config,
-            definition_json=form_definition,
-            created_by_id=g.admin_user.id,
-            is_active=is_active,
-            is_public=is_public,
-            label_text=(
-                request.form.get("label_text", "").strip()
-                or str(form_definition.get("label_text") or form_definition.get("project_label") or "").strip()
-            ),
-            label_color=(
-                request.form.get("label_color", "").strip()
-                or str(form_definition.get("label_color") or "").strip()
-                or "#b38d45"
-            ),
-            label_background=(
-                request.form.get("label_background", "").strip()
-                or str(form_definition.get("label_background") or "").strip()
-                or "#f7f3ec"
-            ),
-            sort_order=parse_int(request.form.get("sort_order"), 0),
-            logo_id=selected_logo_id,
-            logo_alignment=logo_alignment if logo_alignment in LOGO_ALIGNMENTS else "left",
-        )
-        current_app.extensions["services"].mail_settings_service.update_form(form, request.form)
-        db.add(form)
-        db.flush()
-        sync_form_fields(db, form, form_definition)
-        initial_version = (
-            current_app.extensions["services"]
-            .form_version_service
-            .create_initial_version(
-                db,
-                form,
-                actor_id=g.admin_user.id,
-                status=FORM_VERSION_DRAFT,
-            )
-        )
-        db.add(FormPermission(user_id=g.admin_user.id, form_id=form.id, can_manage=True))
-        if g.admin_user.role != ROLE_SUPER_ADMIN:
-            administrator_role = db.execute(select(AccessRole).where(
-                AccessRole.key == "form_administrator", AccessRole.scope == "form", AccessRole.is_active.is_(True)
-            )).scalar_one_or_none()
-            if not administrator_role:
-                raise RuntimeError("Brak systemowej roli administratora formularza. Uruchom migracje bazy.")
-            current_app.extensions["services"].permission_service.replace_form_roles(
-                db, target=g.admin_user, form=form, role_ids=[administrator_role.id], actor=g.admin_user
-            )
-        db.commit()
-        form_id = form.id
-    flash("Formularz został wgrany, a pola zostały wykryte.", "success")
-    return redirect(
-        url_for(
-            "admin.form_fields",
-            form_id=form_id,
-            form_version_id=initial_version.id,
-        )
-    )
-
-
-def _render_forms_upload_error(active_tab: str):
-    with db_session_factory()() as db:
-        return render_template(
-            "admin/forms/upload.html",
-            import_instruction=get_form_import_instruction(db),
-            logos=list_selectable_logos(db, g.admin_user, None),
-            upload_active_tab=active_tab,
-        )
 
 
 @bp.route("/forms/<int:form_id>/edit", methods=["GET", "POST"])
@@ -1617,6 +1483,8 @@ def declaration_template_preview(form_id: int):
             return jsonify({"ok": True, "html": render_document_html(current_app._get_current_object(), template_html, context)})
         except AgreementPreviewError as exc:
             return _document_preview_error_response(form, "declaration", exc)
+        except SecurityError:
+            return _document_preview_error_response(form, "declaration", _forbidden_template_error())
         except UndefinedError as exc:
             missing = _undefined_variable_name(exc)
             return _document_preview_error_response(form, "declaration", AgreementPreviewError(_missing_variables_message([missing] if missing else []), reason="missing_context_variables", missing_variables=[missing] if missing else []))
@@ -1908,6 +1776,8 @@ def agreement_template_preview(form_id: int):
         try:
             rendered_html = render_document_html(current_app._get_current_object(), template_html, context)
             return jsonify({"ok": True, "html": rendered_html})
+        except SecurityError:
+            return _agreement_preview_error_response(form, mode, _forbidden_template_error())
         except UndefinedError as exc:
             missing = _undefined_variable_name(exc)
             message = _missing_variables_message([missing]) if missing else "Szablon używa zmiennej, dla której nie znaleziono danych."
@@ -2099,15 +1969,20 @@ def _agreement_preview_material(
     return template_html, context, selected_training
 
 
+def _forbidden_template_error() -> AgreementPreviewError:
+    return AgreementPreviewError("Szablon używa niedozwolonej operacji.", reason="invalid_template")
+
+
 def _missing_agreement_template_variables(template_html: str, context: dict) -> list[str]:
+    environment = create_document_environment(current_app._get_current_object())
     try:
-        parsed_template = current_app.jinja_env.parse(template_html)
+        parsed_template = environment.parse(template_html)
     except TemplateSyntaxError as exc:
         raise AgreementPreviewError(
             "Szablon umowy zawiera niepoprawną składnię Jinja.",
             reason="invalid_template",
         ) from exc
-    available = set(context) | set(current_app.jinja_env.globals)
+    available = set(context) | set(environment.globals)
     return sorted(meta.find_undeclared_variables(parsed_template) - available)
 
 
@@ -2442,6 +2317,8 @@ def custom_document_builder_preview(form_id: int, document_id: str):
         try:
             template_html, context = _custom_document_preview_material(form, document_id, active_fields_for_form(db, form.id))
             return jsonify({"ok": True, "html": render_document_html(current_app._get_current_object(), template_html, context)})
+        except SecurityError:
+            return jsonify({"ok": False, "errors": [{"path": "blocks", "message": str(_forbidden_template_error())}]}), 422
         except (ValueError, UndefinedError) as exc:
             return jsonify({"ok": False, "errors": [{"path": "blocks", "message": str(exc)}]}), 422
 
@@ -2901,9 +2778,197 @@ def form_training_selection_toggle(form_id: int):
     
 
 
+BUILDER_REQUEST_HEADER = "X-Form-Builder"
+BUILDER_READONLY_MESSAGE = (
+    "Ta wersja formularza nie jest już wersją roboczą (została opublikowana lub zarchiwizowana). "
+    "Edytor działa w trybie tylko do odczytu."
+)
+
+
+class _BuilderReadOnly(Exception):
+    pass
+
+
+def _builder_json_request() -> bool:
+    return request.headers.get(BUILDER_REQUEST_HEADER) == "1"
+
+
+def _builder_revision_for(form: Form, version: FormVersion | None) -> str:
+    return builder_revision(version.definition_json if version is not None else form.definition_json)
+
+
+def _builder_editable_version(db, form: Form) -> FormVersion | None:
+    try:
+        return _editable_form_version(db, form, materialize=True)
+    except HTTPException as exc:
+        if exc.code == 409:
+            raise _BuilderReadOnly(BUILDER_READONLY_MESSAGE) from exc
+        raise
+    except FormVersionError as exc:
+        raise _BuilderReadOnly(str(exc) or BUILDER_READONLY_MESSAGE) from exc
+
+
+def _builder_candidate(db, form: Form) -> tuple[dict, list[FormField], FormVersion | None, list]:
+    """Stosuje stan edytora w bieżącej transakcji. Wywołujący MUSI wykonać rollback."""
+    editable_version = _builder_editable_version(db, form)
+    availability_definition, _workflow_steps = _field_workflow_context(form)
+    state = json.loads(request.form.get("builder_state", "[]"))
+    apply_builder_state(
+        db,
+        form,
+        state,
+        field_types=set(FIELD_TYPES),
+        availability_definition=availability_definition,
+    )
+    fields = active_fields_for_form(db, form.id)
+    if editable_version is not None:
+        definition = current_app.extensions["services"].form_version_service.build_snapshot(form, fields)
+    else:
+        definition = deepcopy(form.definition_json or {})
+    return definition, fields, editable_version, state if isinstance(state, list) else []
+
+
+def _builder_json_save(form_id: int):
+    with db_session_factory()() as db:
+        form = ensure_form_access(db, form_id, manage=True)
+        try:
+            editable_version = _builder_editable_version(db, form)
+        except _BuilderReadOnly as exc:
+            db.rollback()
+            return jsonify(status="readonly", message=str(exc)), 409
+        current_revision = _builder_revision_for(form, editable_version)
+        base_revision = str(request.form.get("base_revision") or "").strip()
+        if base_revision and base_revision != current_revision:
+            db.rollback()
+            return jsonify(
+                status="conflict",
+                message=(
+                    "Pola formularza zostały w międzyczasie zmienione przez inną osobę lub w innej karcie. "
+                    "Twoje zmiany nie zostały zapisane."
+                ),
+                revision=current_revision,
+            ), 409
+        availability_definition, _workflow_steps = _field_workflow_context(form)
+        try:
+            builder_state = json.loads(request.form.get("builder_state", "[]"))
+            apply_builder_state(
+                db,
+                form,
+                builder_state,
+                field_types=set(FIELD_TYPES),
+                availability_definition=availability_definition,
+            )
+        except (json.JSONDecodeError, FormBuilderError) as exc:
+            db.rollback()
+            return jsonify(status="invalid", errors=[str(exc) or "Nie udało się odczytać danych edytora."]), 422
+        version = _sync_editable_form_version(db, form)
+        db.commit()
+        fields = active_fields_for_form(db, form.id)
+        return jsonify(
+            status="saved",
+            revision=_builder_revision_for(form, version),
+            saved_at=datetime.now().astimezone().isoformat(timespec="seconds"),
+            fields=serialize_builder_fields(form, fields),
+        )
+
+
+@bp.post("/forms/<int:form_id>/fields/validate")
+@login_required
+def form_fields_validate(form_id: int):
+    """Walidacja stanu edytora wspólnym walidatorem publikacji, bez zapisu."""
+    with db_session_factory()() as db:
+        form = ensure_form_access(db, form_id, manage=True)
+        state: list = []
+        try:
+            definition, _fields, _version, state = _builder_candidate(db, form)
+            messages = validate_admin_form_config(definition)
+            if not any(
+                isinstance(field, dict) and field.get("name")
+                for field in definition.get("fields") or []
+            ):
+                messages.append("Wersja nie zawiera pól formularza.")
+            blocking_save = []
+        except _BuilderReadOnly as exc:
+            return jsonify(status="readonly", message=str(exc)), 409
+        except json.JSONDecodeError:
+            return jsonify(status="invalid", errors=["Nie udało się odczytać danych edytora."]), 422
+        except FormBuilderError as exc:
+            messages = []
+            blocking_save = [str(exc)]
+        finally:
+            db.rollback()
+    try:
+        submitted_fields = json.loads(request.form.get("builder_state", "[]"))
+    except json.JSONDecodeError:
+        submitted_fields = []
+    submitted_fields = submitted_fields if isinstance(submitted_fields, list) else []
+    return jsonify(
+        status="ok",
+        save_errors=field_references_for_messages(blocking_save, submitted_fields),
+        publish_errors=field_references_for_messages(messages, submitted_fields),
+    )
+
+
+@bp.post("/forms/<int:form_id>/fields/preview")
+@login_required
+def form_fields_preview(form_id: int):
+    """Podgląd stanu edytora publicznym szablonem formularza, bez zapisu i bez wysyłki."""
+    from routes.public_forms import version_to_public_form, form_to_definition, form_to_public_meta
+    from form_loader import form_definition_for_stage
+
+    def render_preview(db, form, version, fields) -> str:
+        if version is not None:
+            form_meta, public_definition = version_to_public_form(db, form, version)
+        else:
+            public_definition = form_to_definition(form, fields)
+            form_meta = form_to_public_meta(form)
+        return render_template(
+            "form_page.html",
+            slug=form.slug,
+            form_meta=form_meta,
+            form_definition=form_definition_for_stage(public_definition, FIELD_STAGE_INITIAL),
+            errors={},
+            values={},
+            draft_enabled=False,
+            form_action="about:blank",
+            builder_preview_mode=True,
+        )
+
+    fallback_reason = ""
+    with db_session_factory()() as db:
+        form = ensure_form_access(db, form_id, manage=True)
+        try:
+            definition, fields, version, _state = _builder_candidate(db, form)
+            if version is not None:
+                version.definition_json = definition
+            html = render_preview(db, form, version, fields)
+        except _BuilderReadOnly as exc:
+            db.rollback()
+            return jsonify(status="readonly", message=str(exc)), 409
+        except json.JSONDecodeError:
+            db.rollback()
+            return jsonify(status="invalid", errors=["Nie udało się odczytać danych edytora."]), 422
+        except FormBuilderError as exc:
+            # Bieżących zmian nie da się zastosować – pokazujemy ostatnio zapisaną wersję roboczą z wyraźnym komunikatem.
+            db.rollback()
+            fallback_reason = str(exc) or "Nieprawidłowa konfiguracja pól."
+            form = ensure_form_access(db, form_id, manage=True)
+            version = _builder_editable_version(db, form)
+            html = render_preview(db, form, version, active_fields_for_form(db, form.id))
+        finally:
+            db.rollback()
+    response = current_app.response_class(html, mimetype="text/html")
+    response.headers["Cache-Control"] = "no-store, private"
+    if fallback_reason:
+        response.headers["X-Builder-Preview-Fallback"] = url_quote(fallback_reason)
+    return response
+
+
 @bp.route("/forms/<int:form_id>/fields", methods=["GET", "POST"])
 @login_required
 def form_fields(form_id: int):
+    if request.method == "POST" and request.form.get("action") == "builder_save" and _builder_json_request():
+        return _builder_json_save(form_id)
     with db_session_factory()() as db:
         form = ensure_form_access(db, form_id, manage=True)
         editable_version = _editable_form_version(db, form, materialize=True)
@@ -2918,6 +2983,15 @@ def form_fields(form_id: int):
         if request.method == "POST":
             action = request.form.get("action", "save")
             if action == "builder_save":
+                base_revision = str(request.form.get("base_revision") or "").strip()
+                if base_revision and base_revision != _builder_revision_for(form, editable_version):
+                    db.rollback()
+                    flash(
+                        "Pola formularza zostały w międzyczasie zmienione przez inną osobę. "
+                        "Zmiany nie zostały zapisane — otwórz edytor ponownie.",
+                        "error",
+                    )
+                    return redirect(fields_url())
                 try:
                     builder_state = json.loads(request.form.get("builder_state", "[]"))
                     apply_builder_state(
@@ -3043,12 +3117,27 @@ def form_fields(form_id: int):
             )["availability"]
             for field in fields
         }
+        builder_fields = serialize_builder_fields(form, fields)
+        builder_editor = {
+            "revision": _builder_revision_for(form, editable_version),
+            "versioned": editable_version is not None,
+            "version_id": editor_version_id,
+            "version_label": editable_version.version_label if editable_version else "",
+            "version_status": editable_version.status if editable_version else "",
+            "autosave": editable_version is not None,
+            "save_url": fields_url(),
+            "validate_url": url_for("admin.form_fields_validate", form_id=form.id, form_version_id=editor_version_id),
+            "preview_url": url_for("admin.form_fields_preview", form_id=form.id, form_version_id=editor_version_id),
+            "versions_url": url_for("admin.form_versions", form_id=form.id),
+            "forms_url": url_for("admin.forms_list"),
+        }
         return render_template(
             "admin/forms/fields.html",
             form=form,
             editable_version=editable_version,
             fields=fields,
-            builder_fields=serialize_builder_fields(form, fields),
+            builder_fields=builder_fields,
+            builder_editor=builder_editor,
             layout_widths=LAYOUT_WIDTHS,
             field_types=FIELD_TYPES,
             field_stages=FIELD_STAGES,

@@ -93,6 +93,8 @@ def test_form_builder_availability_uses_stage_blocks_with_clickable_checkbox_lab
 
 
 def test_form_builder_properties_panel_fits_required_viewports():
+    """Nowy układ edytora: pasek narzędzi + [komponenty | obszar roboczy | właściwości] z regulowanymi panelami.
+    Powyżej 1100 px panele są kolumnami siatki (z separatorami zmiany szerokości), poniżej – szufladami."""
     playwright_api = pytest.importorskip("playwright.sync_api")
     css = "\n".join(
         path.read_text(encoding="utf-8")
@@ -109,32 +111,41 @@ def test_form_builder_properties_panel_fits_required_viewports():
         "Archiwizacja dokumentacji sprawy",
     )
     stages = "".join(
-        '<div class="form-builder__availability-row">'
-        f'<strong class="form-builder__availability-stage">{name}</strong>'
-        '<div class="form-builder__availability-controls">'
-        '<label class="form-builder__availability-option"><input type="checkbox">Widoczne</label>'
-        '<label class="form-builder__availability-option"><input type="checkbox">Edytowalne</label>'
-        '<label class="form-builder__availability-option"><input type="checkbox">Wymagane</label>'
-        "</div></div>"
+        f'<tr><th scope="row">{name}</th>'
+        + "".join(f'<td><input type="checkbox" aria-label="{label} – {name}"></td>' for label in ("Widoczne", "Edytowalne", "Wymagane"))
+        + "</tr>"
         for name in stage_names
     )
-    widths = "".join(f'<button type="button">{width}</button>' for width in ("100%", "50%", "25%", "33%", "75%", "66%"))
+    widths = "".join(
+        f'<label class="fb-width"><input type="radio" name="w"><span class="fb-width__bar"><span class="fb-width__fill" style="--fb-width-span:{span}"></span></span><span class="fb-width__text">{label}</span></label>'
+        for label, span in (("25%", 3), ("33%", 4), ("50%", 6), ("66%", 8), ("75%", 9), ("100%", 12))
+    )
     html = f"""<!doctype html><html><head><style>{css}</style></head><body>
       <main class="admin-main"><div class="admin-container">
-        <form class="form-builder"><div class="form-builder__workspace">
-          <aside class="form-builder__palette"><h3>Pola</h3></aside>
-          <main class="form-builder__canvas-panel"><div class="form-builder__canvas">
-            <div class="form-builder__field" id="field-full" style="--field-span:12">100%</div>
-            <div class="form-builder__field" id="field-half" style="--field-span:6">50%</div>
-            <div class="form-builder__field" id="field-quarter" style="--field-span:3">25%</div>
-          </div></main>
-          <aside class="form-builder__properties"><div data-properties-content>
-            <label><span>Etykieta</span><input value="Długa etykieta pola formularza"></label>
-            <label><span>Typ</span><select><option>Tekst</option></select></label>
-            <fieldset class="form-builder__widths"><legend>Szerokość</legend><div>{widths}</div></fieldset>
-            <fieldset class="form-builder__availability"><legend>Dostępność w etapach</legend>
-              <p>Określ zachowanie pola w każdym etapie.</p><div>{stages}</div>
-            </fieldset>
+        <form class="form-builder fb"><header class="fb-toolbar"><div class="fb-toolbar__group">Pasek</div></header>
+        <div class="fb-workspace form-builder__workspace">
+          <aside class="fb-panel fb-panel--left form-builder__palette" id="fb-left-panel"><div class="fb-panel__body"><h3>Pola</h3></div></aside>
+          <div class="fb-resizer" data-resizer="left" role="separator"></div>
+          <main class="fb-stage"><div class="fb-stage__scroll"><div class="fb-stage__frame"><div class="fb-canvas form-builder__canvas">
+            <section class="fb-section"><div class="fb-section__grid">
+              <div class="fb-field form-builder__field" id="field-full" data-span="12" style="--field-span:12">100%</div>
+              <div class="fb-field form-builder__field" id="field-half" data-span="6" style="--field-span:6">50%</div>
+              <div class="fb-field form-builder__field" id="field-quarter" data-span="3" style="--field-span:3">25%</div>
+            </div></section>
+          </div></div></div></main>
+          <div class="fb-resizer" data-resizer="right" role="separator"></div>
+          <aside class="fb-panel fb-panel--right form-builder__properties" id="fb-properties-panel"><div class="fb-panel__body fb-properties" data-properties-body>
+            <details class="fb-group-panel" open><summary class="fb-group-panel__summary">Ogólne</summary><div class="fb-group-panel__body">
+              <label class="fb-prop"><span class="fb-prop__label">Etykieta</span><textarea class="fb-input">Długa etykieta pola formularza</textarea></label>
+              <label class="fb-prop"><span class="fb-prop__label">Typ</span><select class="fb-input"><option>Tekst</option></select></label>
+            </div></details>
+            <details class="fb-group-panel" open><summary class="fb-group-panel__summary">Wygląd i układ</summary><div class="fb-group-panel__body">
+              <fieldset class="fb-widths"><legend>Szerokość</legend><div class="fb-widths__options">{widths}</div></fieldset>
+            </div></details>
+            <details class="fb-group-panel" open><summary class="fb-group-panel__summary">Dostępność w etapach</summary><div class="fb-group-panel__body">
+              <table class="fb-availability"><thead><tr><th scope="col">Etap</th><th scope="col">Widoczne</th><th scope="col">Edytowalne</th><th scope="col">Wymagane</th></tr></thead>
+              <tbody>{stages}</tbody></table>
+            </div></details>
           </div></aside>
         </div></form>
       </div></main></body></html>"""
@@ -148,14 +159,16 @@ def test_form_builder_properties_panel_fits_required_viewports():
         page.set_content(html)
         for width in (1920, 1600, 1366, 1280, 1024, 768):
             page.set_viewport_size({"width": width, "height": 900})
+            if width <= 1100:
+                page.evaluate("document.querySelector('.fb').classList.add('is-properties-open')")
+                page.wait_for_timeout(300)
             metrics = page.evaluate("""() => {
               const workspace = document.querySelector('.form-builder__workspace');
               const properties = document.querySelector('.form-builder__properties');
-              const availability = document.querySelector('.form-builder__availability');
+              const availability = document.querySelector('.fb-availability');
               const propertyBounds = properties.getBoundingClientRect();
-              const rows = [...document.querySelectorAll('.form-builder__availability-row')];
-              const controls = [...document.querySelectorAll('.form-builder__availability-controls')];
-              const overflowedDescendants = [...properties.querySelectorAll('input, select, textarea, button, label, strong, fieldset, div')].filter((element) => {
+              const rows = [...availability.querySelectorAll('tbody tr')];
+              const overflowedDescendants = [...properties.querySelectorAll('input, select, textarea, button, label, th, td, fieldset, table, div')].filter((element) => {
                 const bounds = element.getBoundingClientRect();
                 return bounds.right > propertyBounds.right + 1 || bounds.left < propertyBounds.left - 1;
               }).map((element) => `${element.tagName}.${element.className}`);
@@ -163,32 +176,37 @@ def test_form_builder_properties_panel_fits_required_viewports():
                 documentFits: document.documentElement.scrollWidth <= window.innerWidth,
                 workspaceFits: workspace.scrollWidth <= workspace.clientWidth,
                 propertiesWidth: propertyBounds.width,
+                propertiesInViewport: propertyBounds.left >= -1 && propertyBounds.right <= window.innerWidth + 1,
                 fieldWidths: ['#field-full', '#field-half', '#field-quarter'].map(
                   (selector) => document.querySelector(selector).getBoundingClientRect().width
                 ),
                 propertiesFit: properties.scrollWidth <= properties.clientWidth,
-                availabilityFit: availability.scrollWidth <= availability.clientWidth,
-                controlsFit: controls.every((element) => element.scrollWidth <= element.clientWidth),
+                availabilityFit: availability.getBoundingClientRect().width <= properties.clientWidth + 1,
                 overflowedDescendants,
                 rowCount: rows.length,
-                everyRowHasThreeLabels: rows.every((row) => row.querySelectorAll('label').length === 3),
+                everyRowHasThreeCheckboxes: rows.every((row) => row.querySelectorAll('input[type=checkbox]').length === 3),
                 workspaceColumns: getComputedStyle(workspace).gridTemplateColumns.split(' ').length,
+                propertiesPosition: getComputedStyle(properties).position,
               };
             }""")
-            assert metrics["documentFits"] is True
-            assert metrics["workspaceFits"] is True
-            assert metrics["propertiesFit"] is True
-            assert metrics["availabilityFit"] is True
-            assert metrics["controlsFit"] is True
+            assert metrics["documentFits"] is True, width
+            assert metrics["workspaceFits"] is True, width
+            assert metrics["propertiesFit"] is True, width
+            assert metrics["availabilityFit"] is True, width
             assert metrics["overflowedDescendants"] == [], (width, metrics["overflowedDescendants"])
             assert metrics["rowCount"] == 8
-            assert metrics["everyRowHasThreeLabels"] is True
-            assert metrics["fieldWidths"][0] > metrics["fieldWidths"][1] > metrics["fieldWidths"][2]
-            if width >= 1024:
-                assert metrics["workspaceColumns"] == 3
-                assert 339 <= metrics["propertiesWidth"] <= 381
+            assert metrics["everyRowHasThreeCheckboxes"] is True
+            assert metrics["propertiesInViewport"] is True, width
+            assert metrics["fieldWidths"][0] > metrics["fieldWidths"][1] > metrics["fieldWidths"][2], (width, metrics["fieldWidths"])
+            if width > 1100:
+                # komponenty | separator | obszar roboczy | separator | właściwości
+                assert metrics["workspaceColumns"] == 5
+                assert 320 <= metrics["propertiesWidth"] <= 640
+                assert metrics["propertiesPosition"] != "fixed"
             else:
-                assert metrics["workspaceColumns"] == 2
+                assert metrics["workspaceColumns"] == 1
+                assert metrics["propertiesPosition"] == "fixed"
+                assert 320 <= metrics["propertiesWidth"] <= min(width, 460)
         browser.close()
 
 

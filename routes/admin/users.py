@@ -12,7 +12,21 @@ from models import (
 )
 from services.permission_service import PermissionService
 
-from . import ROLE_FORM_MANAGER, ROLES, bp, db_session_factory, login_required, permission_required
+from . import ROLE_FORM_MANAGER, ROLE_SUPER_ADMIN, ROLES, bp, db_session_factory, login_required, permission_required
+
+
+def _actor_is_super_admin() -> bool:
+    return g.admin_user.role == ROLE_SUPER_ADMIN
+
+
+def _require_can_manage_account(user: User) -> None:
+    """Only a super administrator may change a super administrator's account."""
+    if user.role == ROLE_SUPER_ADMIN and not _actor_is_super_admin():
+        abort(403, description="Konto superadministratora może zmieniać tylko superadministrator.")
+
+
+def _assignable_roles() -> list[str]:
+    return sorted(ROLES if _actor_is_super_admin() else ROLES - {ROLE_SUPER_ADMIN})
 
 
 @bp.route("/users")
@@ -31,6 +45,7 @@ def users_list():
 def user_toggle_block(user_id: int):
     with db_session_factory()() as db:
         user = db.get(User, user_id) or abort(404)
+        _require_can_manage_account(user)
         if user.id == g.admin_user.id:
             flash("Nie mozna zablokowac aktualnie zalogowanego uzytkownika.", "error")
             return redirect(url_for("admin.users_list"))
@@ -47,6 +62,7 @@ def user_toggle_block(user_id: int):
 def user_delete(user_id: int):
     with db_session_factory()() as db:
         user = db.get(User, user_id) or abort(404)
+        _require_can_manage_account(user)
         if user.id == g.admin_user.id:
             flash("Nie mozna usunac aktualnie zalogowanego uzytkownika.", "error")
             return redirect(url_for("admin.users_list"))
@@ -96,6 +112,7 @@ def user_delete(user_id: int):
 def user_change_password(user_id: int):
     with db_session_factory()() as db:
         user = db.get(User, user_id) or abort(404)
+        _require_can_manage_account(user)
         if request.method == "POST":
             password = request.form.get("password", "")
             password_confirm = request.form.get("password_confirm", "")
@@ -126,6 +143,7 @@ def user_edit(user_id: int | None = None):
         user = db.get(User, user_id) if user_id else User(email="", password_hash="", role=ROLE_FORM_MANAGER)
         if not user:
             abort(404)
+        _require_can_manage_account(user)
         forms = db.execute(select(Form).order_by(Form.name)).scalars().all()
         form_roles = db.execute(select(AccessRole).where(
             AccessRole.scope == "form", AccessRole.is_active.is_(True)
@@ -135,10 +153,13 @@ def user_edit(user_id: int | None = None):
         ).order_by(AccessRole.name)).scalars().all()
         if request.method == "POST":
             previous_role = user.role
-            user.email = request.form.get("email", "").strip().lower()
-            user.role = request.form.get("role", ROLE_FORM_MANAGER)
-            if user.role not in ROLES:
+            requested_role = request.form.get("role", ROLE_FORM_MANAGER)
+            if requested_role not in ROLES:
                 abort(400)
+            if requested_role not in _assignable_roles():
+                abort(403, description="Rolę superadministratora może nadać tylko superadministrator.")
+            user.email = request.form.get("email", "").strip().lower()
+            user.role = requested_role
             if user.id == g.admin_user.id and previous_role == "super_admin" and user.role != "super_admin":
                 flash("Nie można odebrać sobie roli superadministratora.", "error")
                 return redirect(url_for("admin.user_edit", user_id=user.id))
@@ -150,7 +171,7 @@ def user_edit(user_id: int | None = None):
                     return render_template(
                         "admin/users/edit.html",
                         user=user,
-                        roles=sorted(ROLES),
+                        roles=_assignable_roles(),
                         forms=forms,
                         form_roles=form_roles,
                         global_roles=global_roles,
@@ -163,7 +184,7 @@ def user_edit(user_id: int | None = None):
                 return render_template(
                     "admin/users/edit.html",
                     user=user,
-                    roles=sorted(ROLES),
+                    roles=_assignable_roles(),
                     forms=forms,
                     form_roles=form_roles, global_roles=global_roles,
                     assigned_role_ids={}, assigned_global_role_ids=set(),
@@ -193,7 +214,7 @@ def user_edit(user_id: int | None = None):
             assigned_role_ids.setdefault(assignment.form_id, set()).add(assignment.role_id)
         assigned_global_role_ids = set(db.execute(select(UserGlobalRole.role_id).where(UserGlobalRole.user_id == user.id)).scalars())
         return render_template(
-            "admin/users/edit.html", user=user, roles=sorted(ROLES), forms=forms,
+            "admin/users/edit.html", user=user, roles=_assignable_roles(), forms=forms,
             form_roles=form_roles, global_roles=global_roles,
             assigned_role_ids=assigned_role_ids, assigned_global_role_ids=assigned_global_role_ids,
         )

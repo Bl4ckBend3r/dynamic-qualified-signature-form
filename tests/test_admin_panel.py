@@ -11976,40 +11976,46 @@ def test_form_upload_uses_tabs_and_polish_labels(admin_app, admin_client):
     html = admin_client.get("/admin/forms/upload").get_data(as_text=True)
 
     assert "Utwórz formularz" in html
-    assert 'data-upload-tab="fields"' in html
+    assert "data-import-wizard" in html
     assert "Obsługiwane formaty" in html
     assert "Kolejność sortowania" in html
     assert "Powrót" in html
+    for title in ("Import pliku", "Weryfikacja pól", "Informacje podstawowe", "Poczta", "Logo i wygląd", "Podsumowanie"):
+        assert title in html
+    assert "js/form_import_wizard.js" in html
+    wizard_markup = html.split("data-import-wizard", 1)[1].split("js/form_import_wizard.js", 1)[0]
+    assert "<script>" not in wizard_markup
 
 
-def test_form_upload_renders_four_separate_tab_panels(admin_app, admin_client):
+def test_form_upload_renders_six_separate_wizard_panels(admin_app, admin_client):
     create_user(admin_app)
     login(admin_client)
 
     html = admin_client.get("/admin/forms/upload").get_data(as_text=True)
 
-    assert html.count('role="tabpanel"') == 4
-    assert html.count("data-upload-panel=") == 4
-    fields_panel = html.split('id="upload-panel-fields"', 1)[1].split("</section>", 1)[0]
-    basic_panel = html.split('id="upload-panel-basic"', 1)[1].split("</section>", 1)[0]
-    emails_panel = html.split('id="upload-panel-emails"', 1)[1].split("</section>", 1)[0]
-    appearance_panel = html.split('id="upload-panel-appearance"', 1)[1].split("</section>", 1)[0]
+    panels = {}
+    for step in ("file", "fields", "basic", "mail", "appearance", "summary"):
+        assert html.count(f'data-step="{step}"') == 1
+        panels[step] = html.split(f'data-step="{step}"', 1)[1].split("</section>", 1)[0]
 
-    assert 'name="form_file"' in fields_panel
-    assert 'name="name"' not in fields_panel
-    assert 'name="mail_mode"' not in fields_panel
-    assert 'name="name"' in basic_panel
-    assert 'name="form_file"' not in basic_panel
-    assert 'name="mail_mode"' not in basic_panel
-    assert 'name="mail_mode"' in emails_panel
-    assert 'name="form_file"' not in emails_panel
-    assert 'name="name"' not in emails_panel
-    assert 'name="logo_id"' in appearance_panel
-    assert 'name="form_file"' not in appearance_panel
-    assert 'name="mail_mode"' not in appearance_panel
-    assert 'id="upload-panel-basic"' in html and 'id="upload-panel-basic" class="admin-upload-panel" role=' in html
-    assert 'panel.classList.toggle("is-active", isActive)' in html
-    assert 'button.setAttribute("aria-selected", String(isActive))' in html
+    assert 'name="form_file"' in panels["file"]
+    assert 'name="name"' not in panels["file"]
+    assert 'name="mail_mode"' not in panels["file"]
+    assert "data-fields-table" in panels["fields"]
+    assert 'name="fields_verified"' in panels["fields"]
+    assert 'name="name"' in panels["basic"]
+    assert 'name="slug"' in panels["basic"]
+    assert 'name="form_file"' not in panels["basic"]
+    assert 'name="mail_mode"' in panels["mail"]
+    assert 'name="form_smtp_password"' in panels["mail"]
+    assert 'autocomplete="new-password"' in panels["mail"]
+    assert 'name="logo_id"' in panels["appearance"]
+    assert 'name="form_file"' not in panels["appearance"]
+    assert "data-summary" in panels["summary"]
+    # Każdy panel ma nagłówek, na który kreator przenosi fokus.
+    assert html.count('tabindex="-1"') >= 6
+    # Jedna gwiazdka/oznaczenie wymagalności na pole, bez globalnej notki.
+    assert "*" not in html.split('data-step="basic"', 1)[1].split("</section>", 1)[0].replace("/*", "")
 
 
 def test_form_upload_validation_returns_to_fields_tab_and_preserves_values(admin_app, admin_client):
@@ -12022,19 +12028,20 @@ def test_form_upload_validation_returns_to_fields_tab_and_preserves_values(admin
         "/admin/forms/upload",
         data={
             "csrf_token": token,
-            "active_tab": "emails",
             "name": "Zachowana nazwa",
+            "mail_mode": "custom",
             "form_smtp_mail_from": "nadawca@example.com",
+            "form_smtp_password": "nie-wolno-zwracac",
         },
     )
     response_html = response.get_data(as_text=True)
 
     assert response.status_code == 400
-    assert 'name="active_tab" value="fields"' in response_html
-    assert 'id="upload-panel-fields" class="admin-upload-panel is-active"' in response_html
-    assert 'id="upload-panel-emails" class="admin-upload-panel"' in response_html
     assert 'value="Zachowana nazwa"' in response_html
     assert 'value="nadawca@example.com"' in response_html
+    assert 'value="custom" checked' in response_html
+    # Hasło SMTP nigdy nie wraca do przeglądarki.
+    assert "nie-wolno-zwracac" not in response_html
 
 
 def test_super_admin_can_import_full_form_definition_json(admin_app, admin_client):

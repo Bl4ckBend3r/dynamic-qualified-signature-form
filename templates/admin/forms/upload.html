@@ -1,5 +1,17 @@
 {% extends "admin/base.html" %}
 {% block title %}Tworzenie formularza{% endblock %}
+{% macro control(name, label, type="text", value="", help="", required=false, attrs="") -%}
+<div class="fiw-control" data-control="{{ name }}">
+    <label for="fiw-{{ name }}">{{ label }}{% if required %} <span class="fiw-required">(wymagane)</span>{% endif %}</label>
+    {% if type == "textarea" %}
+    <textarea id="fiw-{{ name }}" name="{{ name }}" rows="4" aria-describedby="{% if help %}fiw-{{ name }}-help {% endif %}fiw-{{ name }}-error" {{ attrs|safe }}>{{ value }}</textarea>
+    {% else %}
+    <input id="fiw-{{ name }}" name="{{ name }}" type="{{ type }}" value="{{ value }}" aria-describedby="{% if help %}fiw-{{ name }}-help {% endif %}fiw-{{ name }}-error" {% if required %}aria-required="true"{% endif %} {{ attrs|safe }}>
+    {% endif %}
+    {% if help %}<p class="fiw-help" id="fiw-{{ name }}-help">{{ help }}</p>{% endif %}
+    <p class="fiw-field-error" id="fiw-{{ name }}-error" data-error-for="{{ name }}" hidden></p>
+</div>
+{%- endmacro %}
 {% block content %}
 <div class="admin-page-title">
     <div>
@@ -8,228 +20,319 @@
     </div>
     <a class="admin-button-secondary" href="{{ url_for('admin.forms_list') }}">Powrót</a>
 </div>
-{% set requested_upload_tab = upload_active_tab if upload_active_tab is defined else request.form.get('active_tab', 'fields') %}
-{% set upload_tab = requested_upload_tab if requested_upload_tab in ('fields', 'basic', 'emails', 'appearance') else 'fields' %}
-<nav class="admin-form-tabs admin-upload-steps" role="tablist" aria-label="Etapy tworzenia formularza" data-upload-tabs>
-    <button type="button" id="upload-tab-fields" role="tab" aria-controls="upload-panel-fields" aria-selected="{{ 'true' if upload_tab == 'fields' else 'false' }}" {% if upload_tab == 'fields' %}aria-current="step"{% endif %} class="admin-form-tab{% if upload_tab == 'fields' %} is-active{% endif %}" data-upload-tab="fields"><span class="admin-upload-step-number" aria-hidden="true">1</span><span>Pola formularza</span></button>
-    <button type="button" id="upload-tab-basic" role="tab" aria-controls="upload-panel-basic" aria-selected="{{ 'true' if upload_tab == 'basic' else 'false' }}" {% if upload_tab == 'basic' %}aria-current="step"{% endif %} class="admin-form-tab{% if upload_tab == 'basic' %} is-active{% endif %}" data-upload-tab="basic"><span class="admin-upload-step-number" aria-hidden="true">2</span><span>Podstawowe</span></button>
-    <button type="button" id="upload-tab-emails" role="tab" aria-controls="upload-panel-emails" aria-selected="{{ 'true' if upload_tab == 'emails' else 'false' }}" {% if upload_tab == 'emails' %}aria-current="step"{% endif %} class="admin-form-tab{% if upload_tab == 'emails' %} is-active{% endif %}" data-upload-tab="emails"><span class="admin-upload-step-number" aria-hidden="true">3</span><span>E-mail</span></button>
-    <button type="button" id="upload-tab-appearance" role="tab" aria-controls="upload-panel-appearance" aria-selected="{{ 'true' if upload_tab == 'appearance' else 'false' }}" {% if upload_tab == 'appearance' %}aria-current="step"{% endif %} class="admin-form-tab{% if upload_tab == 'appearance' %} is-active{% endif %}" data-upload-tab="appearance"><span class="admin-upload-step-number" aria-hidden="true">4</span><span>Logo i wygląd</span></button>
-</nav>
-<label class="admin-form-tab-mobile"><span>Obszar tworzenia</span><select data-upload-tab-select><option value="fields" {% if upload_tab == 'fields' %}selected{% endif %}>Pola formularza</option><option value="basic" {% if upload_tab == 'basic' %}selected{% endif %}>Podstawowe</option><option value="emails" {% if upload_tab == 'emails' %}selected{% endif %}>E-mail</option><option value="appearance" {% if upload_tab == 'appearance' %}selected{% endif %}>Logo i wygląd</option></select></label>
-<div class="admin-card admin-upload-card">
-    <form method="post" enctype="multipart/form-data" class="admin-form admin-upload-form" data-upload-form data-upload-active="{{ upload_tab }}">
+
+<div class="fiw"
+     data-import-wizard
+     data-analyze-url="{{ url_for('admin.form_import_analyze') }}"
+     data-slug-url="{{ url_for('admin.form_import_slug') }}"
+     data-create-url="{{ url_for('admin.form_import_create', token='__token__') }}"
+     data-cancel-url="{{ url_for('admin.form_import_cancel', token='__token__') }}"
+     data-list-url="{{ url_for('admin.forms_list') }}"
+     data-public-url="{{ public_url_template }}"
+     data-max-bytes="{{ limits.max_bytes }}"
+     data-max-size-label="{{ limits.max_size_label }}"
+     data-field-types="{{ field_type_labels|tojson|forceescape }}">
+
+    <nav class="fiw-steps" aria-label="Etapy tworzenia formularza" data-js-only>
+        <ol>
+            {% for step, title in [('file', 'Import pliku'), ('fields', 'Weryfikacja pól'), ('basic', 'Informacje podstawowe'), ('mail', 'Poczta'), ('appearance', 'Logo i wygląd'), ('summary', 'Podsumowanie')] %}
+            <li class="fiw-step" data-step-item="{{ step }}">
+                <button type="button" class="fiw-step__button" data-step-button="{{ step }}" {% if not loop.first %}disabled{% endif %} aria-describedby="fiw-step-state-{{ step }}">
+                    <span class="fiw-step__number" aria-hidden="true">{{ loop.index }}</span>
+                    <span class="fiw-step__text">
+                        <span class="fiw-step__title"><span class="fiw-visually-hidden">Etap {{ loop.index }}: </span>{{ title }}</span>
+                        <span class="fiw-step__state" id="fiw-step-state-{{ step }}" data-step-state>{{ 'Bieżący' if loop.first else 'Niedostępny' }}</span>
+                    </span>
+                </button>
+            </li>
+            {% endfor %}
+        </ol>
+    </nav>
+    <p class="fiw-visually-hidden" role="status" aria-live="polite" data-wizard-live></p>
+
+    <form method="post" action="{{ url_for('admin.forms_upload') }}" enctype="multipart/form-data" class="fiw-form" data-wizard-form>
         <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
-        <input type="hidden" name="active_tab" value="{{ upload_tab }}" data-upload-active-input>
-        <section id="upload-panel-fields" class="admin-upload-panel{% if upload_tab == 'fields' %} is-active{% endif %}" role="tabpanel" aria-labelledby="upload-tab-fields" data-upload-panel="fields" {% if upload_tab != 'fields' %}hidden{% endif %}>
-            <div class="admin-upload-section admin-upload-section--primary">
-                <div class="admin-upload-section-heading"><h2>Wgraj plik formularza</h2><p>Wybierz plik, a po wykryciu pól przejdziesz do edytora.</p></div>
-                <div class="admin-form-grid">
-                    <label><span>Plik formularza <span class="admin-upload-required" aria-hidden="true">*</span></span><input type="file" name="form_file" accept="application/json,.json,text/html,.html,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required aria-describedby="upload-file-help"><small id="upload-file-help">Obsługiwane formaty: JSON, HTML i DOCX.</small></label>
+        <input type="hidden" name="{{ settings_flag }}" value="1">
+        <input type="hidden" name="fields_json" value="" data-fields-json>
+
+        <div class="fiw-alert fiw-alert--error" role="alert" data-wizard-error hidden></div>
+
+        {# 1. Import pliku #}
+        <section class="fiw-panel" data-step="file" aria-labelledby="fiw-title-file">
+            <header class="fiw-panel__header">
+                <h2 id="fiw-title-file" tabindex="-1">Import pliku</h2>
+                <p>Wgraj plik z opisem formularza. Przed zapisem sprawdzisz wykryte pola.</p>
+            </header>
+            <div class="fiw-dropzone" data-dropzone>
+                <input class="fiw-dropzone__input" type="file" id="fiw-form_file" name="form_file"
+                       accept=".json,application/json,.html,.htm,text/html,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                       aria-describedby="fiw-file-formats fiw-form_file-error" data-file-input>
+                <svg class="fiw-icon fiw-dropzone__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg>
+                <p class="fiw-dropzone__title" data-js-only>Przeciągnij plik tutaj</p>
+                <p class="fiw-dropzone__or" data-js-only>albo</p>
+                <label class="admin-button-secondary fiw-dropzone__button" for="fiw-form_file">Wybierz plik z dysku</label>
+                <p class="fiw-help" id="fiw-file-formats">
+                    <span>Obsługiwane formaty:</span> <span class="fiw-format">JSON</span> <span class="fiw-format">HTML</span> <span class="fiw-format">DOCX</span>
+                    <span>Maksymalny rozmiar: {{ limits.max_size_label }}.</span>
+                </p>
+            </div>
+            <p class="fiw-field-error" id="fiw-form_file-error" data-error-for="form_file" hidden></p>
+
+            <div class="fiw-file" data-file-card hidden>
+                <svg class="fiw-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg>
+                <dl class="fiw-file__meta">
+                    <div><dt>Plik</dt><dd data-file-name></dd></div>
+                    <div><dt>Format</dt><dd data-file-ext></dd></div>
+                    <div><dt>Rozmiar</dt><dd data-file-size></dd></div>
+                </dl>
+                <div class="fiw-file__actions">
+                    <label class="admin-button-secondary" for="fiw-form_file">Zastąp plik</label>
+                    <button type="button" class="admin-button-secondary" data-file-remove>Usuń plik</button>
                 </div>
-                <p class="admin-upload-note">Nowe pola są domyślnie wymagane. W JSON możesz ustawić <code>"required": false</code>; pola ukryte, systemowe i sekcje są wyjątkami.</p>
             </div>
-            <div class="admin-upload-section">
-                <div class="admin-upload-section-heading"><h2>Co dalej?</h2><p>Po utworzeniu formularza skonfigurujesz szkolenia, dokumenty, workflow i instrukcje.</p></div>
+
+            <div class="fiw-progress" data-progress hidden>
+                <progress data-progress-bar max="100" aria-labelledby="fiw-progress-label"></progress>
+                <p id="fiw-progress-label" data-progress-label>Przesyłanie pliku…</p>
             </div>
-            <div class="admin-upload-section admin-upload-section--guide">
-                <details>
-                    <summary>Instrukcja przygotowania pliku</summary>
-                    <div class="admin-upload-guide-content">
-                    {% if import_instruction and import_instruction.storage_path %}
-                        <p><a href="{{ url_for('admin.service_document_admin_file', document_id=import_instruction.id) }}">Pobierz instrukcję przygotowania plików formularza</a> <small>Aktualizacja: {{ import_instruction.updated_at.strftime('%Y-%m-%d %H:%M') if import_instruction.updated_at else '-' }}</small></p>
-                    {% else %}
-                        <p>Instrukcja przygotowania plików formularza nie została jeszcze opublikowana. Skontaktuj się z superadministratorem.</p>
-                    {% endif %}
-                    <p>JSON wymaga <code>title</code> i listy <code>fields</code>; pola wejściowe muszą mieć unikalne <code>name</code> i obsługiwany <code>type</code>. HTML wymaga kontrolek z <code>name</code>. DOCX obsługuje znaczniki <code>{{ '{{ nazwa_pola }}' }}</code> lub etykiety, np. „Imię: ______”.</p>
-                    <h3>JSON</h3>
-                    <p>Struktura główna: <code>title</code>, opcjonalne <code>name</code>, <code>description</code>, <code>slug</code> oraz tablica <code>fields</code>. Pole może zawierać <code>name</code>, <code>label</code>, <code>type</code>, <code>required</code>, <code>options</code>, <code>placeholder</code>, <code>help_text</code>, <code>default</code>, <code>validation</code>, <code>width</code>, <code>visible_if</code>, <code>readonly</code> i <code>stage</code>.</p>
-                    <p>Obsługiwane typy: text, textarea, email, tel, number, date, select, radio, checkbox, pesel, section, static_text i training_selection.</p>
-                    <pre><code>{
-  "title": "Formularz zgłoszeniowy",
-  "fields": [
-    {"type": "text", "name": "imie", "label": "Imię"},
-    {"type": "email", "name": "email", "label": "E-mail", "required": false}
-  ]
-}</code></pre>
-                    <h3>HTML i DOCX</h3>
-                    <p>W HTML użyj <code>input</code>, <code>select</code> lub <code>textarea</code> z unikalnym atrybutem <code>name</code>. W DOCX użyj znaczników <code>{{ '{{ nazwa_pola }}' }}</code> albo etykiet zakończonych dwukropkiem i miejscem do wpisania.</p>
-                    <h3>Zmienne systemowe</h3>
-                    <p>Identyfikatory techniczne nie są polami użytkownika i nie należy dodawać ich do <code>fields</code>. Należą do nich <code>submission_id</code>, <code>form_slug</code>, <code>process_status</code> i <code>current_stage</code>.</p>
+
+            {% include "admin/forms/import/_help.html" %}
+
+            <noscript>
+                <p class="fiw-alert">Bez JavaScriptu formularz zostanie utworzony od razu po wysłaniu, bez etapu weryfikacji pól.</p>
+                <div class="admin-form-actions"><button class="admin-button" type="submit">Wgraj i utwórz formularz</button></div>
+            </noscript>
+        </section>
+
+        {# 2. Weryfikacja pól #}
+        <section class="fiw-panel" data-step="fields" aria-labelledby="fiw-title-fields" data-js-only>
+            <header class="fiw-panel__header">
+                <h2 id="fiw-title-fields" tabindex="-1">Weryfikacja wykrytych pól</h2>
+                <p data-fields-intro>Sprawdź pola przed utworzeniem formularza. Możesz zmienić etykiety, nazwy, typy, wymagalność i kolejność.</p>
+            </header>
+            <dl class="fiw-stats" data-stats>
+                <div><dt>Pola</dt><dd data-stat="fields">0</dd></div>
+                <div><dt>Sekcje</dt><dd data-stat="sections">0</dd></div>
+                <div><dt>Wymagane</dt><dd data-stat="required">0</dd></div>
+                <div><dt>Opcjonalne</dt><dd data-stat="optional">0</dd></div>
+                <div class="fiw-stats__warning"><dt>Ostrzeżenia</dt><dd data-stat="warnings">0</dd></div>
+                <div class="fiw-stats__error"><dt>Błędy blokujące</dt><dd data-stat="errors">0</dd></div>
+            </dl>
+            <div class="fiw-alert fiw-alert--warning" data-analysis-warnings hidden>
+                <h3>Uwagi z analizy pliku</h3>
+                <ul data-analysis-warning-list></ul>
+            </div>
+            <div class="fiw-alert fiw-alert--error" data-analysis-errors hidden>
+                <h3>Błędy blokujące</h3>
+                <ul data-analysis-error-list></ul>
+            </div>
+            <div class="admin-table-wrap fiw-table-wrap">
+                <table class="admin-table fiw-table" data-fields-table>
+                    <caption class="fiw-visually-hidden">Wykryte pola formularza. Każdy wiersz można edytować.</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Lp.</th>
+                            <th scope="col">Etykieta</th>
+                            <th scope="col">Nazwa techniczna</th>
+                            <th scope="col">Typ</th>
+                            <th scope="col">Sekcja</th>
+                            <th scope="col">Wymagane</th>
+                            <th scope="col">Status</th>
+                            <th scope="col"><span class="fiw-visually-hidden">Operacje</span></th>
+                        </tr>
+                    </thead>
+                    <tbody data-fields-body></tbody>
+                </table>
+            </div>
+            <p class="fiw-empty" data-fields-empty hidden>Brak pól. Dodaj pole albo wgraj inny plik.</p>
+            <div class="fiw-toolbar">
+                <button type="button" class="admin-button-secondary" data-add-row="text">Dodaj pole</button>
+                <button type="button" class="admin-button-secondary" data-add-row="section">Dodaj nagłówek sekcji</button>
+            </div>
+            <p class="fiw-help" data-nested-fields hidden></p>
+            <div class="fiw-control fiw-control--check" data-verify-wrap hidden>
+                <label><input type="checkbox" id="fiw-fields_verified" name="fields_verified" aria-describedby="fiw-fields_verified-error"> Sprawdziłem pola wykryte automatycznie i potwierdzam ich poprawność</label>
+                <p class="fiw-field-error" id="fiw-fields_verified-error" data-error-for="fields_verified" hidden></p>
+            </div>
+            <p class="fiw-field-error" id="fiw-fields-error" data-error-for="fields" hidden></p>
+        </section>
+
+        {# 3. Informacje podstawowe #}
+        <section class="fiw-panel" data-step="basic" aria-labelledby="fiw-title-basic">
+            <header class="fiw-panel__header">
+                <h2 id="fiw-title-basic" tabindex="-1">Informacje podstawowe</h2>
+                <p>Wartości wypełniliśmy danymi z pliku. Możesz je poprawić.</p>
+            </header>
+            <div class="fiw-grid">
+                {{ control("name", "Nazwa administracyjna", value=request.form.get('name', ''), help="Widoczna tylko w panelu administracyjnym.", required=true, attrs='maxlength="255" autocomplete="off"') }}
+                {{ control("title", "Tytuł publiczny", value=request.form.get('title', ''), help="Nagłówek widoczny dla osób wypełniających formularz.", required=true, attrs='maxlength="255" autocomplete="off"') }}
+                <div class="fiw-control fiw-control--wide" data-control="slug">
+                    <label for="fiw-slug">Adres formularza (slug) <span class="fiw-required">(wymagane)</span></label>
+                    <input id="fiw-slug" name="slug" type="text" value="{{ request.form.get('slug', '') }}" maxlength="100" autocomplete="off" spellcheck="false" aria-required="true" aria-describedby="fiw-slug-help fiw-slug-status fiw-slug-error" data-slug-input>
+                    <p class="fiw-help" id="fiw-slug-help">Proponujemy go na podstawie tytułu. Dozwolone są małe litery, cyfry, „_” i „-”.</p>
+                    <p class="fiw-help" id="fiw-slug-status" aria-live="polite" data-slug-status></p>
+                    <p class="fiw-help fiw-url" data-js-only>Adres publiczny: <code data-public-url-preview>—</code></p>
+                    <p class="fiw-field-error" id="fiw-slug-error" data-error-for="slug" hidden></p>
+                </div>
+                {{ control("description", "Opis formularza", type="textarea", value=request.form.get('description', ''), help="Wyświetlany pod tytułem formularza publicznego. Możesz go zostawić pusty.") }}
+                {{ control("label_text", "Etykieta projektu", value=request.form.get('label_text', ''), help="Krótki napis nad tytułem, np. PROJEKT 6.08.", attrs='maxlength="255" data-label-text') }}
+                {{ control("sort_order", "Kolejność sortowania", type="number", value=request.form.get('sort_order', '0'), help="Mniejsza liczba oznacza wyższą pozycję na liście formularzy.", attrs='step="1" inputmode="numeric"') }}
+            </div>
+            <fieldset class="fiw-fieldset">
+                <legend>Dostępność</legend>
+                <div class="fiw-control fiw-control--check">
+                    <label><input type="checkbox" name="is_active" {% if request.method != 'POST' or request.form.get('is_active') == 'on' %}checked{% endif %} aria-describedby="fiw-is-active-help"> Formularz aktywny</label>
+                    <p class="fiw-help" id="fiw-is-active-help">Nieaktywny formularz nie przyjmuje zgłoszeń, nawet po publikacji.</p>
+                </div>
+                <div class="fiw-control fiw-control--check">
+                    <label><input type="checkbox" name="is_public" {% if request.method != 'POST' or request.form.get('is_public') == 'on' %}checked{% endif %} aria-describedby="fiw-is-public-help"> Widoczny publicznie po opublikowaniu</label>
+                    <p class="fiw-help" id="fiw-is-public-help">Import tworzy wersję roboczą. Formularz nie będzie dostępny publicznie, dopóki nie opublikujesz wersji.</p>
+                </div>
+            </fieldset>
+        </section>
+
+        {# 4. Poczta #}
+        <section class="fiw-panel" data-step="mail" aria-labelledby="fiw-title-mail">
+            <header class="fiw-panel__header">
+                <h2 id="fiw-title-mail" tabindex="-1">Konfiguracja poczty</h2>
+                <p>Określ, jak wysyłać wiadomości do osób wypełniających formularz. Szablony wiadomości ustawisz później.</p>
+            </header>
+            {% set mail_mode = request.form.get('mail_mode', 'system') %}
+            <fieldset class="fiw-fieldset fiw-choices">
+                <legend>Tryb wysyłania</legend>
+                <label class="fiw-choice"><input type="radio" name="mail_mode" value="system" {% if mail_mode == 'system' %}checked{% endif %} data-mail-mode>
+                    <span><strong>Poczta systemowa</strong><span class="fiw-help">Wiadomości wyjdą z konta skonfigurowanego dla całej aplikacji.
+                    {% if system_mail_configured %}Poczta systemowa jest skonfigurowana.{% else %}Uwaga: poczta systemowa nie jest jeszcze skonfigurowana.{% endif %}</span></span></label>
+                <label class="fiw-choice"><input type="radio" name="mail_mode" value="custom" {% if mail_mode == 'custom' %}checked{% endif %} data-mail-mode>
+                    <span><strong>Indywidualny serwer SMTP</strong><span class="fiw-help">Wiadomości wyjdą z osobnego konta tego formularza.</span></span></label>
+                <label class="fiw-choice"><input type="radio" name="mail_mode" value="disabled" {% if mail_mode == 'disabled' %}checked{% endif %} data-mail-mode>
+                    <span><strong>Bez wysyłki</strong><span class="fiw-help">Formularz nie będzie wysyłał wiadomości e-mail.</span></span></label>
+            </fieldset>
+            <p class="fiw-field-error" id="fiw-mail_mode-error" data-error-for="mail_mode" hidden></p>
+            <div class="fiw-mail-custom" data-mail-custom>
+                <h3>Nadawca</h3>
+                <div class="fiw-grid">
+                    {{ control("form_smtp_mail_from", "Adres nadawcy", type="email", value=request.form.get('form_smtp_mail_from', ''), required=true, attrs='autocomplete="off" maxlength="255"') }}
+                    {{ control("form_smtp_sender_name", "Nazwa nadawcy", value=request.form.get('form_smtp_sender_name', ''), help="Np. nazwa projektu.", attrs='autocomplete="off" maxlength="255"') }}
+                    {{ control("form_smtp_reply_to", "Adres do odpowiedzi", type="email", value=request.form.get('form_smtp_reply_to', ''), help="Opcjonalnie. Na ten adres trafią odpowiedzi.", attrs='autocomplete="off" maxlength="255"') }}
+                </div>
+                <h3>Serwer SMTP</h3>
+                <div class="fiw-grid">
+                    {{ control("form_smtp_host", "Serwer", value=request.form.get('form_smtp_host', ''), required=true, help="Np. smtp.example.com", attrs='autocomplete="off" spellcheck="false" maxlength="253"') }}
+                    {{ control("form_smtp_port", "Port", type="number", value=request.form.get('form_smtp_port', '587'), required=true, help="Zwykle 587 dla STARTTLS albo 465 dla SSL/TLS.", attrs='min="1" max="65535" step="1" inputmode="numeric" data-smtp-port') }}
+                    {{ control("form_smtp_timeout", "Limit czasu połączenia (s)", type="number", value=request.form.get('form_smtp_timeout', '10'), attrs='min="1" max="120" step="1" inputmode="numeric"') }}
+                </div>
+                {% set security = 'ssl' if request.form.get('form_smtp_use_ssl') == 'on' else ('none' if request.method == 'POST' and request.form.get('form_smtp_use_tls') != 'on' else 'starttls') %}
+                <fieldset class="fiw-fieldset fiw-choices fiw-choices--inline">
+                    <legend>Szyfrowanie połączenia</legend>
+                    <label class="fiw-choice"><input type="radio" name="form_smtp_security" value="starttls" {% if security == 'starttls' %}checked{% endif %} data-smtp-security> <span>STARTTLS</span></label>
+                    <label class="fiw-choice"><input type="radio" name="form_smtp_security" value="ssl" {% if security == 'ssl' %}checked{% endif %} data-smtp-security> <span>SSL/TLS</span></label>
+                    <label class="fiw-choice"><input type="radio" name="form_smtp_security" value="none" {% if security == 'none' %}checked{% endif %} data-smtp-security> <span>Bez szyfrowania (niezalecane)</span></label>
+                </fieldset>
+                <p class="fiw-field-error" id="fiw-form_smtp_use_ssl-error" data-error-for="form_smtp_use_ssl" hidden></p>
+                <div class="fiw-grid">
+                    {{ control("form_smtp_user", "Użytkownik", value=request.form.get('form_smtp_user', ''), attrs='autocomplete="off" spellcheck="false"') }}
+                    {{ control("form_smtp_password", "Hasło", type="password", help="Hasło zostanie zaszyfrowane po zapisaniu formularza. Nie zapisujemy go w przeglądarce.", attrs='autocomplete="new-password"') }}
+                </div>
+            </div>
+        </section>
+
+        {# 5. Logo i wygląd #}
+        <section class="fiw-panel" data-step="appearance" aria-labelledby="fiw-title-appearance">
+            <header class="fiw-panel__header">
+                <h2 id="fiw-title-appearance" tabindex="-1">Logo i wygląd</h2>
+                <p>Ustaw nagłówek formularza publicznego. Podgląd zmienia się od razu.</p>
+            </header>
+            <div class="fiw-appearance">
+                <div class="fiw-appearance__settings">
+                    <div class="fiw-control" data-control="logo_id">
+                        <label for="fiw-logo_id">Logo</label>
+                        <select id="fiw-logo_id" name="logo_id" aria-describedby="fiw-logo_id-error" data-logo-select>
+                            <option value="">Bez logo</option>
+                            {% for logo in logos or [] %}<option value="{{ logo.id }}" data-logo-url="{{ url_for('admin.logo_asset', logo_id=logo.id) }}" {% if request.form.get('logo_id') == logo.id|string %}selected{% endif %}>{{ logo.name }}</option>{% endfor %}
+                        </select>
+                        <p class="fiw-field-error" id="fiw-logo_id-error" data-error-for="logo_id" hidden></p>
                     </div>
-                </details>
+                    {% set alignment = request.form.get('logo_alignment', 'left') %}
+                    <fieldset class="fiw-fieldset fiw-choices fiw-choices--inline">
+                        <legend>Wyrównanie logo</legend>
+                        {% for value, text in [('left', 'Do lewej'), ('center', 'Na środku'), ('right', 'Do prawej')] %}
+                        <label class="fiw-choice"><input type="radio" name="logo_alignment" value="{{ value }}" {% if alignment == value %}checked{% endif %} data-logo-alignment> <span>{{ text }}</span></label>
+                        {% endfor %}
+                    </fieldset>
+                    <fieldset class="fiw-fieldset">
+                        <legend>Kolory etykiety projektu</legend>
+                        <div class="fiw-colors">
+                            <div class="fiw-control" data-control="label_color">
+                                <label for="fiw-label_color">Tekst</label>
+                                <input id="fiw-label_color" type="color" name="label_color" value="{{ request.form.get('label_color', default_label_color) }}" aria-describedby="fiw-contrast fiw-label_color-error" data-label-color>
+                                <p class="fiw-field-error" id="fiw-label_color-error" data-error-for="label_color" hidden></p>
+                            </div>
+                            <div class="fiw-control" data-control="label_background">
+                                <label for="fiw-label_background">Tło</label>
+                                <input id="fiw-label_background" type="color" name="label_background" value="{{ request.form.get('label_background', default_label_background) }}" aria-describedby="fiw-contrast fiw-label_background-error" data-label-background>
+                                <p class="fiw-field-error" id="fiw-label_background-error" data-error-for="label_background" hidden></p>
+                            </div>
+                        </div>
+                        <p class="fiw-help" id="fiw-contrast" aria-live="polite" data-contrast></p>
+                    </fieldset>
+                </div>
+                <div class="fiw-preview-pair" aria-label="Podgląd nagłówka formularza" role="group" data-js-only>
+                    {% for theme, theme_label in [('light', 'Motyw jasny'), ('dark', 'Motyw ciemny')] %}
+                    <figure class="fiw-preview fiw-preview--{{ theme }}">
+                        <figcaption>{{ theme_label }}</figcaption>
+                        <div class="fiw-preview__header">
+                            <div class="fiw-preview__logo" data-preview-logo-wrap><img alt="" data-preview-logo hidden></div>
+                            <span class="fiw-preview__label" data-preview-label>Etykieta projektu</span>
+                            <p class="fiw-preview__title" data-preview-title>Tytuł formularza</p>
+                            <p class="fiw-preview__description" data-preview-description></p>
+                        </div>
+                    </figure>
+                    {% endfor %}
+                </div>
             </div>
         </section>
 
-        <section id="upload-panel-basic" class="admin-upload-panel{% if upload_tab == 'basic' %} is-active{% endif %}" role="tabpanel" aria-labelledby="upload-tab-basic" data-upload-panel="basic" {% if upload_tab != 'basic' %}hidden{% endif %}>
-            <div class="admin-upload-section">
-                <div class="admin-upload-section-heading"><h2>Tożsamość formularza</h2><p>Te dane pomogą rozpoznać formularz w panelu i adresie strony.</p></div>
-                <div class="admin-form-grid">
-                    <label><span>Nazwa formularza</span><input type="text" name="name" value="{{ request.form.get('name', '') }}" placeholder="np. Formularz rekrutacyjny"></label>
-                    <label><span>Slug</span><input type="text" name="slug" value="{{ request.form.get('slug', '') }}" placeholder="np. formularz_rekrutacyjny" aria-describedby="upload-slug-help"><small id="upload-slug-help">Identyfikator w adresie formularza.</small></label>
-                    <label><span>Etykieta projektu</span><input type="text" name="label_text" value="{{ request.form.get('label_text', '') }}" placeholder="np. PROJEKT 6.08" data-upload-label-text></label>
-                </div>
+        {# 6. Podsumowanie #}
+        <section class="fiw-panel" data-step="summary" aria-labelledby="fiw-title-summary" data-js-only>
+            <header class="fiw-panel__header">
+                <h2 id="fiw-title-summary" tabindex="-1">Podsumowanie</h2>
+                <p>Sprawdź ustawienia. Formularz powstanie dopiero po kliknięciu „Utwórz wersję roboczą”.</p>
+            </header>
+            <dl class="fiw-summary" data-summary></dl>
+            <div class="fiw-alert fiw-alert--warning" data-summary-warnings hidden>
+                <h3>Wymaga uwagi</h3>
+                <ul data-summary-warning-list></ul>
             </div>
-            <div class="admin-upload-section">
-                <div class="admin-upload-section-heading"><h2>Widok publiczny</h2><p>Tytuł i opis zobaczą osoby wypełniające formularz.</p></div>
-                <div class="admin-form-grid">
-                    <label><span>Tytuł publiczny</span><input type="text" name="title" value="{{ request.form.get('title', '') }}" placeholder="Nagłówek widoczny nad formularzem"></label>
-                    <label class="admin-form-wide"><span>Opis publiczny</span><textarea name="description" rows="4" placeholder="Opis widoczny dla użytkownika">{{ request.form.get('description', '') }}</textarea></label>
-                </div>
-            </div>
-            <div class="admin-upload-section">
-                <div class="admin-upload-section-heading"><h2>Ustawienia</h2><p>Określ kolejność na liście oraz dostępność formularza.</p></div>
-                <div class="admin-form-grid">
-                    <label><span>Kolejność sortowania</span><input type="number" name="sort_order" value="{{ request.form.get('sort_order', '0') }}"></label>
-                </div>
-                <div class="admin-upload-switches">
-                    <label class="admin-check"><input type="checkbox" name="is_active" {% if request.method != 'POST' or request.form.get('is_active') == 'on' %}checked{% endif %}><span>Aktywny po wgraniu</span></label>
-                    <label class="admin-check"><input type="checkbox" name="is_public" {% if request.method != 'POST' or request.form.get('is_public') == 'on' %}checked{% endif %}><span>Widoczny publicznie</span></label>
-                </div>
-            </div>
+            <p class="fiw-alert fiw-alert--info">Powstanie wersja robocza 1.0. Formularz nie będzie publiczny, dopóki nie opublikujesz wersji w edytorze.</p>
         </section>
 
-        <section id="upload-panel-emails" class="admin-upload-panel{% if upload_tab == 'emails' %} is-active{% endif %}" role="tabpanel" aria-labelledby="upload-tab-emails" data-upload-panel="emails" {% if upload_tab != 'emails' %}hidden{% endif %}>
-            <div class="admin-upload-section">
-                <div class="admin-upload-section-heading"><h2>Tryb poczty</h2><p>Wybierz, czy wiadomości mają być wysyłane z poczty systemowej, poczty formularza czy wcale.</p></div>
-                <div class="admin-form-grid">
-                    <label><span>Tryb poczty</span><select name="mail_mode" data-mail-mode><option value="system" {% if request.form.get('mail_mode', 'system') == 'system' %}selected{% endif %}>Poczta systemowa</option><option value="custom" {% if request.form.get('mail_mode') == 'custom' %}selected{% endif %}>Poczta formularza</option><option value="disabled" {% if request.form.get('mail_mode') == 'disabled' %}selected{% endif %}>Brak wysyłki</option></select></label>
-                </div>
-            </div>
-            <div class="admin-upload-section">
-                <div class="admin-upload-section-heading"><h2>Nadawca</h2><p>Podaj dane widoczne w wysyłanych wiadomościach. Szablony wiadomości ustawisz później.</p></div>
-                <div class="admin-form-grid">
-                    <label><span>Adres nadawcy</span><input type="email" name="form_smtp_mail_from" value="{{ request.form.get('form_smtp_mail_from', '') }}"></label>
-                    <label><span>Nazwa nadawcy</span><input name="form_smtp_sender_name" value="{{ request.form.get('form_smtp_sender_name', '') }}"></label>
-                    <label><span>Reply-To</span><input type="email" name="form_smtp_reply_to" value="{{ request.form.get('form_smtp_reply_to', '') }}" aria-describedby="upload-reply-help"><small id="upload-reply-help">Na ten adres trafią odpowiedzi.</small></label>
-                </div>
-            </div>
-            <div class="admin-upload-section admin-upload-section--guide" data-custom-smtp {% if request.form.get('mail_mode', 'system') != 'custom' %}hidden{% endif %}>
-                <details>
-                    <summary>Ustawienia połączenia poczty formularza</summary>
-                    <div class="admin-form-grid">
-                        <label><span>SMTP host</span><input name="form_smtp_host" value="{{ request.form.get('form_smtp_host', '') }}"></label>
-                        <label><span>SMTP port</span><input type="number" min="1" max="65535" name="form_smtp_port" value="{{ request.form.get('form_smtp_port', '587') }}"></label>
-                        <label><span>Użytkownik SMTP</span><input name="form_smtp_user" value="{{ request.form.get('form_smtp_user', '') }}" autocomplete="off"></label>
-                        <label><span>Hasło SMTP</span><input type="password" name="form_smtp_password" autocomplete="new-password"></label>
-                        <label><span>Timeout (s)</span><input type="number" min="1" max="120" name="form_smtp_timeout" value="{{ request.form.get('form_smtp_timeout', '10') }}"></label>
-                        <label class="admin-check"><input type="checkbox" name="form_smtp_use_tls" {% if request.method != 'POST' or request.form.get('form_smtp_use_tls') == 'on' %}checked{% endif %}><span>TLS/STARTTLS</span></label>
-                        <label class="admin-check"><input type="checkbox" name="form_smtp_use_ssl" {% if request.form.get('form_smtp_use_ssl') == 'on' %}checked{% endif %}><span>SSL</span></label>
-                    </div>
-                </details>
-            </div>
-        </section>
-
-        <section id="upload-panel-appearance" class="admin-upload-panel{% if upload_tab == 'appearance' %} is-active{% endif %}" role="tabpanel" aria-labelledby="upload-tab-appearance" data-upload-panel="appearance" {% if upload_tab != 'appearance' %}hidden{% endif %}>
-            <div class="admin-upload-section">
-                <div class="admin-upload-section-heading"><h2>Logo</h2><p>Wybierz znak widoczny w nagłówku formularza publicznego.</p></div>
-                <div class="admin-form-grid">
-                    <label><span>Logo formularza</span><select name="logo_id" data-upload-logo><option value="">Bez logo</option>{% for logo in logos or [] %}<option value="{{ logo.id }}" data-logo-url="{{ url_for('admin.logo_asset', logo_id=logo.id) }}" {% if request.form.get('logo_id') == logo.id|string %}selected{% endif %}>{{ logo.name }}</option>{% endfor %}</select></label>
-                </div>
-            </div>
-            <div class="admin-upload-section">
-                <div class="admin-upload-section-heading"><h2>Układ i wyrównanie</h2><p>Ustaw położenie logo w nagłówku.</p></div>
-                <div class="admin-form-grid">
-                    <label><span>Wyrównanie logo</span><select name="logo_alignment" data-upload-logo-alignment><option value="left" {% if request.form.get('logo_alignment', 'left') == 'left' %}selected{% endif %}>Do lewej</option><option value="center" {% if request.form.get('logo_alignment') == 'center' %}selected{% endif %}>Na środku</option><option value="right" {% if request.form.get('logo_alignment') == 'right' %}selected{% endif %}>Do prawej</option></select></label>
-                </div>
-            </div>
-            <div class="admin-upload-section">
-                <div class="admin-upload-section-heading"><h2>Kolory etykiety</h2><p>Zmiany od razu zobaczysz w podglądzie poniżej.</p></div>
-                <div class="admin-form-grid admin-upload-colors">
-                    <label><span>Kolor tekstu</span><input type="color" name="label_color" value="{{ request.form.get('label_color', '#b38d45') }}" data-upload-label-color></label>
-                    <label><span>Kolor tła</span><input type="color" name="label_background" value="{{ request.form.get('label_background', '#f7f3ec') }}" data-upload-label-background></label>
-                </div>
-            </div>
-            <div class="admin-upload-section admin-upload-preview-section">
-                <div class="admin-upload-section-heading"><h2>Podgląd</h2><p>Przykładowy nagłówek formularza publicznego.</p></div>
-                <div class="admin-form-header-preview" data-upload-appearance-preview>
-                    <div class="admin-form-header-logo admin-align-{{ request.form.get('logo_alignment', 'left') }}" data-upload-logo-wrap><img class="admin-form-header-logo__image" alt="Podgląd logo formularza" data-upload-logo-preview hidden></div>
-                    <span class="admin-form-header-preview__label" data-upload-label-preview>{{ request.form.get('label_text') or 'Etykieta projektu' }}</span>
-                    <p>Twój formularz</p>
-                </div>
-            </div>
-        </section>
-        <div class="admin-form-actions admin-upload-actions">
-            <a class="admin-button-secondary" href="{{ url_for('admin.forms_list') }}">Anuluj</a>
-            <button class="admin-button" type="submit">Wgraj i wykryj pola</button>
+        <div class="fiw-nav" data-js-only>
+            <button type="button" class="admin-button-secondary" data-wizard-cancel>Anuluj</button>
+            <span class="fiw-nav__spacer"></span>
+            <button type="button" class="admin-button-secondary" data-wizard-back hidden>Wstecz</button>
+            <button type="button" class="admin-button" data-wizard-next>Dalej</button>
+            <button type="submit" class="admin-button" data-wizard-submit hidden>Utwórz wersję roboczą</button>
         </div>
     </form>
 </div>
-<script>
-const uploadForm = document.querySelector("[data-upload-form]");
-const uploadTabButtons = Array.from(document.querySelectorAll("[data-upload-tab]"));
-const uploadActiveInput = document.querySelector("[data-upload-active-input]");
-const uploadTabSelect = document.querySelector("[data-upload-tab-select]");
-function setUploadTab(tabName) {
-    const validTabs = new Set(["fields", "basic", "emails", "appearance"]);
-    const nextTab = validTabs.has(tabName) ? tabName : "fields";
-    document.querySelectorAll("[data-upload-panel]").forEach((panel) => {
-        const isActive = panel.dataset.uploadPanel === nextTab;
-        panel.hidden = !isActive;
-        panel.classList.toggle("is-active", isActive);
-        panel.setAttribute("aria-hidden", String(!isActive));
-    });
-    uploadTabButtons.forEach((button) => {
-        const isActive = button.dataset.uploadTab === nextTab;
-        button.classList.toggle("is-active", isActive);
-        button.setAttribute("aria-selected", String(isActive));
-        if (isActive) button.setAttribute("aria-current", "step");
-        else button.removeAttribute("aria-current");
-        button.tabIndex = isActive ? 0 : -1;
-    });
-    if (uploadTabSelect) uploadTabSelect.value = nextTab;
-    if (uploadActiveInput) uploadActiveInput.value = nextTab;
-}
-uploadTabButtons.forEach((button) => button.addEventListener("click", () => setUploadTab(button.dataset.uploadTab)));
-document.querySelector("[data-upload-tabs]")?.addEventListener("keydown", (event) => {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    const current = uploadTabButtons.indexOf(document.activeElement);
-    const next = event.key === "Home" ? 0 : event.key === "End" ? uploadTabButtons.length - 1 : (current + (event.key === "ArrowRight" ? 1 : -1) + uploadTabButtons.length) % uploadTabButtons.length;
-    uploadTabButtons[next].focus();
-    setUploadTab(uploadTabButtons[next].dataset.uploadTab);
-});
-uploadTabSelect?.addEventListener("change", () => setUploadTab(uploadTabSelect.value));
-uploadForm?.addEventListener("invalid", (event) => {
-    const panel = event.target.closest("[data-upload-panel]");
-    if (panel) setUploadTab(panel.dataset.uploadPanel);
-}, true);
-setUploadTab(uploadForm?.dataset.uploadActive || "fields");
 
-const mailMode = document.querySelector("[data-mail-mode]");
-const customSmtp = document.querySelector("[data-custom-smtp]");
-function syncMailSettingsVisibility() { if (customSmtp) customSmtp.hidden = mailMode?.value !== "custom"; }
-mailMode?.addEventListener("change", syncMailSettingsVisibility);
-syncMailSettingsVisibility();
-
-const uploadLabelText = document.querySelector("[data-upload-label-text]");
-const uploadLabelColor = document.querySelector("[data-upload-label-color]");
-const uploadLabelBackground = document.querySelector("[data-upload-label-background]");
-const uploadLabelPreview = document.querySelector("[data-upload-label-preview]");
-const uploadLogo = document.querySelector("[data-upload-logo]");
-const uploadLogoAlignment = document.querySelector("[data-upload-logo-alignment]");
-const uploadLogoWrap = document.querySelector("[data-upload-logo-wrap]");
-const uploadLogoPreview = document.querySelector("[data-upload-logo-preview]");
-function syncUploadAppearancePreview() {
-    if (uploadLabelPreview) {
-        uploadLabelPreview.textContent = uploadLabelText?.value.trim() || "Etykieta projektu";
-        uploadLabelPreview.style.color = uploadLabelColor?.value || getComputedStyle(uploadLabelPreview).color;
-        uploadLabelPreview.style.backgroundColor = uploadLabelBackground?.value || getComputedStyle(uploadLabelPreview).backgroundColor;
-    }
-    if (uploadLogoWrap) {
-        uploadLogoWrap.classList.remove("admin-align-left", "admin-align-center", "admin-align-right");
-        uploadLogoWrap.classList.add(`admin-align-${uploadLogoAlignment?.value || "left"}`);
-    }
-    const logoUrl = uploadLogo?.selectedOptions?.[0]?.dataset.logoUrl || "";
-    if (uploadLogoPreview) {
-        uploadLogoPreview.src = logoUrl;
-        uploadLogoPreview.hidden = !logoUrl;
-    }
-}
-[uploadLabelText, uploadLabelColor, uploadLabelBackground, uploadLogo, uploadLogoAlignment].forEach((control) => {
-    control?.addEventListener("input", syncUploadAppearancePreview);
-    control?.addEventListener("change", syncUploadAppearancePreview);
-});
-syncUploadAppearancePreview();
-</script>
+<template data-row-template>
+    <tr class="fiw-row" data-row>
+        <td class="fiw-row__order"><span data-row-number></span></td>
+        <td><input type="text" class="fiw-input" data-row-label maxlength="300"></td>
+        <td><input type="text" class="fiw-input fiw-input--code" data-row-name maxlength="80" spellcheck="false" autocomplete="off"></td>
+        <td><select class="fiw-input" data-row-type></select></td>
+        <td data-row-section></td>
+        <td class="fiw-row__required"><input type="checkbox" data-row-required></td>
+        <td class="fiw-row__status" data-row-status></td>
+        <td class="fiw-row__actions">
+            <button type="button" class="fiw-icon-button" data-row-up><span class="fiw-visually-hidden" data-row-up-text></span><svg class="fiw-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+            <button type="button" class="fiw-icon-button" data-row-down><span class="fiw-visually-hidden" data-row-down-text></span><svg class="fiw-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
+            <button type="button" class="fiw-icon-button" data-row-options hidden aria-expanded="false"><span class="fiw-visually-hidden" data-row-options-text></span><svg class="fiw-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
+            <button type="button" class="fiw-icon-button fiw-icon-button--danger" data-row-delete><span class="fiw-visually-hidden" data-row-delete-text></span><svg class="fiw-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
+        </td>
+    </tr>
+</template>
+<script src="{{ url_for('static', filename='js/form_import_wizard.js') }}" defer></script>
 {% endblock %}

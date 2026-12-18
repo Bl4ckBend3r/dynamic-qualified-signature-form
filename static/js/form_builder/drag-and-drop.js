@@ -1,484 +1,143 @@
-export function initializeDragAndDrop(
-  canvas,
-  {
-    moveField,
-    addField,
-    addNestedField,
-    moveNestedField,
-  },
-) {
-  let activePayload = null;
+/*
+ * Przeciąganie pól i komponentów z biblioteki.
+ * Alternatywa klawiaturowa: Alt+↑/↓ na karcie pola oraz przyciski paska operacji.
+ */
+const EDGE = 64;
+
+export function initializeDragAndDrop(canvas, { moveField, addField, addNestedField, moveNestedField, sectionOf }) {
+  let payload = null;
   let marker = null;
+  let scrollFrame = null;
+  let scrollSpeed = 0;
+  const scroller = canvas.closest("[data-canvas-scroll]");
 
   const clearMarker = () => {
-    marker?.element?.classList.remove(
-      "is-drop-before",
-      "is-drop-after",
-      "is-drop-target",
+    canvas.querySelectorAll(".is-drop-before, .is-drop-after, .is-drop-target").forEach((element) =>
+      element.classList.remove("is-drop-before", "is-drop-after", "is-drop-target", "is-drop-horizontal"),
     );
-
-    canvas
-      .querySelectorAll(".is-drop-target")
-      .forEach((element) =>
-        element.classList.remove(
-          "is-drop-target",
-        ),
-      );
-
     marker = null;
   };
 
-  /*
-   * Zapamiętujemy przeciągany element.
-   */
-  document.addEventListener(
-    "dragstart",
-    (event) => {
-      const paletteButton =
-        event.target.closest?.(
-          "[data-add-field]",
-        );
-
-      if (paletteButton) {
-        activePayload =
-          `new:${paletteButton.dataset.addField}`;
-
-        return;
-      }
-
-      const item =
-        event.target.closest?.(
-          "[data-field-key]",
-        );
-
-      if (!item) {
-        return;
-      }
-
-      const parentGroupKey =
-        item.dataset.parentGroupKey;
-
-      if (parentGroupKey) {
-        activePayload =
-          `nested:${parentGroupKey}:${item.dataset.fieldKey}`;
-      } else {
-        activePayload =
-          `field:${item.dataset.fieldKey}`;
-      }
-
-      item.classList.add(
-        "is-dragging",
-      );
-    },
-  );
-
-  document.addEventListener(
-    "dragend",
-    () => {
-      activePayload = null;
-
-      canvas
-        .querySelectorAll(".is-dragging")
-        .forEach((element) =>
-          element.classList.remove(
-            "is-dragging",
-          ),
-        );
-
-      clearMarker();
-    },
-  );
-
-  canvas.addEventListener(
-    "dragover",
-    (event) => {
-      if (!activePayload) {
-        return;
-      }
-
-      /*
-       * Szukamy CAŁEGO kafelka
-       * repeatable_group.
-       */
-      const groupItem =
-        event.target.closest(
-          '[data-field-type="repeatable_group"][data-field-key]',
-        );
-
-      /*
-       * PALETA -> GRUPA
-       */
-      if (
-        groupItem &&
-        activePayload.startsWith("new:")
-      ) {
-        const type =
-          activePayload.slice(4);
-
-        /*
-         * Bez grupy wewnątrz grupy.
-         */
-        if (type === "repeatable_group") {
+  const stopScroll = () => {
+    if (scrollFrame) window.cancelAnimationFrame(scrollFrame);
+    scrollFrame = null;
+    scrollSpeed = 0;
+  };
+  const autoScroll = (clientY) => {
+    if (!scroller) return;
+    const bounds = scroller.getBoundingClientRect();
+    if (clientY < bounds.top + EDGE) scrollSpeed = -Math.ceil((bounds.top + EDGE - clientY) / 4);
+    else if (clientY > bounds.bottom - EDGE) scrollSpeed = Math.ceil((clientY - (bounds.bottom - EDGE)) / 4);
+    else scrollSpeed = 0;
+    if (scrollSpeed && !scrollFrame) {
+      const step = () => {
+        if (!scrollSpeed) {
+          scrollFrame = null;
           return;
         }
-
-        event.preventDefault();
-        event.stopPropagation();
-
-        event.dataTransfer.dropEffect =
-          "copy";
-
-        clearMarker();
-
-        const groupKey =
-          groupItem.dataset.fieldKey;
-
-        groupItem.classList.add(
-          "is-drop-target",
-        );
-
-        const nestedItem =
-          event.target.closest(
-            '[data-nested-field="true"]',
-          );
-
-        /*
-         * Jeżeli kursor jest nad
-         * konkretnym dzieckiem,
-         * wyliczamy pozycję.
-         */
-        if (
-          nestedItem &&
-          nestedItem.dataset.parentGroupKey ===
-            groupKey
-        ) {
-          const rect =
-            nestedItem.getBoundingClientRect();
-
-          const after =
-            event.clientY >
-            rect.top +
-              rect.height / 2;
-
-          nestedItem.classList.add(
-            after
-              ? "is-drop-after"
-              : "is-drop-before",
-          );
-
-          marker = {
-            type: "nested",
-            groupKey,
-            index:
-              Number(
-                nestedItem.dataset
-                  .fieldIndex,
-              ) +
-              (after ? 1 : 0),
-            element: nestedItem,
-          };
-
-          return;
-        }
-
-        /*
-         * Upuszczenie na dowolnym
-         * innym miejscu grupy =
-         * dodanie na końcu.
-         */
-        const nestedFields =
-          groupItem.querySelectorAll(
-            '[data-nested-field="true"]',
-          );
-
-        marker = {
-          type: "nested",
-          groupKey,
-          index: nestedFields.length,
-          element: groupItem,
-        };
-
-        return;
-      }
-
-      /*
-       * ZMIANA KOLEJNOŚCI
-       * WEWNĄTRZ GRUPY.
-       */
-      if (
-        groupItem &&
-        activePayload.startsWith(
-          "nested:",
-        )
-      ) {
-        const [
-          ,
-          sourceGroupKey,
-        ] = activePayload.split(":");
-
-        const groupKey =
-          groupItem.dataset.fieldKey;
-
-        /*
-         * Na tym etapie tylko
-         * w tej samej grupie.
-         */
-        if (
-          sourceGroupKey !== groupKey
-        ) {
-          return;
-        }
-
-        event.preventDefault();
-        event.stopPropagation();
-
-        event.dataTransfer.dropEffect =
-          "move";
-
-        clearMarker();
-
-        groupItem.classList.add(
-          "is-drop-target",
-        );
-
-        const nestedItem =
-          event.target.closest(
-            '[data-nested-field="true"]',
-          );
-
-        if (
-          nestedItem &&
-          nestedItem.dataset.parentGroupKey ===
-            groupKey
-        ) {
-          const rect =
-            nestedItem.getBoundingClientRect();
-
-          const after =
-            event.clientY >
-            rect.top +
-              rect.height / 2;
-
-          nestedItem.classList.add(
-            after
-              ? "is-drop-after"
-              : "is-drop-before",
-          );
-
-          marker = {
-            type: "nested",
-            groupKey,
-            index:
-              Number(
-                nestedItem.dataset
-                  .fieldIndex,
-              ) +
-              (after ? 1 : 0),
-            element: nestedItem,
-          };
-
-          return;
-        }
-
-        marker = {
-          type: "nested",
-          groupKey,
-          index:
-            groupItem.querySelectorAll(
-              '[data-nested-field="true"]',
-            ).length,
-          element: groupItem,
-        };
-
-        return;
-      }
-
-      /*
-       * Pola nested nie wychodzą
-       * poza grupę.
-       */
-      if (
-        activePayload.startsWith(
-          "nested:",
-        )
-      ) {
-        return;
-      }
-
-      /*
-       * FORMULARZ GŁÓWNY.
-       */
-      event.preventDefault();
-
-      event.dataTransfer.dropEffect =
-        activePayload.startsWith("new:")
-          ? "copy"
-          : "move";
-
-      clearMarker();
-
-      let item =
-        event.target.closest(
-          "[data-field-key]",
-        );
-
-      /*
-       * Jeżeli trafiliśmy w dziecko
-       * grupy, przechodzimy do
-       * nadrzędnego repeatable_group.
-       */
-      if (
-        item?.dataset.parentGroupKey
-      ) {
-        item =
-          item.closest(
-            '[data-field-type="repeatable_group"]',
-          );
-      }
-
-      if (!item) {
-        marker = {
-          type: "top",
-          index:
-            canvas.querySelectorAll(
-              '[data-field-key]:not([data-nested-field])',
-            ).length,
-          element: null,
-        };
-
-        return;
-      }
-
-      const rect =
-        item.getBoundingClientRect();
-
-      const after =
-        event.clientY >
-        rect.top +
-          rect.height / 2;
-
-      item.classList.add(
-        after
-          ? "is-drop-after"
-          : "is-drop-before",
-      );
-
-      marker = {
-        type: "top",
-        index:
-          Number(
-            item.dataset.fieldIndex,
-          ) +
-          (after ? 1 : 0),
-        element: item,
+        scroller.scrollTop += scrollSpeed;
+        scrollFrame = window.requestAnimationFrame(step);
       };
-    },
-  );
+      scrollFrame = window.requestAnimationFrame(step);
+    }
+  };
 
-  canvas.addEventListener(
-    "drop",
-    (event) => {
-      if (!activePayload) {
-        return;
-      }
+  const placement = (item, event) => {
+    const rect = item.getBoundingClientRect();
+    const horizontal = Number(item.style.getPropertyValue("--field-span") || 12) < 12;
+    const after = horizontal ? event.clientX > rect.left + rect.width / 2 : event.clientY > rect.top + rect.height / 2;
+    item.classList.add(after ? "is-drop-after" : "is-drop-before");
+    item.classList.toggle("is-drop-horizontal", horizontal);
+    return after;
+  };
 
-      const currentMarker =
-        marker;
+  document.addEventListener("dragstart", (event) => {
+    const paletteButton = event.target.closest?.("[data-add-field]");
+    if (paletteButton) {
+      payload = `new:${paletteButton.dataset.addField}`;
+      return;
+    }
+    const item = event.target.closest?.("[data-field-key]");
+    if (!item || !canvas.contains(item)) return;
+    payload = item.dataset.parentGroupKey
+      ? `nested:${item.dataset.parentGroupKey}:${item.dataset.fieldKey}`
+      : `field:${item.dataset.fieldKey}`;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", payload);
+    item.classList.add("is-dragging");
+  });
 
-      if (!currentMarker) {
-        return;
-      }
+  document.addEventListener("dragend", () => {
+    payload = null;
+    stopScroll();
+    canvas.querySelectorAll(".is-dragging").forEach((element) => element.classList.remove("is-dragging"));
+    clearMarker();
+  });
 
+  canvas.addEventListener("dragover", (event) => {
+    if (!payload) return;
+    autoScroll(event.clientY);
+    const groupItem = event.target.closest('[data-field-type="repeatable_group"][data-field-key]:not([data-nested-field])');
+    const isNew = payload.startsWith("new:");
+    const isNested = payload.startsWith("nested:");
+
+    if (groupItem && ((isNew && payload !== "new:repeatable_group") || (isNested && payload.split(":")[1] === groupItem.dataset.fieldKey))) {
       event.preventDefault();
       event.stopPropagation();
-
-      const payload =
-        activePayload;
-
+      event.dataTransfer.dropEffect = isNew ? "copy" : "move";
       clearMarker();
-
-      /*
-       * DROP DO GRUPY.
-       */
-      if (
-        currentMarker.type ===
-        "nested"
-      ) {
-        if (
-          payload.startsWith("new:")
-        ) {
-          const type =
-            payload.slice(4);
-
-          if (
-            type === "repeatable_group"
-          ) {
-            return;
-          }
-
-          addNestedField(
-            currentMarker.groupKey,
-            type,
-            currentMarker.index,
-          );
-
-          return;
-        }
-
-        if (
-          payload.startsWith(
-            "nested:",
-          )
-        ) {
-          const [
-            ,
-            sourceGroupKey,
-            fieldKey,
-          ] = payload.split(":");
-
-          if (
-            sourceGroupKey !==
-            currentMarker.groupKey
-          ) {
-            return;
-          }
-
-          moveNestedField(
-            currentMarker.groupKey,
-            fieldKey,
-            currentMarker.index,
-          );
-
-          return;
-        }
+      groupItem.classList.add("is-drop-target");
+      const groupKey = groupItem.dataset.fieldKey;
+      const nestedItem = event.target.closest('[data-nested-field="true"]');
+      if (nestedItem && nestedItem.dataset.parentGroupKey === groupKey) {
+        const after = placement(nestedItem, event);
+        marker = { type: "nested", groupKey, index: Number(nestedItem.dataset.fieldIndex) + (after ? 1 : 0) };
+      } else {
+        marker = { type: "nested", groupKey, index: groupItem.querySelectorAll('[data-nested-field="true"]').length };
       }
+      return;
+    }
+    if (isNested) return;
 
-      /*
-       * DROP NA FORMULARZ GŁÓWNY.
-       */
-      if (
-        currentMarker.type === "top"
-      ) {
-        if (
-          payload.startsWith("new:")
-        ) {
-          addField(
-            payload.slice(4),
-            currentMarker.index,
-          );
+    event.preventDefault();
+    event.dataTransfer.dropEffect = isNew ? "copy" : "move";
+    clearMarker();
+    let item = event.target.closest("[data-field-key]");
+    if (item?.dataset.parentGroupKey) item = item.closest('[data-field-type="repeatable_group"]');
+    if (item) {
+      const after = placement(item, event);
+      const index = Number(item.dataset.fieldIndex) + (after ? 1 : 0);
+      marker = { type: "top", index, section: sectionOf(item.dataset.fieldKey) };
+      return;
+    }
+    const section = event.target.closest(".fb-section");
+    if (section) {
+      section.classList.add("is-drop-target");
+      const add = section.querySelector("[data-section-add]");
+      marker = { type: "top", index: Number(add?.dataset.sectionAdd ?? 0), section: section.dataset.sectionName || "" };
+      return;
+    }
+    marker = { type: "top", index: Number.MAX_SAFE_INTEGER, section: null };
+  });
 
-          return;
-        }
+  canvas.addEventListener("dragleave", (event) => {
+    if (!canvas.contains(event.relatedTarget)) stopScroll();
+  });
 
-        if (
-          payload.startsWith("field:")
-        ) {
-          moveField(
-            payload.slice(6),
-            currentMarker.index,
-          );
-        }
-      }
-    },
-  );
+  canvas.addEventListener("drop", (event) => {
+    if (!payload || !marker) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const current = marker;
+    const source = payload;
+    clearMarker();
+    stopScroll();
+    if (current.type === "nested") {
+      if (source.startsWith("new:")) addNestedField(current.groupKey, source.slice(4), current.index);
+      else if (source.startsWith("nested:")) moveNestedField(current.groupKey, source.split(":")[2], current.index);
+      return;
+    }
+    if (source.startsWith("new:")) addField(source.slice(4), { index: current.index, section: current.section });
+    else if (source.startsWith("field:")) moveField(source.slice(6), { index: current.index, section: current.section });
+  });
 }

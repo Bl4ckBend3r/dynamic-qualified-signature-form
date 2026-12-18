@@ -583,17 +583,20 @@ def nextcloud_asset(asset_path: str):
             storage=services.storage,
             asset_path=asset_path,
             forms_dir=current_app.config["NEXTCLOUD_FORMS_DIR"],
-            output_dir=current_app.config["NEXTCLOUD_OUTPUT_DIR"],
         )
     except Exception:
         abort(404)
 
-    return send_file(
+    response = send_file(
         BytesIO(download.pdf_bytes),
         mimetype=download.mimetype,
         as_attachment=False,
         download_name=download.download_name,
     )
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if download.mimetype == "image/svg+xml":
+        response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+    return response
 
 
 @bp.post("/upload-declaration-signed/<slug>/<submission_id>")

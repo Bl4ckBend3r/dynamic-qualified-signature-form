@@ -6,6 +6,11 @@ endblock %} {% block extra_js %}
 ></script>
 {% endblock %} {% block content %}
 
+{% if builder_preview_mode %}
+<div class="alert alert-info builder-preview-notice" role="status" data-builder-preview-notice>
+  Podgląd z edytora formularza. Zgłoszenie nie zostanie wysłane, a workflow nie zostanie uruchomiony.
+</div>
+{% else %}
 <div class="back-link">
   {% if admin_edit_mode %}
   <a href="{{ admin_back_url }}">← Powrót do zgłoszenia</a>
@@ -15,6 +20,7 @@ endblock %} {% block extra_js %}
   <a href="{{ url_for('public_forms.index') }}">← Powrót do listy formularzy</a>
   {% endif %}
 </div>
+{% endif %}
 
 <div class="card">
   <div class="card-header">
@@ -106,6 +112,9 @@ endblock %} {% block extra_js %}
     and
     not
     admin_edit_mode
+    and
+    not
+    builder_preview_mode
     %}
     data-review-url="{{ url_for('public_forms.review_form_draft', slug=slug, token=draft_token) if draft_mode else url_for('public_forms.review_submission', slug=slug, access=share_access_token) }}"
     data-confirm-url="{{ form_action if draft_mode else url_for('public_forms.confirm_submission', slug=slug, access=share_access_token) }}"
@@ -639,7 +648,10 @@ endblock %} {% block extra_js %}
     </p>
     {% endif %}
   </form>
-  {% if not document_mode and not correction_mode and not admin_edit_mode %}
+  {% if builder_preview_mode %}
+  <p class="form-hint" role="status" aria-live="polite" data-builder-preview-result></p>
+  {% endif %}
+  {% if not document_mode and not correction_mode and not admin_edit_mode and not builder_preview_mode %}
   <section
     class="form-review-panel"
     data-form-review
@@ -692,6 +704,32 @@ endblock %} {% block extra_js %}
 
 <script src="{{ url_for('static', filename='js/field_conditions.js') }}"></script>
 <script src="{{ url_for('static', filename='js/conditional_field_layout.js') }}"></script>
+{% if builder_preview_mode %}
+<script>
+  (() => {
+    const result = () => document.querySelector("[data-builder-preview-result]");
+    const check = (event) => {
+      const button = event.target.closest?.('#public-submission-form [type="submit"]');
+      if (!button) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const form = document.getElementById("public-submission-form");
+      const valid = form.reportValidity();
+      const holder = result();
+      if (holder) {
+        holder.textContent = valid
+          ? "Dane są poprawne. W podglądzie zgłoszenie nie zostało wysłane."
+          : "Formularz zawiera błędy. Popraw zaznaczone pola.";
+      }
+    };
+    document.addEventListener("click", check, true);
+    document.addEventListener("submit", (event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
+  })();
+</script>
+{% endif %}
 <script>
         document.addEventListener("DOMContentLoaded", function () {
             const reviewForm = document.querySelector("#public-submission-form[data-review-url]");

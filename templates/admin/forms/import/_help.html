@@ -1,0 +1,45 @@
+<details class="fiw-help-panel">
+    <summary>Jak przygotować plik? Instrukcje i przykłady</summary>
+    <div class="fiw-help-panel__body">
+        {% if import_instruction and import_instruction.storage_path %}
+        <p class="fiw-help-panel__official">
+            <a href="{{ url_for('admin.service_document_admin_file', document_id=import_instruction.id) }}">Pobierz instrukcję przygotowania plików formularza</a>
+            <span class="fiw-help">Aktualizacja: {{ import_instruction.updated_at.strftime('%Y-%m-%d %H:%M') if import_instruction.updated_at else '-' }}</span>
+        </p>
+        {% else %}
+        <p class="fiw-help">Instrukcja przygotowania plików formularza nie została jeszcze opublikowana przez superadministratora. Poniżej znajdziesz podstawowe zasady.</p>
+        {% endif %}
+
+        <h3>Przykładowe pliki</h3>
+        <ul class="fiw-samples">
+            <li><a href="{{ url_for('admin.form_import_sample', sample='json') }}" download>Przykład JSON</a></li>
+            <li><a href="{{ url_for('admin.form_import_sample', sample='html') }}" download>Przykład HTML</a></li>
+            <li><a href="{{ url_for('admin.form_import_sample', sample='docx') }}" download>Przykład DOCX</a></li>
+        </ul>
+
+        <h3>Zasady wspólne</h3>
+        <ul>
+            <li>Każde pole ma <strong>nazwę techniczną</strong> (np. <code>imie</code>) i <strong>etykietę</strong> widoczną dla użytkownika (np. „Imię”). Nazwa musi być unikalna; najlepiej używać małych liter bez polskich znaków, cyfr i „_”.</li>
+            <li>Nowe pola są domyślnie <strong>wymagane</strong>. Wymagalność zmienisz w tabeli pól po analizie; w JSON możesz ustawić <code>"required": false</code>.</li>
+            <li>Obsługiwane typy pól: tekst, tekst wielowierszowy, e-mail, telefon, liczba, data, godzina, PESEL, lista rozwijana, jedna odpowiedź (radio), pola wyboru (checkbox) i nagłówki sekcji. W JSON także tekst informacyjny, grupy powtarzalne, wybór szkoleń i załączniki.</li>
+            <li>Nie dodawaj pól systemowych: <code>submission_id</code>, <code>form_slug</code>, <code>process_status</code>, <code>current_stage</code>.</li>
+        </ul>
+
+        <h3>JSON</h3>
+        <p>Obiekt z <code>title</code> i listą <code>fields</code>. Pole może mieć m.in. <code>name</code>, <code>label</code>, <code>type</code>, <code>required</code>, <code>options</code>, <code>placeholder</code>, <code>help_text</code>, <code>default</code>, <code>visible_if</code>, <code>data_classification</code> i <code>stage</code>. Plik JSON zachowuje wszystkie właściwości, także workflow i dokumenty.</p>
+        <pre><code>{
+  "title": "Formularz zgłoszeniowy",
+  "fields": [
+    {"type": "section", "label": "Dane uczestnika"},
+    {"type": "text", "name": "imie", "label": "Imię"},
+    {"type": "email", "name": "email", "label": "E-mail", "required": false}
+  ]
+}</code></pre>
+
+        <h3>HTML</h3>
+        <p>Użyj kontrolek <code>input</code>, <code>select</code> i <code>textarea</code> z atrybutem <code>name</code> oraz elementów <code>label</code> (<code>for</code> albo kontrolka wewnątrz etykiety). Grupy <code>radio</code> i <code>checkbox</code> o tej samej nazwie stają się jednym polem z opcjami; nazwę grupy podaj w <code>legend</code>. Nagłówki <code>h2</code>–<code>h4</code> tworzą sekcje. Skrypty nie są uruchamiane, a atrybuty takie jak <code>pattern</code> czy <code>maxlength</code> są pomijane.</p>
+
+        <h3>DOCX</h3>
+        <p>Rozpoznawane są: znaczniki <code>{{ '{{ nazwa_pola }}' }}</code>, etykiety z miejscem do wpisania (np. „Imię: ______”), tabele z etykietą w jednej komórce i pustą komórką obok, pola wyboru „☐ Tak ☐ Nie”, oświadczenia zaczynające się od „☐” oraz nagłówki (style „Nagłówek”). Zwykłe akapity, instrukcje i miejsca na podpis nie stają się polami. Typ pola jest zgadywany z etykiety (np. PESEL, e-mail, telefon, data), dlatego wyniki z DOCX zawsze sprawdź w tabeli pól. Dokumenty z makrami są odrzucane.</p>
+    </div>
+</details>

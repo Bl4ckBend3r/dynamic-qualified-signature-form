@@ -1,27 +1,40 @@
-<aside class="form-builder__palette" data-field-palette aria-label="Biblioteka pól">
-    <h3>Pola</h3>
-    <p>Kliknij lub przeciągnij na formularz.</p>
-   {% set type_labels = {
-    'text': 'Tekst',
-    'textarea': 'Dłuższy tekst',
-    'email': 'E-mail',
-    'tel': 'Telefon',
-    'number': 'Liczba',
-    'date': 'Data',
-    'time': 'Czas',
-    'select': 'Lista',
-    'radio': 'Radio',
-    'checkbox': 'Checkbox',
-    'pesel': 'PESEL',
-    'file': 'Plik',
-    'repeatable_group': 'Grupa powtarzalna',
-    'static_text': 'Tekst informacyjny'
-} %}
-    <div class="form-builder__palette-list">
-        {% for type in field_types %}
-        <button type="button" draggable="true" data-add-field="{{ type }}">
-            <span aria-hidden="true">＋</span> {{ type_labels.get(type, type) }}
+<aside class="fb-panel fb-panel--left form-builder__palette" id="fb-left-panel" aria-label="Komponenty i struktura formularza">
+    <div class="fb-panel__head">
+        <div class="fb-tabs" role="tablist" aria-label="Lewy panel">
+            <button type="button" role="tab" id="fb-tab-library" aria-controls="fb-library" aria-selected="true" data-left-tab="library">Komponenty</button>
+            <button type="button" role="tab" id="fb-tab-structure" aria-controls="fb-structure" aria-selected="false" tabindex="-1" data-left-tab="structure">Struktura</button>
+        </div>
+        <button type="button" class="fb-iconbtn fb-drawer-close" data-close-drawer="left" aria-label="Zamknij panel">
+            <svg class="fb-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
-        {% endfor %}
+    </div>
+
+    <div class="fb-panel__body" id="fb-library" role="tabpanel" aria-labelledby="fb-tab-library" data-field-palette>
+        <label class="fb-search">
+            <span class="fb-sr-only">Szukaj typu pola</span>
+            <svg class="fb-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"/></svg>
+            <input type="search" class="fb-input" data-palette-search placeholder="Szukaj komponentu…" autocomplete="off">
+        </label>
+        <p class="fb-panel__hint">Kliknij, aby dodać pod zaznaczonym polem, albo przeciągnij na formularz.</p>
+        <div class="fb-palette form-builder__palette-list" data-field-palette-list>
+            {% for type in field_types %}
+            <button type="button" draggable="true" data-add-field="{{ type }}">{{ type }}</button>
+            {% endfor %}
+        </div>
+        <p class="fb-panel__empty" data-palette-empty hidden>Brak komponentów pasujących do wyszukiwania.</p>
+    </div>
+
+    <div class="fb-panel__body" id="fb-structure" role="tabpanel" aria-labelledby="fb-tab-structure" data-structure-panel hidden>
+        <label class="fb-search">
+            <span class="fb-sr-only">Szukaj pola w strukturze</span>
+            <svg class="fb-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"/></svg>
+            <input type="search" class="fb-input" data-tree-search placeholder="Szukaj pola…" autocomplete="off">
+        </label>
+        <div class="fb-panel__row">
+            <p class="fb-panel__hint">Alt+↑/↓ zmienia kolejność. Przeciągnij pole na nagłówek sekcji, aby je przenieść.</p>
+            <button type="button" class="admin-link-button fb-link" data-split-section>Nowa sekcja od zaznaczonego</button>
+        </div>
+        <ul class="fb-tree" data-structure-tree aria-label="Struktura formularza"></ul>
+        <p class="fb-panel__empty" data-tree-empty hidden>Brak pól pasujących do wyszukiwania.</p>
     </div>
 </aside>

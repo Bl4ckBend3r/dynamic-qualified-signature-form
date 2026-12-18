@@ -7,6 +7,10 @@ import mimetypes
 from services.upload_validation import validate_upload_filename
 
 
+PUBLIC_ASSET_DIR_NAME = "Logo"
+PUBLIC_ASSET_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".svg", ".webp", ".gif"})
+
+
 @dataclass(frozen=True)
 class DocumentDownload:
     pdf_bytes: bytes
@@ -43,16 +47,22 @@ class DocumentDownloadService:
         )
 
     @staticmethod
-    def normalize_asset_path(asset_path: str, *, forms_dir: str, output_dir: str) -> str:
+    def normalize_asset_path(asset_path: str, *, forms_dir: str) -> str:
+        """Resolve a public asset path; only images from the logo directory are public."""
         normalized = str(asset_path or "").replace("\\", "/").strip().strip("/")
         forms_root = forms_dir.strip("/")
-        output_root = output_dir.strip("/")
-        if normalized.startswith((f"{forms_root}/", f"{output_root}/")):
-            return normalized
-        return f"{forms_root}/{normalized}"
+        if not normalized.startswith(f"{forms_root}/"):
+            normalized = f"{forms_root}/{normalized}"
+        if any(segment in {"", ".", ".."} for segment in normalized.split("/")):
+            raise ValueError("Niedozwolona ścieżka zasobu.")
+        if not normalized.startswith(f"{forms_root}/{PUBLIC_ASSET_DIR_NAME}/"):
+            raise ValueError("Zasób nie jest publiczny.")
+        if Path(normalized).suffix.lower() not in PUBLIC_ASSET_SUFFIXES:
+            raise ValueError("Niedozwolony typ zasobu.")
+        return normalized
 
-    def prepare_asset(self, *, storage, asset_path: str, forms_dir: str, output_dir: str) -> DocumentDownload:
-        resolved_path = self.normalize_asset_path(asset_path, forms_dir=forms_dir, output_dir=output_dir)
+    def prepare_asset(self, *, storage, asset_path: str, forms_dir: str) -> DocumentDownload:
+        resolved_path = self.normalize_asset_path(asset_path, forms_dir=forms_dir)
         if hasattr(storage, "read_bytes"):
             file_bytes = storage.read_bytes(resolved_path)
         else:

@@ -3,20 +3,16 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-import zipfile
 from collections.abc import Mapping
 from copy import deepcopy
 from datetime import datetime
-from io import BytesIO
 from pathlib import Path
 from typing import Any
-from xml.etree import ElementTree
 from uuid import uuid4
 from sqlalchemy import select
 
 from form_loader import (
     FIELD_STAGE_INITIAL,
-    SUPPORTED_FIELD_TYPES,
     SUPPORTED_FIELD_STAGES,
     has_additional_fields_after_acceptance,
     normalize_form_definition,
@@ -1032,115 +1028,17 @@ def parse_workflow_json(raw_value: str, fallback: dict) -> dict:
 
 
 def build_definition_from_html(html: str, filename: str) -> dict:
-    fields: list[dict] = []
-    errors: list[str] = []
-    seen_names: set[str] = set()
-    input_pattern = re.compile(r"<(input|select|textarea)\b([^>]*)>", re.IGNORECASE | re.DOTALL)
-    for index, (tag, attrs) in enumerate(input_pattern.findall(html), start=1):
-        name = html_attr(attrs, "name")
-        field_type = (html_attr(attrs, "type") or "text").lower() if tag.lower() == "input" else tag.lower()
-        if field_type in {"submit", "button", "reset", "image"}:
-            continue
-        if not name:
-            if field_type != "hidden":
-                errors.append(f"Kontrolka HTML nr {index} nie ma atrybutu 'name'.")
-            continue
-        if name.startswith("_") or name == "csrf_token":
-            continue
-        if name in seen_names:
-            errors.append(f"Duplikat pola HTML o nazwie '{name}'.")
-            continue
-        seen_names.add(name)
-        if field_type == "hidden":
-            continue
-        if field_type not in SUPPORTED_FIELD_TYPES:
-            errors.append(f"Pole '{name}' ma nieobsługiwany typ HTML '{field_type}'.")
-            continue
-        fields.append(
-            {
-                "type": field_type,
-                "name": name,
-                "label": humanize_field_name(name),
-                "required": True,
-            }
-        )
-    if errors:
-        raise ValueError("Nie można zaimportować HTML: " + " ".join(errors))
-    if not fields:
-        raise ValueError(
-            "Nie wykryto pól formularza w HTML. Dodaj kontrolki input, select lub textarea z atrybutem 'name'."
-        )
-    return {"title": Path(filename).stem, "fields": fields}
+    """One-step HTML import kept for compatibility; see services.form_import_parsers."""
+    from services.form_import_parsers import definition_from_parsed, parse_html_import
+
+    return definition_from_parsed(parse_html_import(html, filename))
 
 
 def build_definition_from_docx(content: bytes, filename: str) -> dict:
-    try:
-        with zipfile.ZipFile(BytesIO(content)) as archive:
-            xml = archive.read("word/document.xml")
-    except (zipfile.BadZipFile, KeyError) as exc:
-        raise ValueError("Plik DOCX jest uszkodzony albo nie zawiera dokumentu Word.") from exc
+    """One-step DOCX import kept for compatibility; see services.form_import_parsers."""
+    from services.form_import_parsers import definition_from_parsed, parse_docx_import
 
-    root = ElementTree.fromstring(xml)
-    paragraphs: list[str] = []
-    for paragraph in (item for item in root.iter() if item.tag.endswith("}p")):
-        text = "".join(
-            child.text or ""
-            for child in paragraph.iter()
-            if child.tag.endswith("}t") or child.tag.endswith("}tab")
-        ).strip()
-        if text:
-            paragraphs.append(text)
-    raw = "\n".join(paragraphs)
-    fields_by_name: dict[str, dict] = {}
-
-    def add_field(label: str, *, field_type: str = "text", options: list[dict] | None = None) -> None:
-        clean_label = re.sub(r"\s+", " ", label).strip(" :-_\t")
-        if not clean_label:
-            return
-        name = _docx_field_name(clean_label)
-        if not name or name in fields_by_name:
-            return
-        field = {"type": field_type, "name": name, "label": clean_label, "required": True}
-        if options:
-            field["options"] = options
-        fields_by_name[name] = field
-
-    for name in re.findall(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}", raw):
-        fields_by_name.setdefault(
-            name,
-            {"type": "text", "name": name, "label": humanize_field_name(name), "required": True},
-        )
-
-    checkbox_group: list[str] = []
-    for line in paragraphs:
-        without_placeholders = re.sub(r"\{\{\s*[a-zA-Z0-9_]+\s*\}\}", "", line).strip()
-        checkbox_match = re.match(r"^(?:☐|□|\[\s*[ xX]?\s*\])\s*(.+)$", without_placeholders)
-        if checkbox_match:
-            checkbox_group.append(checkbox_match.group(1).strip())
-            continue
-        if checkbox_group:
-            label = "Wybór"
-            options = [{"value": _docx_field_name(item), "label": item} for item in checkbox_group]
-            add_field(label, field_type="checkbox", options=options)
-            checkbox_group = []
-
-        label_match = re.match(
-            r"^(.{2,120}?)(?::\s*(?:_{3,}|\.{3,}|$)|\s+(?:_{3,}|\.{3,})$)",
-            without_placeholders,
-        )
-        if label_match:
-            add_field(label_match.group(1))
-    if checkbox_group:
-        options = [{"value": _docx_field_name(item), "label": item} for item in checkbox_group]
-        add_field("Wybór", field_type="checkbox", options=options)
-
-    fields = list(fields_by_name.values())
-    if not fields:
-        raise ValueError(
-            "Nie wykryto pól w DOCX. Oznacz pola jako {{ nazwa_pola }} albo użyj etykiety "
-            "z dwukropkiem i miejscem do wpisania, np. „Imię: ______”."
-        )
-    return {"title": Path(filename).stem, "fields": fields}
+    return definition_from_parsed(parse_docx_import(content, filename))
 
 
 def _docx_field_name(label: str) -> str:

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Iterable
@@ -25,10 +28,99 @@ class FormBuilderError(ValueError):
     pass
 
 
+# Dodatkowe właściwości obsługiwane przez publiczny renderer (form_page.html) i walidację.
+# Edytor przesyła je tylko wtedy, gdy występują w konfiguracji albo zostały ustawione;
+# brak klucza w stanie edytora oznacza zachowanie dotychczasowej wartości.
+BUILDER_PASSTHROUGH_TEXT = ("help_text", "description")
+BUILDER_PASSTHROUGH_KEYS = (*BUILDER_PASSTHROUGH_TEXT, "default", "readonly", "max_size_mb", "max_files")
+BUILDER_TEXT_LIMIT = 20000
+
+
+def _apply_passthrough_properties(config: dict, item: dict, field_type: str) -> None:
+    for key in BUILDER_PASSTHROUGH_TEXT:
+        if key not in item:
+            continue
+        value = str(item.get(key) or "").strip()
+        if len(value) > BUILDER_TEXT_LIMIT:
+            raise FormBuilderError("Tekst pomocniczy pola jest zbyt długi.")
+        if value:
+            config[key] = value
+        else:
+            config.pop(key, None)
+    if "default" in item:
+        value = item.get("default")
+        if isinstance(value, list):
+            value = [str(entry).strip() for entry in value if str(entry).strip()]
+        elif value is not None:
+            value = str(value).strip()
+        if value in (None, "", []):
+            config.pop("default", None)
+        else:
+            config["default"] = value
+    if "readonly" in item:
+        if item.get("readonly"):
+            config["readonly"] = True
+        else:
+            config.pop("readonly", None)
+    for key, maximum in (("max_size_mb", 100), ("max_files", 20)):
+        if key not in item or field_type != "file":
+            continue
+        if item.get(key) in (None, ""):
+            config.pop(key, None)
+            continue
+        try:
+            number = int(item.get(key))
+        except (TypeError, ValueError) as exc:
+            raise FormBuilderError("Limity pliku muszą być liczbami całkowitymi.") from exc
+        if number < 1 or number > maximum:
+            raise FormBuilderError(f"Wartość {key} musi mieścić się w zakresie 1–{maximum}.")
+        config[key] = number
+
+
 @dataclass(frozen=True)
 class FormBuilderResult:
     fields: list[FormField]
     document_labels: dict[str, str]
+
+
+def builder_revision(definition: dict | None) -> str:
+    """Stabilny skrót zapisanej konfiguracji pól (ochrona przed nadpisaniem zmian).
+
+    Liczony z utrwalonej definicji (draftu albo formularza bez wersji), a nie z
+    identyfikatorów wierszy FormField, które mogą się zmieniać przy materializacji.
+    Pomija pole wyboru szkoleń, którego katalog jest synchronizowany niezależnie.
+    """
+    fields = [
+        item
+        for item in (definition or {}).get("fields") or []
+        if isinstance(item, dict) and item.get("type") != "training_selection"
+    ]
+    payload = json.dumps(fields, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def field_references_for_messages(messages: Iterable[str], fields: Iterable[dict]) -> list[dict]:
+    """Przypisuje komunikaty walidacji do pól, jeżeli komunikat wskazuje nazwę lub etykietę pola."""
+    candidates = []
+    for field in fields:
+        if not isinstance(field, dict) or not field.get("name"):
+            continue
+        name = str(field["name"])
+        label = str(field.get("label") or "").strip()
+        candidates.append((name, label))
+    candidates.sort(key=lambda item: len(item[0]), reverse=True)
+    result = []
+    for message in messages:
+        text = str(message)
+        reference = None
+        for name, label in candidates:
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text) or (
+                label and len(label) > 2 and f"„{label}”" in text
+            ):
+                reference = name
+                break
+        result.append({"message": text, "field": reference})
+    return result
 
 
 def width_name(value: Any) -> str:
@@ -201,6 +293,10 @@ def serialize_builder_fields(
                 field.options or []
             ),
         }
+
+        for key in BUILDER_PASSTHROUGH_KEYS:
+            if key in config:
+                item[key] = deepcopy(config[key])
 
         if field.type == "repeatable_group":
             item["min_items"] = int(
@@ -422,6 +518,7 @@ def apply_builder_state(
                 "data_classification": classification,
             }
         )
+        _apply_passthrough_properties(config, item, field_type)
         if field_type == "repeatable_group":
             min_items = item.get("min_items", 1)
             max_items = item.get("max_items", 20)

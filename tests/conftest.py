@@ -2,6 +2,35 @@ import os
 import sys
 from pathlib import Path
 
+# Testy nigdy nie mogą wczytać prawdziwego pliku .env (sekrety, produkcyjna baza,
+# SMTP, Nextcloud). config.py i app.py wołają load_dotenv() przy imporcie, więc
+# blokada musi zostać ustawiona przed importem modułów aplikacji.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+
+# Środowisko procesu uruchamiającego testy może zawierać rzeczywistą konfigurację
+# (adres bazy produkcyjnej, SMTP, Nextcloud, tokeny). Config czyta ją przy imporcie,
+# a create_app() bez config_object nadpisuje nią ustawienia. Usuwamy ją przed
+# importem aplikacji; testy, które potrzebują wartości, ustawiają je jawnie.
+_ISOLATED_ENV_PREFIXES = ("SMTP_", "NEXTCLOUD_", "MAIL_", "SIGNATURE_API_", "REDIS_")
+_ISOLATED_ENV_NAMES = {
+    "DATABASE_URL",
+    "SECRET_KEY",
+    "METRICS_TOKEN",
+    "FORM_NOTIFICATION_EMAILS",
+    "AUTO_CREATE_DB_SCHEMA",
+    "AUTO_DB_MIGRATE",
+    "STORAGE_FAILOVER_ENABLED",
+}
+_ISOLATED_ENV_MARKERS = ("PASSWORD", "SECRET", "TOKEN", "API_KEY")
+for _name in list(os.environ):
+    _upper = _name.upper()
+    if (
+        _upper in _ISOLATED_ENV_NAMES
+        or _upper.startswith(_ISOLATED_ENV_PREFIXES)
+        or any(marker in _upper for marker in _ISOLATED_ENV_MARKERS)
+    ):
+        os.environ.pop(_name, None)
+
 import pytest
 
 from testing_support import InMemoryStorage

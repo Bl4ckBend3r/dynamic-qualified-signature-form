@@ -272,14 +272,12 @@ def resolve_nextcloud_template_html(template_path: str) -> str | None:
 
 
 def normalize_nextcloud_asset_path(asset_path: str) -> str:
-    normalized = str(asset_path or "").replace("\\", "/").strip().strip("/")
-    forms_dir = app.config["NEXTCLOUD_FORMS_DIR"].strip("/")
-    output_dir = app.config["NEXTCLOUD_OUTPUT_DIR"].strip("/")
+    from services.documents.document_download_service import DocumentDownloadService
 
-    if normalized.startswith((f"{forms_dir}/", f"{output_dir}/")):
-        return normalized
-
-    return f"{forms_dir}/{normalized}"
+    return DocumentDownloadService.normalize_asset_path(
+        asset_path,
+        forms_dir=app.config["NEXTCLOUD_FORMS_DIR"],
+    )
 
 
 def find_submission_acceptance_by_id(submission_id: str) -> dict | None:
@@ -462,9 +460,8 @@ def generate_training_agreements_for_submission(
 # TODO(P3.x): legacy-only endpoint. Runtime create_app() registers routes/documents.py instead.
 @app.get("/nextcloud-assets/<path:asset_path>", endpoint="nextcloud_asset")
 def nextcloud_asset(asset_path: str):
-    resolved_path = normalize_nextcloud_asset_path(asset_path)
-
     try:
+        resolved_path = normalize_nextcloud_asset_path(asset_path)
         if hasattr(storage, "read_bytes"):
             file_bytes = storage.read_bytes(resolved_path)
         else:

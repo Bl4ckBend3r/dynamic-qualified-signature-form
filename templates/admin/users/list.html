@@ -28,6 +28,7 @@
                 <td>{{ user.created_at|business_datetime("%Y-%m-%d") if user.created_at else "-" }}</td>
                 <td>
                     <div class="admin-actions">
+                        {% if user.role != 'super_admin' or g.admin_user.role == 'super_admin' %}
                         {% if has_permission('can_manage_roles') %}<a href="{{ url_for('admin.user_edit', user_id=user.id) }}">Edytuj</a>
                         <a href="{{ url_for('admin.user_edit', user_id=user.id) }}">Przypisz role</a>{% endif %}
                         <a href="{{ url_for('admin.user_change_password', user_id=user.id) }}">Zmien haslo</a>
@@ -40,6 +41,7 @@
                                 <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
                                 <button class="admin-link-button admin-link-danger" type="submit">Usun</button>
                             </form>
+                        {% endif %}
                         {% endif %}
                     </div>
                 </td>

@@ -7,6 +7,7 @@ from pathlib import Path
 from werkzeug.security import generate_password_hash
 
 from models import Form, FormVersion, User
+from services.form_version_service import FormVersionService
 
 
 def _screenshot_dir(tmp_path):
@@ -213,7 +214,10 @@ def test_agreement_builder_tracks_shared_theme_and_keeps_a4_white(
     chromium_browser, live_server, e2e_environment
 ):
     with e2e_environment.session_factory() as db:
-        form_id = db.query(Form).filter(Form.slug == "participant-e2e").one().id
+        form = db.query(Form).filter(Form.slug == "participant-e2e").one()
+        form_id = form.id
+        # Edycja dokumentu wymaga wersji roboczej; sama opublikowana wersja jest tylko do odczytu.
+        FormVersionService().clone_to_draft(db, form, form.versions[0], actor_id=None, bump="minor")
         db.add(User(
             email="agreement-theme@example.invalid",
             password_hash=generate_password_hash("theme-test-secret"),

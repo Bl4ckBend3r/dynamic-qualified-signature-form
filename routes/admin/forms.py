@@ -72,6 +72,8 @@ from services.documents.declaration_template_context_service import (
     declaration_variable_catalog,
 )
 from services.documents.document_builder_service import (
+    builder_activation_state,
+    builder_known_variables,
     default_document_builder_document,
     normalize_document_builder_document,
     render_document_builder_template,
@@ -1249,7 +1251,10 @@ def declaration_docx_template_upload(form_id: int):
 def declaration_builder_save(form_id: int):
     with db_session_factory()() as db:
         form = ensure_form_access(db, form_id, manage=True)
-        editable_version = _editable_form_version(db, form)
+        _editable_form_version(db, form)
+        conflict = _builder_conflict_response(db, form, "declaration_builder_updated_at")
+        if conflict:
+            return conflict
         fields = active_fields_for_form(db, form.id)
         try:
             document = _builder_document_from_request("declaration")
@@ -1289,6 +1294,8 @@ def declaration_builder_save(form_id: int):
         return jsonify({
             "ok": True,
             "status": workflow["declaration_builder_status"],
+            "activation": builder_activation_state(
+                workflow.get("declaration_template_source"), workflow.get("declaration_builder_active_document"), document, "declaration"),
             "updated_at": workflow["declaration_builder_updated_at"],
             "message": "Kreator zapisano jako aktywny szablon." if action == "activate" else "Wersja robocza kreatora została zapisana.",
         })
@@ -1317,6 +1324,11 @@ def declaration_builder_view(form_id: int):
             document_builder_variables=context["declaration_builder_variables"],
             document_builder_submissions=context["declaration_preview_submissions"],
             document_builder_can_show_html=context["declaration_builder_can_show_html"],
+            document_builder_known_variables=builder_known_variables(fields, "declaration", form_definition=form.definition_json or {}),
+            document_builder_activation=builder_activation_state(
+                workflow.get("declaration_template_source"), workflow.get("declaration_builder_active_document"),
+                workflow.get("declaration_builder_document"), "declaration"),
+            document_builder_readonly=_builder_is_readonly(db, form),
             document_docx_metadata=context["declaration_docx_metadata"],
             document_builder_save_url=url_for("admin.declaration_builder_save", form_id=form.id),
             document_builder_preview_url=url_for("admin.declaration_template_preview", form_id=form.id),
@@ -1613,6 +1625,9 @@ def agreement_builder_save(form_id: int):
     with db_session_factory()() as db:
         form = ensure_form_access(db, form_id, manage=True)
         _editable_form_version(db, form)
+        conflict = _builder_conflict_response(db, form, "contract_builder_updated_at")
+        if conflict:
+            return conflict
         fields = active_fields_for_form(db, form.id)
         try:
             document = _builder_document_from_request()
@@ -1647,6 +1662,8 @@ def agreement_builder_save(form_id: int):
         return jsonify({
             "ok": True,
             "status": workflow["contract_builder_status"],
+            "activation": builder_activation_state(
+                workflow.get("contract_template_source"), workflow.get("contract_builder_active_document"), document, "agreement"),
             "updated_at": workflow["contract_builder_updated_at"],
             "message": "Kreator zapisano jako aktywny szablon." if action == "activate" else "Wersja robocza kreatora została zapisana.",
         })
@@ -1665,6 +1682,7 @@ def agreement_builder_view(form_id: int):
             form=form,
             workflow=workflow,
             agreement_builder_standalone=True,
+            document_builder_readonly=_builder_is_readonly(db, form),
             **_agreement_docx_editor_context(form, fields),
         )
 
@@ -2161,6 +2179,10 @@ def _agreement_docx_editor_context(form: Form, fields: list[FormField]) -> dict:
         "agreement_builder_updated_at": workflow.get("contract_builder_updated_at") or "",
         "agreement_builder_is_new": not bool(workflow.get("contract_builder_document")),
         "agreement_builder_can_show_html": g.admin_user.role == ROLE_SUPER_ADMIN,
+        "document_builder_known_variables": builder_known_variables(fields, "agreement"),
+        "document_builder_activation": builder_activation_state(
+            workflow.get("contract_template_source"), workflow.get("contract_builder_active_document"),
+            workflow.get("contract_builder_document"), "agreement"),
     }
 
 
@@ -2220,6 +2242,29 @@ def _builder_document_from_request(document_type: str = "agreement") -> dict:
     return normalize_document_builder_document(value, document_type)
 
 
+def _builder_is_readonly(db, form: Form) -> bool:
+    """Published and archived versions cannot be saved, so the editor must not pretend otherwise."""
+    service = current_app.extensions["services"].form_version_service
+    with db.no_autoflush:  # the view only normalizes the definition in memory
+        return service.has_versions(db, form.id) and service.editable_draft(db, form.id) is None
+
+
+def _builder_conflict_response(db, form: Form, stamp_key: str, *, document_id: str | None = None):
+    """Refuse to overwrite a document that somebody else saved after this editor loaded it.
+
+    The row lock serializes concurrent saves; editors that do not send the stamp keep the old behaviour.
+    """
+    db.refresh(form, with_for_update=True)
+    base = request.form.get("base_updated_at")
+    definition = form.definition_json or {}
+    holder = _custom_document_entry(definition, document_id) if document_id else definition.get("workflow") or {}
+    current = str(holder.get(stamp_key) or "")
+    if base is None or base.strip() == current:
+        return None
+    message = "Dokument został w międzyczasie zapisany przez inną osobę lub w innej karcie. Twoje zmiany nie zostały zapisane."
+    return jsonify({"ok": False, "conflict": True, "error": message, "updated_at": current}), 409
+
+
 def _custom_document_entry(definition: dict, document_id: str) -> dict:
     if document_id in {"declaration", "agreement", "training_agreement"}:
         abort(404)
@@ -2252,6 +2297,11 @@ def custom_document_builder_view(form_id: int, document_id: str):
                 for row in submissions[:100] if row.get("submission_id")],
             document_builder_can_show_html=g.admin_user.role == ROLE_SUPER_ADMIN,
             document_docx_metadata=document.get("template_metadata") or {},
+            document_builder_known_variables=builder_known_variables(fields, "document", form_definition=definition),
+            document_builder_activation=builder_activation_state(
+                document.get("template_source"), document.get("builder_active_document"),
+                document.get("builder_document"), "document"),
+            document_builder_readonly=_builder_is_readonly(db, form),
             document_builder_docx_url=url_for("admin.custom_document_docx_upload", form_id=form_id, document_id=document_id),
             document_builder_save_url=url_for("admin.custom_document_builder_save", form_id=form_id, document_id=document_id),
             document_builder_preview_url=url_for("admin.custom_document_builder_preview", form_id=form_id, document_id=document_id),
@@ -2301,6 +2351,9 @@ def custom_document_builder_save(form_id: int, document_id: str):
     with db_session_factory()() as db:
         form = ensure_form_access(db, form_id, manage=True)
         _editable_form_version(db, form)
+        conflict = _builder_conflict_response(db, form, "builder_updated_at", document_id=document_id)
+        if conflict:
+            return conflict
         definition = deepcopy(form.definition_json or {})
         entry = _custom_document_entry(definition, document_id)
         fields = active_fields_for_form(db, form.id)
@@ -2325,7 +2378,11 @@ def custom_document_builder_save(form_id: int, document_id: str):
         form.definition_json = definition
         _sync_editable_form_version(db, form)
         db.commit()
-        return jsonify({"ok": True, "status": entry["builder_status"], "updated_at": now})
+        return jsonify({
+            "ok": True, "status": entry["builder_status"], "updated_at": now,
+            "activation": builder_activation_state(
+                entry.get("template_source"), entry.get("builder_active_document"), builder, "document"),
+        })
 
 
 def _custom_document_preview_material(form, document_id, fields):

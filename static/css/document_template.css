@@ -217,6 +217,38 @@ html.agreement-preview-document body {
     text-align: left;
 }
 
+/* Optional table layout chosen in the visual editor; older documents never use it. */
+.document .document-table--borderless th,
+.document .document-table--borderless td { border: 0; background: #ffffff !important; }
+
+/* Optional formatting chosen in the visual editor. Values come from fixed lists in document_builder_service.py. */
+.document .document-text-strike { text-decoration: line-through; }
+.document .document-text-underline.document-text-strike { text-decoration: underline line-through; }
+.document .document-text-script { font-size: .7em; line-height: 0; }
+.document sup.document-text-script { vertical-align: super; }
+.document sub.document-text-script { vertical-align: sub; }
+.document .document-text-size-8 { font-size: 8pt; }
+.document .document-text-size-9 { font-size: 9pt; }
+.document .document-text-size-10 { font-size: 10pt; }
+.document .document-text-size-11 { font-size: 11pt; }
+.document .document-text-size-12 { font-size: 12pt; }
+.document .document-text-size-14 { font-size: 14pt; }
+.document .document-text-size-16 { font-size: 16pt; }
+.document .document-text-size-18 { font-size: 18pt; }
+.document .document-text-size-20 { font-size: 20pt; }
+.document .document-text-size-24 { font-size: 24pt; }
+.document .document-text-size-28 { font-size: 28pt; }
+.document .document-text-color-black { color: #181818; }
+.document .document-text-color-gray { color: #4b5563; }
+.document .document-text-color-navy { color: #001f5b; }
+.document .document-text-color-blue { color: #1d4ed8; }
+.document .document-text-color-green { color: #166534; }
+.document .document-text-color-red { color: #b91c1c; }
+.document .document-spacing span, .document .document-spacing .document-list__item { line-height: inherit; }
+/* The shared white span background would cover descenders of the line above when lines are tight or sizes are mixed. */
+.document .document-spacing span, .document span[class*="document-text-size-"] { background: transparent !important; }
+.document .document-divider { height: 0; margin: 10pt 0; border-top: 1px solid #6b7280; }
+
 .document .document-criteria-table { margin-top: 10pt; font-size: 9pt; }
 .document .document-criteria-table tr { break-inside: avoid; page-break-inside: avoid; }
 .document .document-criteria-table__number { width: 7%; text-align: center; }

@@ -1,6 +1,7 @@
 from pathlib import Path
 import re
 
+from tests.document_builder_assets import document_builder_scripts
 import pytest
 
 
@@ -453,7 +454,7 @@ def test_standalone_agreement_builder_has_bounded_panels_and_a4_viewport():
 
 
 def test_agreement_builder_uses_one_ui_state_for_modes_panels_and_zoom():
-    script = AGREEMENT_BUILDER_JS.read_text(encoding="utf-8")
+    script = document_builder_scripts()
     template = AGREEMENT_BUILDER_TEMPLATE.read_text(encoding="utf-8")
 
     assert 'viewMode: "split"' in script
@@ -474,7 +475,7 @@ def test_agreement_builder_uses_one_ui_state_for_modes_panels_and_zoom():
 
 def test_agreement_builder_buttons_use_shared_classes_and_toolbar_groups():
     css = AGREEMENT_BUILDER_CSS.read_text(encoding="utf-8")
-    script = AGREEMENT_BUILDER_JS.read_text(encoding="utf-8")
+    script = document_builder_scripts()
     template = AGREEMENT_BUILDER_TEMPLATE.read_text(encoding="utf-8")
 
     assert ".builder-button {" in css

@@ -32,8 +32,21 @@ DEFAULT_ORDERED_LIST_STYLES = (
 )
 _JINJA_TOKEN_RE = re.compile(r"({{.*?}}|{%.*?%}|{#.*?#})", re.DOTALL)
 _FIELD_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Conditions are compiled into a Jinja statement, so only a plain (dotted) name is accepted.
+_CONDITION_VARIABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+_CONDITION_OPERATORS = {"not_empty", "empty", "equals", "not_equals"}
 _TEXT_BLOCK_TYPES = {"heading", "paragraph", "statement"}
 _TEXT_ALIGNMENTS = {"left", "center", "right", "justify"}
+# Optional inline formatting. Only these values reach the markup, always as fixed class names.
+TEXT_SIZES = (8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28)
+TEXT_COLORS = ("black", "gray", "navy", "blue", "green", "red")
+TEXT_SCRIPTS = ("super", "sub")
+_RUN_FORMAT_KEYS = ("bold", "italic", "underline", "strike", "script", "size", "color")
+# Optional spacing of text blocks and lists: name -> (minimum, maximum).
+_SPACING_LIMITS = {"line_spacing": (1, 3), "space_before": (0, 72), "space_after": (0, 72), "indent_mm": (0, 80), "first_line_mm": (0, 40)}
+_LIST_SPACING_KEYS = ("line_spacing", "space_before", "space_after")
+_LIST_BLOCK_TYPES = {"ordered_list", "bullet_list"}
+MAX_TABLE_SPAN = 100
 _COMMON_BLOCK_TYPES = {
     "heading",
     "paragraph",
@@ -45,6 +58,7 @@ _COMMON_BLOCK_TYPES = {
     "dotted_fields",
     "project_info",
     "page_break",
+    "divider",
 }
 _AGREEMENT_BLOCK_TYPES = {"agreement_section", "training_table"}
 _DECLARATION_BLOCK_TYPES = {
@@ -168,6 +182,7 @@ def normalize_document_builder_document(value: Any, document_type: str = "agreem
                 previous_level = holder["level"]
                 normalized_items.append(holder)
             block["items"] = normalized_items
+            _normalize_list_format(block)
             if block_type == "ordered_list":
                 block["list_styles"] = _normalize_ordered_list_styles(block.get("list_styles"))
         elif block_type == "table" and isinstance(block.get("rows"), list):
@@ -185,6 +200,8 @@ def normalize_document_builder_document(value: Any, document_type: str = "agreem
                         normalized_row.append(_sanitize_builder_content(cell))
                 rows.append(normalized_row)
             block["rows"] = rows
+            _normalize_table_layout(block)
+            _normalize_table_spans(block)
         elif block_type == "form_field":
             block["field"] = str(block.get("field") or "").strip()
             block["label"] = _plain_label(block.get("label"))
@@ -272,6 +289,8 @@ def validate_document_builder_document(
             rows = block.get("rows")
             if not isinstance(rows, list) or not rows or any(not isinstance(row, list) or not row for row in rows):
                 errors.append(DocumentBuilderValidationError(path + ".rows", "Tabela musi zawierać co najmniej jeden niepusty wiersz."))
+            for layout_error in [*_table_layout_errors(raw_block), *_table_span_errors(raw_block)]:
+                errors.append(DocumentBuilderValidationError(path + ".rows", layout_error))
         elif block_type == "training_table":
             columns = block.get("columns")
             if not isinstance(columns, list) or not any(item in {"index", "name", "price", "date", "location"} for item in columns):
@@ -308,12 +327,19 @@ def validate_document_builder_document(
             if not isinstance(block.get("fields"), list) or not block.get("fields"):
                 errors.append(DocumentBuilderValidationError(path + ".fields", "Wybierz co najmniej jedną informację o projekcie."))
 
+        if block_type in _TEXT_BLOCK_TYPES | _LIST_BLOCK_TYPES:
+            for spacing_error in _spacing_errors(raw_block.get("format")):
+                errors.append(DocumentBuilderValidationError(path + ".format", spacing_error))
         for run_index, run in enumerate(block.get("runs") or []):
             if len(str(run.get("text") or "")) > 50_000:
                 errors.append(DocumentBuilderValidationError(f"{path}.runs.{run_index}.text", "Fragment tekstu jest zbyt długi."))
         condition = block.get("condition")
         if condition is not None and (not isinstance(condition, Mapping) or not str(condition.get("variable") or "").strip()):
             errors.append(DocumentBuilderValidationError(path + ".condition", "Warunek wymaga wskazania zmiennej."))
+        elif condition is not None and not _CONDITION_VARIABLE_RE.fullmatch(str(condition["variable"]).strip()):
+            errors.append(DocumentBuilderValidationError(path + ".condition", "Warunek ma niepoprawną nazwę zmiennej."))
+        elif condition is not None and str(condition.get("operator") or "not_empty") not in _CONDITION_OPERATORS:
+            errors.append(DocumentBuilderValidationError(path + ".condition", "Warunek używa nieobsługiwanego porównania."))
 
     if errors:
         return errors
@@ -351,22 +377,30 @@ def _render_block(block: Mapping[str, Any], document_type: str) -> str:
     block_type = str(block.get("type") or "")
     if block_type == "heading":
         level = max(1, min(int(block.get("level") or 2), 3))
-        return f'<h{level} class="{_text_format_classes(block, heading=True)}">{_inline(block)}</h{level}>'
+        return f'<h{level} class="{_text_format_classes(block, heading=True)}"{_spacing_style(block)}>{_inline(block)}</h{level}>'
     if block_type in {"paragraph", "statement"}:
         statement_class = " document-statement" if block_type == "statement" else ""
-        return f'<p class="{_text_format_classes(block)}{statement_class}">{_inline(block)}</p>'
+        return f'<p class="{_text_format_classes(block)}{statement_class}"{_spacing_style(block)}>{_inline(block)}</p>'
     if block_type == "agreement_section":
         return '<section class="document-section">' + f'<div class="document-section-number">{_inline(block.get("number"))}</div>' + f'<div class="document-section-title">{_inline(block.get("title"))}</div></section>'
     if block_type in {"ordered_list", "bullet_list"}:
         return _render_list(block, ordered=block_type == "ordered_list")
     if block_type == "table":
         rows = []
+        alignments = block.get("column_alignments") or []
+        covered = _covered_cells(block["rows"])
         for row_index, row in enumerate(block.get("rows") or []):
             tag = "th" if row_index == 0 and block.get("header", True) else "td"
-            rows.append("<tr>" + "".join(f"<{tag}>{_inline(cell)}</{tag}>" for cell in row) + "</tr>")
+            rows.append("<tr>" + "".join(
+                f"<{tag}{_cell_alignment(alignments, column)}{_cell_span_attributes(cell)}>{_inline(cell)}</{tag}>"
+                for column, cell in enumerate(row) if (row_index, column) not in covered
+            ) + "</tr>")
         head = f"<thead>{rows[0]}</thead>" if rows and block.get("header", True) else ""
         body_rows = rows[1:] if head else rows
-        return '<table class="document-table document-builder-table">' + head + "<tbody>" + "".join(body_rows) + "</tbody></table>"
+        borderless = " document-table--borderless" if block.get("borders") == "none" else ""
+        widths = block.get("column_widths") or []
+        columns = "<colgroup>" + "".join(f'<col style="width: {width:g}%">' for width in widths) + "</colgroup>" if widths else ""
+        return f'<table class="document-table document-builder-table{borderless}">' + columns + head + "<tbody>" + "".join(body_rows) + "</tbody></table>"
     if block_type == "training_table":
         return _render_training_table(block)
     if block_type == "participant_data":
@@ -406,6 +440,8 @@ def _render_block(block: Mapping[str, Any], document_type: str) -> str:
         return _render_project_info(block)
     if block_type == "page_break":
         return '<div class="document-page-break" aria-hidden="true"></div>'
+    if block_type == "divider":
+        return '<div class="document-divider" aria-hidden="true"></div>'
     raise ValueError(f"Nieobsługiwany typ bloku dla dokumentu {document_type}: {block_type}")
 
 
@@ -471,6 +507,9 @@ def _render_list(block: Mapping[str, Any], *, ordered: bool) -> str:
     tag = "ol" if ordered else "ul"
     styles = _normalize_ordered_list_styles(block.get("list_styles")) if ordered else []
     counters = [0] * (MAX_LIST_LEVEL + 1)
+    formatting = block.get("format") if isinstance(block.get("format"), Mapping) else {}
+    alignment = f' document-align-{formatting["alignment"]}' if formatting.get("alignment") in _TEXT_ALIGNMENTS else ""
+    spacing_class = " document-spacing" if _spacing_values(formatting) else ""
     items = []
     for item in block.get("items") or []:
         level = max(0, min(int(item.get("level") or 0), MAX_LIST_LEVEL))
@@ -488,9 +527,9 @@ def _render_list(block: Mapping[str, Any], *, ordered: bool) -> str:
         items.append(
             f'<li class="document-list__item document-list__item--level-{level}" '
             f'style="--document-list-indent: {_format_mm(indent_mm)}mm">'
-            f'{marker_html}<span class="document-list__content">{_inline(item)}</span></li>'
+            f'{marker_html}<span class="document-list__content{alignment}">{_inline(item)}</span></li>'
         )
-    return f'<{tag} class="document-list document-list--{"ordered" if ordered else "bullet"}">' + "".join(items) + f"</{tag}>"
+    return f'<{tag} class="document-list document-list--{"ordered" if ordered else "bullet"}{spacing_class}"{_spacing_style(block)}>' + "".join(items) + f"</{tag}>"
 
 
 def _render_criteria_table(block: Mapping[str, Any]) -> str:
@@ -520,6 +559,172 @@ def _render_criteria_table(block: Mapping[str, Any]) -> str:
         ])
         rows.append("<tr>" + "".join(cells) + "</tr>")
     return '<table class="document-table document-criteria-table">' + header + "<tbody>" + "".join(rows) + "</tbody></table>"
+
+
+def _table_column_count(block: Mapping[str, Any]) -> int:
+    rows = block.get("rows")
+    return max((len(row) for row in rows if isinstance(row, list)), default=0) if isinstance(rows, list) else 0
+
+
+def _table_layout_errors(block: Mapping[str, Any]) -> list[str]:
+    """Validate the optional table layout; documents without these keys are unaffected."""
+    errors = []
+    columns = _table_column_count(block)
+    widths = block.get("column_widths")
+    if widths is not None and (
+        not isinstance(widths, list)
+        or len(widths) != columns
+        or any(isinstance(item, bool) or not isinstance(item, (int, float)) or not 1 <= item <= 100 for item in widths)
+    ):
+        errors.append("Szerokości kolumn tabeli muszą być liczbami od 1 do 100, po jednej dla każdej kolumny.")
+    alignments = block.get("column_alignments")
+    if alignments is not None and (
+        not isinstance(alignments, list)
+        or len(alignments) != columns
+        or any(item not in _TEXT_ALIGNMENTS for item in alignments)
+    ):
+        errors.append("Wyrównanie kolumn tabeli jest nieprawidłowe.")
+    if block.get("borders") not in {None, "all", "none"}:
+        errors.append("Nieobsługiwany rodzaj obramowania tabeli.")
+    return errors
+
+
+def _normalize_table_layout(block: dict[str, Any]) -> None:
+    if not {"column_widths", "column_alignments", "borders"} & block.keys():
+        return
+    if _table_layout_errors(block):
+        # The renderer must never see unchecked layout values; validation reports the raw ones.
+        for key in ("column_widths", "column_alignments", "borders"):
+            block.pop(key, None)
+        return
+    if block.get("column_widths"):
+        total = sum(block["column_widths"])
+        block["column_widths"] = [round(item * 100 / total, 2) for item in block["column_widths"]]
+
+
+def _cell_span(cell: Any) -> tuple[int, int]:
+    """Return (rows, columns) occupied by a cell; cells without the keys occupy one."""
+    if not isinstance(cell, Mapping):
+        return 1, 1
+    return tuple(1 if cell.get(key) is None else cell[key] for key in ("rowspan", "colspan"))
+
+
+def _covered_cells(rows: list[Any]) -> set[tuple[int, int]]:
+    """Positions hidden under merged cells. The grid itself always stays rectangular."""
+    covered = set()
+    for row_index, row in enumerate(rows):
+        for column, cell in enumerate(row):
+            height, width = _cell_span(cell)
+            if height > 1 or width > 1:
+                covered |= {(r, c) for r in range(row_index, row_index + height) for c in range(column, column + width)} - {(row_index, column)}
+    return covered
+
+
+def _table_span_errors(block: Mapping[str, Any]) -> list[str]:
+    rows = block.get("rows")
+    if not isinstance(rows, list) or any(not isinstance(row, list) for row in rows):
+        return []
+    invalid = ["Scalenie komórek tabeli jest nieprawidłowe."]
+    occupied: set[tuple[int, int]] = set()
+    for row_index, row in enumerate(rows):
+        for column, cell in enumerate(row):
+            height, width = _cell_span(cell)
+            if any(isinstance(size, bool) or not isinstance(size, int) or not 1 <= size <= MAX_TABLE_SPAN for size in (height, width)):
+                return invalid
+            if (height, width) == (1, 1):
+                continue
+            if row_index + height > len(rows) or any(column + width > len(rows[r]) for r in range(row_index, row_index + height)):
+                return invalid
+            area = {(r, c) for r in range(row_index, row_index + height) for c in range(column, column + width)}
+            if area & occupied:
+                return invalid
+            occupied |= area
+            if row_index == 0 and height > 1 and block.get("header", True):
+                return ["Komórka nagłówka tabeli nie może być scalona z wierszami poniżej."]
+    return []
+
+
+def _normalize_table_spans(block: dict[str, Any]) -> None:
+    cells = [cell for row in block["rows"] for cell in row if isinstance(cell, dict) and ({"rowspan", "colspan"} & cell.keys())]
+    if not cells:
+        return
+    invalid = bool(_table_span_errors(block))
+    for cell in cells:
+        for key in ("rowspan", "colspan"):
+            if key in cell and (invalid or cell[key] in (None, 1)):
+                cell.pop(key)
+
+
+def _cell_span_attributes(cell: Any) -> str:
+    height, width = _cell_span(cell)
+    return (f' rowspan="{height}"' if height > 1 else "") + (f' colspan="{width}"' if width > 1 else "")
+
+
+def _valid_spacing(name: str, value: Any) -> bool:
+    minimum, maximum = _SPACING_LIMITS[name]
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and minimum <= value <= maximum
+
+
+def _spacing_values(raw: Any, names: Iterable[str] = tuple(_SPACING_LIMITS)) -> dict[str, float]:
+    if not isinstance(raw, Mapping):
+        return {}
+    return {name: round(raw[name], 2) for name in names if _valid_spacing(name, raw.get(name))}
+
+
+def _spacing_errors(raw: Any) -> list[str]:
+    if not isinstance(raw, Mapping):
+        return []
+    if any(raw.get(name) is not None and not _valid_spacing(name, raw[name]) for name in _SPACING_LIMITS):
+        return ["Odstępy lub wcięcie mają niedozwoloną wartość."]
+    return []
+
+
+def _spacing_style(block: Mapping[str, Any]) -> str:
+    """Inline style built only from range-checked numbers."""
+    values = _spacing_values(block.get("format"))
+    if not values:
+        return ""
+    properties = {"line_spacing": ("line-height", ""), "space_before": ("margin-top", "pt"), "space_after": ("margin-bottom", "pt"),
+                  "indent_mm": ("margin-left", "mm"), "first_line_mm": ("text-indent", "mm")}
+    return ' style="' + "; ".join(f"{properties[name][0]}: {value:g}{properties[name][1]}" for name, value in values.items()) + '"'
+
+
+def _normalize_list_format(block: dict[str, Any]) -> None:
+    """Lists had no format before, so the key appears only when it carries a setting."""
+    raw = block.pop("format", None)
+    if not isinstance(raw, Mapping):
+        return
+    result: dict[str, Any] = {"alignment": raw["alignment"]} if raw.get("alignment") in _TEXT_ALIGNMENTS else {}
+    result.update(_spacing_values(raw, _LIST_SPACING_KEYS))
+    if result:
+        block["format"] = result
+
+
+def _cell_alignment(alignments: list[str], column: int) -> str:
+    return f' class="document-align-{alignments[column]}"' if column < len(alignments) else ""
+
+
+def builder_activation_state(source: Any, active_document: Any, document: Any, document_type: str) -> str:
+    """Tell whether the edited document is the one used to generate files.
+
+    ``active``: exactly this content is in use, ``outdated``: an older activated
+    version is in use, ``inactive``: another template source or nothing is in use.
+    """
+    if str(source or "") != "builder":
+        return "inactive"
+    if not isinstance(active_document, Mapping):
+        # Snapshots saved before the separate active payload use the working document.
+        return "active" if isinstance(document, Mapping) else "inactive"
+    same = normalize_document_builder_document(active_document, document_type) == normalize_document_builder_document(document, document_type)
+    return "active" if same else "outdated"
+
+
+def builder_known_variables(
+    fields: Iterable[Any], document_type: str, *, form_definition: Mapping[str, Any] | None = None
+) -> list[str]:
+    """Every name accepted by the validator, including internal ones missing from the library."""
+    environment = SandboxedEnvironment()
+    return sorted(_context_names(tuple(fields), _document_type(document_type), form_definition=form_definition) | set(environment.globals))
 
 
 def _normalize_rich_text_holder(holder: dict[str, Any], block_type: str, *, include_format: bool = True) -> None:
@@ -660,7 +865,13 @@ def normalize_inline_runs(value: Any) -> list[dict[str, Any]]:
             "italic": _format_flag(raw.get("italic")),
             "underline": _format_flag(raw.get("underline")),
         }
-        if normalized and all(normalized[-1][key] == run[key] for key in ("bold", "italic", "underline")):
+        # Stored only when used, so documents without them stay byte for byte the same.
+        if _format_flag(raw.get("strike")):
+            run["strike"] = True
+        for key, allowed in (("script", TEXT_SCRIPTS), ("size", TEXT_SIZES), ("color", TEXT_COLORS)):
+            if not isinstance(raw.get(key), bool) and raw.get(key) in allowed:
+                run[key] = allowed[allowed.index(raw[key])]
+        if normalized and all(normalized[-1].get(key) == run.get(key) for key in _RUN_FORMAT_KEYS):
             normalized[-1]["text"] += run["text"]
         else:
             normalized.append(run)
@@ -677,8 +888,17 @@ def _inline(value: Any) -> str:
 
 def _render_run(run: Mapping[str, Any]) -> str:
     rendered = _render_run_text(run.get("text"))
-    if run.get("underline"):
-        rendered = f'<span class="document-text-underline">{rendered}</span>'
+    if run.get("script"):
+        tag = "sup" if run["script"] == "super" else "sub"
+        rendered = f'<{tag} class="document-text-script">{rendered}</{tag}>'
+    classes = [name for name, used in (
+        ("document-text-underline", run.get("underline")),
+        ("document-text-strike", run.get("strike")),
+        (f'document-text-size-{run.get("size")}', run.get("size")),
+        (f'document-text-color-{run.get("color")}', run.get("color")),
+    ) if used]
+    if classes:
+        rendered = f'<span class="{" ".join(classes)}">{rendered}</span>'
     if run.get("italic"):
         rendered = f"<em>{rendered}</em>"
     if run.get("bold"):
@@ -701,7 +921,7 @@ def _render_run_text(value: Any) -> str:
 def _normalize_text_format(block: Mapping[str, Any], block_type: str) -> dict[str, Any]:
     raw = block.get("format") if isinstance(block.get("format"), Mapping) else {}
     alignment = str(raw.get("alignment") or block.get("alignment") or "left").strip().casefold()
-    result: dict[str, Any] = {"alignment": alignment if alignment in _TEXT_ALIGNMENTS else "left"}
+    result: dict[str, Any] = {"alignment": alignment if alignment in _TEXT_ALIGNMENTS else "left", **_spacing_values(raw)}
     # Keep legacy whole-block flags only for documents that have not yet been
     # migrated by the visual editor. New documents persist inline styling in runs.
     if "runs" not in block:
@@ -722,6 +942,8 @@ def _text_format_classes(block: Mapping[str, Any], *, heading: bool = False) -> 
         classes.append("document-italic")
     if formatting.get("underline"):
         classes.append("document-underline")
+    if _spacing_values(formatting):
+        classes.append("document-spacing")
     return " ".join(classes)
 
 

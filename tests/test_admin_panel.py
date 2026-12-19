@@ -58,6 +58,7 @@ from models import (
     VerificationChecklistDefinition,
     VerificationChecklistItemDefinition,
 )
+from tests.document_builder_assets import fulfill_builder_module
 from services.admin_form_service import build_definition_from_html, sync_form_fields
 from services.training_catalog_service import TrainingCatalogService
 from services.admin_submission_service import format_business_datetime
@@ -11073,6 +11074,8 @@ def test_agreement_builder_browser_inserts_blocks_variables_and_debounces_previe
         page = browser.new_page()
 
         def route_request(route):
+            if fulfill_builder_module(route):
+                return
             requests.append(route.request)
             if route.request.url.endswith("/agreement-template/builder"):
                 route.fulfill(status=200, content_type="application/json", body=json.dumps({"ok": True, "message": "Wersja robocza zapisana."}))
@@ -11221,6 +11224,8 @@ def test_agreement_builder_initialization_prefers_backend_and_handles_local_draf
     console_errors = []
 
     def route_request(route):
+        if fulfill_builder_module(route):
+            return
         if route.request.url.endswith("/js/theme.js"):
             route.fulfill(status=200, content_type="application/javascript", body=theme_script)
             return
@@ -11394,6 +11399,8 @@ def test_agreement_builder_browser_keeps_long_document_inside_independent_scroll
         page = browser.new_page(viewport={"width": 1500, "height": 900})
 
         def route_request(route):
+            if fulfill_builder_module(route):
+                return
             if route.request.url.endswith("/documents/agreement/preview"):
                 preview_render_count["value"] += 1
                 marker = preview_render_count["value"]
@@ -12426,6 +12433,8 @@ def test_document_builder_browser_preserves_selection_and_toggles_inline_runs(ad
         preview_requests = []
 
         def route_request(route):
+            if fulfill_builder_module(route):
+                return
             body = route.request.post_data or ""
             if route.request.url.endswith("/documents/agreement/preview"):
                 preview_requests.append(route.request)

@@ -1,0 +1,5 @@
+{# Moduły edytora są pobierane równolegle; bez tego przeglądarka odkrywałaby je kolejno. #}
+{% for module in ['block-clipboard', 'block-view', 'catalog', 'clipboard', 'commands', 'dom', 'drafts', 'editor', 'find', 'layout', 'menu', 'model', 'operations', 'preview', 'properties', 'save', 'store', 'structure', 'text-dom', 'validation', 'variables'] %}
+    <link rel="modulepreload" href="{{ url_for('static', filename='js/document_builder/' ~ module ~ '.js') }}">
+{% endfor %}
+    <script type="module" src="{{ url_for('static', filename='js/document_builder/main.js') }}"></script>

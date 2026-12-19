@@ -1,4 +1,23 @@
 {% set builder_document = document_builder_document|default({'version': 1, 'document_type': document_builder_type, 'blocks': []}) %}
+{% set builder_readonly = document_builder_readonly|default(false) %}
+{% set block_names = {
+    'heading': 'Nagłówek', 'paragraph': 'Akapit', 'ordered_list': 'Lista numerowana', 'bullet_list': 'Lista punktowana', 'table': 'Tabela',
+    'agreement_section': 'Paragraf §', 'dotted_fields': 'Linie kropkowane', 'signatures': 'Podpisy stron', 'page_break': 'Podział strony', 'divider': 'Linia pozioma',
+    'participant_data': 'Dane uczestnika', 'project_info': 'Informacje o projekcie', 'training_table': 'Tabela wybranych szkoleń',
+    'criteria_table': 'Tabela kryteriów kwalifikacyjnych', 'form_field': 'Pole formularza', 'participant_address': 'Adres uczestnika',
+    'participant_contact': 'Dane kontaktowe', 'statement': 'Oświadczenie', 'participant_signature': 'Podpis uczestnika'
+} %}
+{% set common_types = ['heading', 'paragraph', 'ordered_list', 'bullet_list', 'table', 'participant_data', 'signatures', 'dotted_fields', 'project_info', 'page_break', 'divider'] %}
+{% set extra_types = {'agreement': ['agreement_section', 'training_table'], 'declaration': ['statement', 'criteria_table', 'form_field', 'participant_address', 'participant_contact', 'participant_signature']}.get(document_builder_type, []) %}
+{% macro svg(path) -%}
+<svg class="db-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="{{ path }}"/></svg>
+{%- endmacro %}
+{% macro iconbutton(attributes, label, path, title='') -%}
+<button type="button" class="builder-button builder-button--icon" {{ attributes|safe }} aria-label="{{ label }}" title="{{ title or label }}">{{ svg(path) }}</button>
+{%- endmacro %}
+{% macro addbutton(type) -%}
+<button type="button" class="db-menu__item" data-builder-add="{{ type }}">{{ block_names[type] }}</button>
+{%- endmacro %}
 <section
     class="agreement-builder document-builder{% if document_builder_standalone|default(false) %} agreement-builder--standalone document-builder--standalone{% endif %}"
     data-agreement-builder
@@ -14,130 +33,264 @@
     data-legacy-storage-key="document-builder-{{ document_builder_type }}-draft-{{ form.id }}"
     data-backend-updated-at="{{ document_builder_updated_at|default('') }}"
     data-backend-is-new="{{ 'true' if document_builder_is_new|default(true) else 'false' }}"
-    data-debug="{{ 'true' if config.DEBUG else 'false' }}"
+    data-activation="{{ document_builder_activation|default('inactive') }}"
+    data-readonly="{{ 'true' if builder_readonly else 'false' }}"
     data-view-mode="split"
     data-layout="balanced"
     data-variables-visible="true"
-    data-fit-width="false"
 >
     <textarea name="{{ 'contract_builder_json' if document_builder_type == 'agreement' else 'declaration_builder_json' if document_builder_type == 'declaration' else 'builder_json' }}" data-agreement-builder-json data-document-builder-json hidden>{{ builder_document|tojson }}</textarea>
     <script type="application/json" data-agreement-builder-initial data-document-builder-initial>{{ builder_document|tojson }}</script>
     <script type="application/json" data-agreement-builder-variables data-document-builder-variables>{{ document_builder_variables|default([])|tojson }}</script>
     <script type="application/json" data-agreement-builder-submissions data-document-builder-submissions>{{ document_builder_submissions|default([])|tojson }}</script>
+    <script type="application/json" data-document-builder-known-variables>{{ document_builder_known_variables|default([])|tojson }}</script>
+    <script type="application/json" data-document-builder-types>{{ (common_types + extra_types)|tojson }}</script>
 
     <header class="agreement-builder__header">
-        <div><h1>{{ document_builder_title }}: {{ form.title or form.name }}</h1><p>{{ document_builder_description }}</p></div>
+        <div class="db-title">
+            <h1>{{ document_builder_title }}: {{ form.title or form.name }}</h1>
+            <p>{{ document_builder_description }}</p>
+        </div>
         <div class="agreement-builder__header-actions">
+            <span class="db-pill" data-builder-activation data-state="inactive">Nieaktywny</span>
+            <span class="agreement-builder__status" data-agreement-builder-status data-state="saved" role="status">Gotowy</span>
+            <button type="button" class="builder-button builder-button--secondary" data-builder-save-retry hidden>Ponów zapis</button>
+            <button type="button" class="builder-button builder-button--primary" data-builder-save="draft" title="Zapisz wersję roboczą (Ctrl+S)" {% if builder_readonly %}disabled{% endif %}>Zapisz</button>
+            <button type="button" class="builder-button builder-button--success" data-builder-save="activate" {% if builder_readonly %}disabled{% endif %}>Aktywuj</button>
+            <div class="db-menu" data-builder-menu>
+                <button type="button" class="builder-button builder-button--secondary" data-builder-menu-toggle aria-haspopup="true" aria-expanded="false">Więcej {{ svg('M6 9l6 6 6-6') }}</button>
+                <div class="db-menu__list" data-builder-menu-list hidden>
+                    <button type="button" class="db-menu__item" data-builder-download-pdf>Pobierz przykładowy PDF</button>
+                    <button type="button" class="db-menu__item" data-builder-action="shortcuts">Skróty klawiaturowe</button>
+                    {% if document_docx_metadata|default({}) and document_builder_type != 'document' and not builder_readonly %}<button type="submit" class="db-menu__item" formaction="{{ document_builder_import_url }}" formmethod="post" formnovalidate>Importuj treść z szablonu Word</button>{% endif %}
+                    {% if document_builder_type == 'document' and not builder_readonly %}<div class="db-menu__form" data-builder-menu-keep><label><span>Szablon Word (.docx)</span><input type="file" name="custom_docx_template" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"></label><button type="submit" class="builder-button builder-button--secondary" formaction="{{ document_builder_docx_url }}" formmethod="post" formnovalidate>Wgraj DOCX</button></div>{% endif %}
+                </div>
+            </div>
             {% if document_builder_standalone|default(false) %}<button class="theme-toggle" type="button" data-theme-toggle aria-label="Włącz ciemny motyw" title="Włącz ciemny motyw" aria-pressed="false"><span class="theme-toggle__track" aria-hidden="true"><span class="theme-toggle__sun">☀</span><span class="theme-toggle__moon">☾</span><span class="theme-toggle__thumb"></span></span></button>{% endif %}
-            <span class="agreement-builder__status" data-agreement-builder-status role="status">Gotowy</span>
-            <button type="button" class="builder-button builder-button--primary" data-builder-save="draft">Zapisz</button>
-            <button type="button" class="builder-button builder-button--success" data-builder-save="activate">Aktywuj</button>
             <button type="button" class="builder-button builder-button--secondary" data-builder-close>Zamknij kreator</button>
         </div>
     </header>
 
-    <div class="agreement-builder__errors" data-builder-draft-choice role="status" hidden>
-        <strong>Znaleziono niezapisany szkic.</strong>
-        <button type="button" class="builder-button builder-button--primary builder-button--compact" data-builder-draft-restore>Przywróć szkic</button>
-        <button type="button" class="builder-button builder-button--secondary builder-button--compact" data-builder-draft-discard>Użyj zapisanej wersji</button>
+    <div class="db-notices">
+        {% if builder_readonly %}<p class="db-banner" role="status">Formularz nie ma wersji roboczej, więc dokument jest tylko do odczytu. Aby go zmienić, utwórz wersję roboczą formularza.</p>{% endif %}
+        <div class="db-banner" data-builder-draft-choice role="status" hidden>
+            <span>Na tym urządzeniu pozostał szkic z poprzedniej wersji edytora, nowszy niż zapisany dokument.</span>
+            <button type="button" class="builder-button builder-button--primary builder-button--compact" data-builder-draft-restore>Przywróć szkic</button>
+            <button type="button" class="builder-button builder-button--secondary builder-button--compact" data-builder-draft-discard>Użyj zapisanej wersji</button>
+        </div>
+        <div class="db-banner db-banner--danger" data-builder-conflict role="alert" hidden>
+            <span>Dokument zapisano w międzyczasie w innym oknie lub przez inną osobę. Twoje zmiany są nadal w edytorze, ale nie zostały zapisane.</span>
+            <button type="button" class="builder-button builder-button--secondary builder-button--compact" data-builder-conflict-reload>Odrzuć moje i wczytaj aktualną</button>
+            <button type="button" class="builder-button builder-button--danger builder-button--compact" data-builder-conflict-overwrite>Zastąp moją wersją</button>
+        </div>
     </div>
 
-    <div class="agreement-builder__toolbar" role="toolbar" aria-label="Narzędzia kreatora dokumentu">
-        <div class="agreement-builder__toolbar-group">
-            <div class="agreement-builder__toolset" aria-label="Historia"><button type="button" class="builder-button builder-button--secondary" title="Cofnij" data-builder-action="undo">↶ <span>Cofnij</span></button><button type="button" class="builder-button builder-button--secondary" title="Ponów" data-builder-action="redo">↷ <span>Ponów</span></button></div>
-            <div class="agreement-builder__toolset" aria-label="Bloki tekstowe"><button type="button" class="builder-button builder-button--secondary" data-builder-add="heading">Nagłówek</button><button type="button" class="builder-button builder-button--secondary" data-builder-add="paragraph">Akapit</button></div>
-            <div class="agreement-builder__toolset" aria-label="Styl zaznaczonego tekstu">
-                <button type="button" class="builder-button builder-button--icon" data-builder-format="bold" aria-label="Pogrub zaznaczony tekst" title="Pogrub zaznaczony tekst" aria-pressed="false"><strong>B</strong></button><button type="button" class="builder-button builder-button--icon" data-builder-format="italic" aria-label="Ustaw kursywę zaznaczonego tekstu" title="Kursywa zaznaczonego tekstu" aria-pressed="false"><em>I</em></button><button type="button" class="builder-button builder-button--icon" data-builder-format="underline" aria-label="Podkreśl zaznaczony tekst" title="Podkreślenie zaznaczonego tekstu" aria-pressed="false"><u>U</u></button>
+    <div class="agreement-builder__toolbar" role="group" aria-label="Narzędzia kreatora dokumentu">
+        <div class="agreement-builder__toolset" role="group" aria-label="Historia">
+            {{ iconbutton('data-builder-action="undo" disabled', 'Cofnij', 'M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3', 'Cofnij (Ctrl+Z)') }}
+            {{ iconbutton('data-builder-action="redo" disabled', 'Ponów', 'M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3', 'Ponów (Ctrl+Y)') }}
+        </div>
+        <div class="agreement-builder__toolset" role="group" aria-label="Formatowanie">
+            <select class="db-style-select" data-builder-style aria-label="Styl akapitu" title="Styl akapitu" disabled>
+                <option value="" hidden>Styl akapitu</option>
+                <option value="paragraph">Akapit</option>
+                <option value="heading:1">Nagłówek 1</option>
+                <option value="heading:2">Nagłówek 2</option>
+                <option value="heading:3">Nagłówek 3</option>
+                {% if 'statement' in extra_types %}<option value="statement">Oświadczenie</option>{% endif %}
+                <option value="ordered_list">Lista numerowana</option>
+                <option value="bullet_list">Lista punktowana</option>
+            </select>
+            <button type="button" class="builder-button builder-button--icon" data-builder-format="bold" aria-label="Pogrubienie" title="Pogrubienie (Ctrl+B)" aria-pressed="false" disabled><strong>B</strong></button>
+            <button type="button" class="builder-button builder-button--icon" data-builder-format="italic" aria-label="Kursywa" title="Kursywa (Ctrl+I)" aria-pressed="false" disabled><em>I</em></button>
+            <button type="button" class="builder-button builder-button--icon" data-builder-format="underline" aria-label="Podkreślenie" title="Podkreślenie (Ctrl+U)" aria-pressed="false" disabled><u>U</u></button>
+            <select class="db-style-select db-style-select--short" data-builder-size aria-label="Rozmiar czcionki" title="Rozmiar czcionki (pt)" disabled>
+                <option value="">Rozmiar</option>
+                <option value="mixed" hidden>Różne</option>
+                {% for size in [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28] %}<option value="{{ size }}">{{ size }} pt</option>{% endfor %}
+            </select>
+            <select class="db-style-select db-style-select--short" data-builder-color aria-label="Kolor tekstu" title="Kolor tekstu" disabled>
+                <option value="">Kolor</option>
+                <option value="mixed" hidden>Różne</option>
+                {% for value, label in [('black', 'Czarny'), ('gray', 'Szary'), ('navy', 'Granatowy'), ('blue', 'Niebieski'), ('green', 'Zielony'), ('red', 'Czerwony')] %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+            </select>
+            <div class="db-menu" data-builder-menu>
+                <button type="button" class="builder-button builder-button--secondary" data-builder-menu-toggle aria-haspopup="true" aria-expanded="false" aria-label="Więcej formatowania" title="Więcej formatowania">Format {{ svg('M6 9l6 6 6-6') }}</button>
+                <div class="db-menu__list" data-builder-menu-list hidden>
+                    <button type="button" class="db-menu__item" data-builder-format="strike" aria-pressed="false" disabled>Przekreślenie</button>
+                    <button type="button" class="db-menu__item" data-builder-script="super" aria-pressed="false" disabled>Indeks górny</button>
+                    <button type="button" class="db-menu__item" data-builder-script="sub" aria-pressed="false" disabled>Indeks dolny</button>
+                    <button type="button" class="db-menu__item" data-builder-clear-format disabled>Wyczyść formatowanie tekstu</button>
+                </div>
             </div>
-            <div class="agreement-builder__toolset" aria-label="Wyrównanie bloku"><button type="button" class="builder-button builder-button--secondary" data-builder-align="left" aria-pressed="false">Do lewej</button><button type="button" class="builder-button builder-button--secondary" data-builder-align="center" aria-pressed="false">Wyśrodkuj</button><button type="button" class="builder-button builder-button--secondary" data-builder-align="right" aria-pressed="false">Do prawej</button><button type="button" class="builder-button builder-button--secondary" data-builder-align="justify" aria-pressed="false">Wyjustuj</button></div>
-            <div class="agreement-builder__toolset" aria-label="Listy"><button type="button" class="builder-button builder-button--secondary" data-builder-add="ordered_list">Lista numerowana</button><button type="button" class="builder-button builder-button--secondary" data-builder-add="bullet_list">Lista punktowana</button><button type="button" class="builder-button builder-button--icon" data-builder-list-level="decrease" aria-label="Zmniejsz poziom punktu listy" title="Zmniejsz poziom (Shift+Tab)">←</button><button type="button" class="builder-button builder-button--icon" data-builder-list-level="increase" aria-label="Zwiększ poziom punktu listy" title="Zwiększ poziom (Tab)">→</button></div>
-            <div class="agreement-builder__toolset" aria-label="Komponenty"><button type="button" class="builder-button builder-button--secondary" data-builder-add="table">Tabela</button><button type="button" class="builder-button builder-button--secondary" data-builder-add="dotted_fields">Linie kropkowane</button>{% if document_builder_type == 'agreement' %}<button type="button" class="builder-button builder-button--secondary" data-builder-add="agreement_section">Paragraf §</button>{% elif document_builder_type == 'declaration' %}<button type="button" class="builder-button builder-button--secondary" data-builder-add="criteria_table">Tabela kryteriów</button>{% endif %}<button type="button" class="builder-button builder-button--secondary" data-builder-action="variables">Zmienna</button><button type="button" class="builder-button builder-button--secondary" data-builder-add="page_break">Podział strony</button></div>
         </div>
-        <div class="agreement-builder__toolbar-group agreement-builder__toolbar-group--views">
-            <button type="button" class="builder-button builder-button--secondary is-active" data-builder-view-mode="split" aria-pressed="true">Widok podzielony</button><button type="button" class="builder-button builder-button--secondary" data-builder-view-mode="editor" aria-pressed="false">Tryb edycji</button><button type="button" class="builder-button builder-button--secondary" data-builder-view-mode="preview" aria-pressed="false">Tryb podglądu</button><button type="button" class="builder-button builder-button--secondary" data-builder-variables-toggle aria-pressed="true">Zmienne</button><button type="button" class="builder-button builder-button--secondary" data-builder-size-mode="editor-wide" aria-pressed="false">Edytor szerzej</button><button type="button" class="builder-button builder-button--secondary" data-builder-size-mode="preview-wide" aria-pressed="false">Podgląd szerzej</button>
+        <div class="agreement-builder__toolset" role="group" aria-label="Wyrównanie">
+            {{ iconbutton('data-builder-align="left" aria-pressed="false" disabled', 'Wyrównaj do lewej', 'M4 6h16M4 10h10M4 14h16M4 18h10') }}
+            {{ iconbutton('data-builder-align="center" aria-pressed="false" disabled', 'Wyśrodkuj', 'M4 6h16M7 10h10M4 14h16M7 18h10') }}
+            {{ iconbutton('data-builder-align="right" aria-pressed="false" disabled', 'Wyrównaj do prawej', 'M4 6h16M10 10h10M4 14h16M10 18h10') }}
+            {{ iconbutton('data-builder-align="justify" aria-pressed="false" disabled', 'Wyjustuj', 'M4 6h16M4 10h16M4 14h16M4 18h16') }}
         </div>
-        <div class="agreement-builder__toolbar-group agreement-builder__toolbar-group--preview">
-            <label><span>Dane</span><select data-builder-preview-data><option value="">Przykładowe dane</option>{% for submission in document_builder_submissions|default([]) %}<option value="{{ submission.submission_id }}">{{ submission.label }}</option>{% endfor %}</select></label>
-            {% if document_builder_type == 'agreement' %}<label data-builder-preview-training-field hidden><span>Szkolenie</span><select data-builder-preview-training><option value="">Wybierz szkolenie</option></select></label>{% endif %}
-            <button type="button" class="builder-button builder-button--secondary" data-builder-preview-now>Podgląd</button><button type="button" class="builder-button builder-button--secondary" data-builder-download-pdf>Pobierz PDF</button><button type="button" class="builder-button builder-button--primary" data-builder-save="draft">Zapisz</button>
-            <span class="agreement-builder__zoom"><button type="button" class="builder-button builder-button--icon" data-builder-zoom="out" aria-label="Pomniejsz podgląd">−</button><output data-builder-zoom-value>80%</output><button type="button" class="builder-button builder-button--icon" data-builder-zoom="in" aria-label="Powiększ podgląd">+</button><button type="button" class="builder-button builder-button--secondary" data-builder-zoom="fit" aria-pressed="false">Dopasuj szerokość</button><button type="button" class="builder-button builder-button--secondary" data-builder-zoom="100">100%</button></span>
-            {% if document_builder_type == 'document' %}<label><span>Szablon DOCX</span><input type="file" name="custom_docx_template" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"></label><button type="submit" class="builder-button builder-button--secondary" formaction="{{ document_builder_docx_url }}" formmethod="post" formnovalidate>Wgraj DOCX</button>{% endif %}
-            {% if document_docx_metadata|default({}) and document_builder_type != 'document' %}<button type="submit" class="builder-button builder-button--secondary" formaction="{{ document_builder_import_url }}" formmethod="post" formnovalidate>Importuj Word</button>{% endif %}
+        <div class="agreement-builder__toolset" role="group" aria-label="Poziom punktu listy">
+            {{ iconbutton('data-builder-list-level="decrease" disabled', 'Zmniejsz wcięcie punktu', 'M4 5h16M11 10h9M11 14h9M4 19h16M7 9l-3 3 3 3', 'Zmniejsz wcięcie punktu (Shift+Tab)') }}
+            {{ iconbutton('data-builder-list-level="increase" disabled', 'Zwiększ wcięcie punktu', 'M4 5h16M11 10h9M11 14h9M4 19h16M4 9l3 3-3 3', 'Zwiększ wcięcie punktu (Tab)') }}
+        </div>
+        {% if not builder_readonly %}
+        <div class="agreement-builder__toolset" role="group" aria-label="Wstawianie">
+            <button type="button" class="builder-button builder-button--secondary" data-builder-add="paragraph" title="Wstaw akapit poniżej aktywnego bloku">{{ svg('M12 5v14M5 12h14') }} Akapit</button>
+            {{ iconbutton('data-builder-add="ordered_list"', 'Wstaw listę numerowaną', 'M10 6h10M10 12h10M10 18h10M4 4l1.5-.5V8M4 13a1 1 0 1 1 2 0c0 1-2 2-2 3h2') }}
+            {{ iconbutton('data-builder-add="bullet_list"', 'Wstaw listę punktowaną', 'M10 6h10M10 12h10M10 18h10M5 6h.01M5 12h.01M5 18h.01') }}
+            {{ iconbutton('data-builder-add="table"', 'Wstaw tabelę', 'M4 5h16v14H4zM4 10h16M4 14.5h16M12 5v14') }}
+            <button type="button" class="builder-button builder-button--secondary" data-builder-action="variables" title="Przejdź do biblioteki zmiennych">Zmienna</button>
+            <div class="db-menu" data-builder-menu>
+                <button type="button" class="builder-button builder-button--secondary" data-builder-menu-toggle aria-haspopup="true" aria-expanded="false">Wstaw {{ svg('M6 9l6 6 6-6') }}</button>
+                <div class="db-menu__list" data-builder-menu-list hidden>
+                    <strong class="db-menu__title">Tekst</strong>
+                    {{ addbutton('heading') }}
+                    {% if 'agreement_section' in extra_types %}{{ addbutton('agreement_section') }}{% endif %}
+                    {% if 'statement' in extra_types %}{{ addbutton('statement') }}{% endif %}
+                    <strong class="db-menu__title">Układ i podpisy</strong>
+                    <button type="button" class="db-menu__item" data-builder-add="dotted_fields">Linie kropkowane</button>
+                    {{ addbutton('signatures') }}
+                    {% if 'participant_signature' in extra_types %}{{ addbutton('participant_signature') }}{% endif %}
+                    {{ addbutton('page_break') }}
+                    {{ addbutton('divider') }}
+                    <strong class="db-menu__title">Dane z systemu</strong>
+                    {% for type in ['participant_data', 'project_info'] + extra_types if type not in ['agreement_section', 'statement', 'participant_signature'] %}{{ addbutton(type) }}{% endfor %}
+                </div>
+            </div>
+        </div>
+        {% endif %}
+        <div class="agreement-builder__toolset db-toolset--view" role="group" aria-label="Widok">
+            <button type="button" class="builder-button builder-button--secondary" data-builder-view-mode="editor" aria-pressed="false">Edycja</button>
+            <button type="button" class="builder-button builder-button--secondary" data-builder-view-mode="split" aria-pressed="true">Podzielony</button>
+            <button type="button" class="builder-button builder-button--secondary" data-builder-view-mode="preview" aria-pressed="false">Podgląd</button>
+            {{ iconbutton('data-builder-size-mode="editor-wide" aria-pressed="false"', 'Szerszy edytor', 'M3 5h18v14H3zM15 5v14') }}
+            {{ iconbutton('data-builder-size-mode="preview-wide" aria-pressed="false"', 'Szerszy podgląd', 'M3 5h18v14H3zM9 5v14') }}
+        </div>
+        <div class="agreement-builder__toolset" role="group" aria-label="Panele">
+            <button type="button" class="builder-button builder-button--secondary" data-builder-panel-toggle="structure" aria-pressed="false">Struktura</button>
+            <button type="button" class="builder-button builder-button--secondary" data-builder-panel-toggle="properties" aria-pressed="true">Właściwości</button>
+            <button type="button" class="builder-button builder-button--secondary" data-builder-variables-toggle aria-pressed="true">Zmienne</button>
+            {{ iconbutton('data-builder-action="find"', 'Znajdź i zamień', 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4', 'Znajdź i zamień (Ctrl+F)') }}
+            {{ iconbutton('data-builder-action="fullscreen"', 'Pełny ekran', 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5') }}
         </div>
     </div>
 
     <div class="agreement-builder__workspace">
-        <section class="agreement-builder__editor-pane agreement-builder__editor" data-builder-editor-pane aria-hidden="false">
-            <div class="agreement-builder__pane-title builder-panel__header"><strong>Edytor</strong><small>Edytuj treść, kolejność i proste warunki.</small></div>
-            <div class="agreement-builder__blocks" data-agreement-builder-blocks aria-label="Bloki dokumentu"></div>
-            <div class="agreement-builder__insert-menu" aria-label="Gotowe komponenty"><strong>Wstaw gotowy blok</strong><button type="button" class="builder-button builder-button--secondary" data-builder-add="participant_data">Dane uczestnika</button>{% if document_builder_type == 'agreement' %}<button type="button" class="builder-button builder-button--secondary" data-builder-add="training_table">Tabela wybranych szkoleń</button><button type="button" class="builder-button builder-button--secondary" data-builder-add="signatures">Sekcja podpisów</button>{% elif document_builder_type == 'declaration' %}<button type="button" class="builder-button builder-button--secondary" data-builder-add="criteria_table">Tabela kryteriów kwalifikacyjnych</button><button type="button" class="builder-button builder-button--secondary" data-builder-add="form_field">Pole formularza</button><button type="button" class="builder-button builder-button--secondary" data-builder-add="participant_address">Adres uczestnika</button><button type="button" class="builder-button builder-button--secondary" data-builder-add="participant_contact">Dane kontaktowe</button><button type="button" class="builder-button builder-button--secondary" data-builder-add="statement">Oświadczenie</button><button type="button" class="builder-button builder-button--secondary" data-builder-add="participant_signature">Podpis uczestnika</button>{% else %}<button type="button" class="builder-button builder-button--secondary" data-builder-add="signatures">Sekcja podpisów</button><button type="button" class="builder-button builder-button--secondary" data-builder-add="page_break">Podział strony</button>{% endif %}<button type="button" class="builder-button builder-button--secondary" data-builder-add="project_info">Informacje o projekcie</button></div>
+        <nav class="db-structure" data-builder-structure-pane aria-label="Struktura dokumentu" hidden>
+            <div class="agreement-builder__pane-title builder-panel__header"><h2>Struktura</h2></div>
+            <input type="search" data-builder-structure-search aria-label="Szukaj w strukturze" placeholder="Szukaj bloku…">
+            <ol class="db-tree" data-builder-structure aria-label="Bloki dokumentu"></ol>
+            <p class="db-hint" data-builder-structure-empty hidden></p>
+            <div class="db-splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Szerokość panelu struktury" data-builder-splitter="structure"></div>
+        </nav>
+
+        <section class="agreement-builder__editor-pane agreement-builder__editor" data-builder-editor-pane aria-hidden="false" aria-label="Treść dokumentu">
+            <div class="agreement-builder__pane-title builder-panel__header">
+                <h2 title="Układ przybliżony. Dokładne łamanie stron pokazuje PDF.">Edycja</h2>
+                <div class="agreement-builder__zoom" role="group" aria-label="Powiększenie edytora">
+                    <button type="button" class="builder-button builder-button--icon builder-button--compact" data-builder-editor-zoom="out" aria-label="Pomniejsz edytor" title="Pomniejsz edytor">−</button>
+                    <output data-builder-editor-zoom-value>100%</output>
+                    <button type="button" class="builder-button builder-button--icon builder-button--compact" data-builder-editor-zoom="in" aria-label="Powiększ edytor" title="Powiększ edytor">+</button>
+                    <button type="button" class="builder-button builder-button--secondary builder-button--compact" data-builder-editor-zoom="width" aria-pressed="true">Szerokość</button>
+                    <button type="button" class="builder-button builder-button--secondary builder-button--compact" data-builder-editor-zoom="page" aria-pressed="false">Cała strona</button>
+                </div>
+            </div>
+            <div class="db-find" data-builder-find role="search" aria-label="Znajdź i zamień" hidden>
+                <input type="text" data-builder-find-query aria-label="Szukany tekst" placeholder="Znajdź">
+                <output data-builder-find-count aria-live="polite"></output>
+                <button type="button" class="builder-button builder-button--icon builder-button--compact" data-builder-find-action="previous" aria-label="Poprzedni wynik" title="Poprzedni (Shift+Enter)">↑</button>
+                <button type="button" class="builder-button builder-button--icon builder-button--compact" data-builder-find-action="next" aria-label="Następny wynik" title="Następny (Enter)">↓</button>
+                <input type="text" data-builder-find-replacement aria-label="Tekst zastępujący" placeholder="Zamień na">
+                <button type="button" class="builder-button builder-button--secondary builder-button--compact" data-builder-find-action="replace">Zamień</button>
+                <button type="button" class="builder-button builder-button--secondary builder-button--compact" data-builder-find-action="replace-all">Zamień wszystkie</button>
+                <button type="button" class="builder-button builder-button--icon builder-button--compact" data-builder-find-close aria-label="Zamknij wyszukiwanie" title="Zamknij (Esc)">×</button>
+            </div>
+            <div class="db-canvas">
+                <div class="db-paper" data-builder-paper lang="pl">
+                    <div class="agreement-builder__blocks" data-agreement-builder-blocks></div>
+                    <p class="db-empty" data-builder-empty hidden>Dokument jest pusty. Dodaj pierwszy akapit przyciskiem „Akapit” lub wybierz blok z menu „Wstaw”.</p>
+                </div>
+            </div>
         </section>
-        <section class="agreement-builder__preview-pane agreement-builder__preview" data-builder-preview-pane aria-hidden="false">
-            <div class="agreement-builder__pane-title builder-panel__header"><strong>Podgląd A4</strong><small>LIVE, bez skutków biznesowych.</small></div>
-            <div class="agreement-preview-viewport" data-builder-preview-viewport><div class="agreement-builder__preview-state" data-agreement-builder-preview-state role="status">Generowanie podglądu…</div><div class="agreement-preview-canvas" data-builder-preview-canvas hidden><div class="agreement-preview-page agreement-builder__a4" data-agreement-builder-preview-page><iframe title="Podgląd LIVE kreatora dokumentu" data-agreement-builder-preview></iframe></div></div></div>
+
+        <section class="agreement-builder__preview-pane agreement-builder__preview" data-builder-preview-pane aria-hidden="false" aria-label="Podgląd dokumentu">
+            <div class="agreement-builder__pane-title builder-panel__header">
+                <h2>Podgląd</h2>
+                <span class="db-pill" data-builder-preview-source data-source="example">Dane przykładowe</span>
+                <label class="db-preview-data"><span class="db-sr-only">Dane w podglądzie</span><select data-builder-preview-data><option value="">Przykładowe dane</option>{% for submission in document_builder_submissions|default([]) %}<option value="{{ submission.submission_id }}">{{ submission.label }}</option>{% endfor %}</select></label>
+                {% if document_builder_type == 'agreement' %}<label class="db-preview-data" data-builder-preview-training-field hidden><span class="db-sr-only">Szkolenie</span><select data-builder-preview-training><option value="">Wybierz szkolenie</option></select></label>{% endif %}
+                <button type="button" class="builder-button builder-button--secondary builder-button--compact" data-builder-preview-now>Odśwież</button>
+                <div class="agreement-builder__zoom" role="group" aria-label="Powiększenie podglądu">
+                    <button type="button" class="builder-button builder-button--icon builder-button--compact" data-builder-zoom="out" aria-label="Pomniejsz podgląd" title="Pomniejsz podgląd">−</button>
+                    <output data-builder-zoom-value>80%</output>
+                    <button type="button" class="builder-button builder-button--icon builder-button--compact" data-builder-zoom="in" aria-label="Powiększ podgląd" title="Powiększ podgląd">+</button>
+                    <button type="button" class="builder-button builder-button--secondary builder-button--compact" data-builder-zoom="fit" aria-pressed="false" aria-label="Dopasuj szerokość podglądu" title="Dopasuj szerokość">Szerokość</button>
+                    <button type="button" class="builder-button builder-button--secondary builder-button--compact" data-builder-zoom="100">100%</button>
+                </div>
+            </div>
+            <div class="agreement-builder__preview-state" data-agreement-builder-preview-state role="status">Generowanie podglądu…</div>
+            <div class="agreement-preview-viewport" data-builder-preview-viewport tabindex="0" role="region" aria-label="Strona podglądu">
+                <div class="agreement-preview-canvas" data-builder-preview-canvas hidden><div class="agreement-preview-page agreement-builder__a4" data-agreement-builder-preview-page><iframe title="Podgląd dokumentu z serwera" sandbox="allow-same-origin" data-agreement-builder-preview></iframe></div></div>
+            </div>
         </section>
-        <aside class="agreement-builder__variables" data-agreement-builder-variable-panel aria-hidden="false">
-            <div class="agreement-builder__pane-title builder-panel__header"><strong>Zmienne</strong><small>Kliknij albo przeciągnij.</small></div>
-            <label><span>Szukaj zmiennej…</span><input type="search" data-builder-variable-search placeholder="Nazwa, etykieta lub opis"></label>
-            <div data-builder-recent-variables hidden><strong>Ostatnio używane</strong><div data-builder-recent-list></div></div>
-            {% set insertable_builder_variables = (document_builder_variables|default([]))|rejectattr('type', 'equalto', 'criterion')|list %}
-            <div class="agreement-builder__variable-list">
-    {% for category, variables in insertable_builder_variables|groupby('category') %}
-        <details open data-builder-variable-category>
-            <summary>{{ category }}</summary>
 
-            {% for variable in variables %}
-                <article
-                    class="agreement-builder__variable{% if variable.type == 'repeatable_group' %} agreement-builder__variable--repeatable{% endif %}"
-                    draggable="true"
-                    data-builder-variable="{{ variable.name }}"
-                    data-builder-variable-search-text="{{ (variable.name ~ ' ' ~ variable.label ~ ' ' ~ variable.description)|lower }}"
-                >
-                    {% if variable.type == 'repeatable_group' %}
-                        <span class="admin-badge">
-                            ⟳ Grupa powtarzalna
-                        </span>
-                    {% endif %}
-
-                    <strong>{{ variable.label }}</strong>
-
-                    <code>{{ variable.placeholder }}</code>
-
-                    <small>{{ variable.description }}</small>
-
-                    <span>
-                        Przykład: {{ variable.example }}
-                    </span>
-
-                    <div>
-                        <button
-                            type="button"
-                            class="builder-button builder-button--secondary builder-button--compact"
-                            data-builder-insert-variable="{{ variable.name }}"
-                        >
-                            {% if variable.type == 'repeatable_group' %}
-                                Wstaw grupę
-                            {% else %}
-                                Wstaw
-                            {% endif %}
-                        </button>
-
-                        <button
-                            type="button"
-                            class="builder-button builder-button--secondary builder-button--compact"
-                            data-builder-copy-variable="{{ variable.name }}"
-                        >
-                            Kopiuj
-                        </button>
-                    </div>
-                </article>
-            {% endfor %}
-        </details>
-    {% endfor %}
-</div>
+        <aside class="db-side" data-builder-side-pane aria-label="Właściwości i zmienne">
+            <div class="db-splitter db-splitter--start" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Szerokość panelu bocznego" data-builder-splitter="side"></div>
+            <section class="db-properties" data-builder-properties-pane aria-label="Właściwości bloku">
+                <div class="agreement-builder__pane-title builder-panel__header"><h2>Właściwości</h2></div>
+                <div class="db-props" data-builder-properties></div>
+            </section>
+            <section class="agreement-builder__variables" data-agreement-builder-variable-panel aria-hidden="false" aria-label="Biblioteka zmiennych">
+                <div class="agreement-builder__pane-title builder-panel__header">
+                    <h2>Zmienne</h2>
+                    <button type="button" class="builder-button builder-button--secondary builder-button--compact" data-builder-technical-toggle aria-pressed="false" title="Pokaż w dokumencie nazwy techniczne zamiast opisów">Nazwy techniczne</button>
+                </div>
+                <label class="db-variable-search"><span class="db-sr-only">Szukaj zmiennej…</span><input type="search" data-builder-variable-search placeholder="Szukaj zmiennej…"></label>
+                <div class="db-chips" data-builder-favourite-variables hidden><strong>Ulubione</strong><div data-builder-variable-chips></div></div>
+                <div class="db-chips" data-builder-recent-variables hidden><strong>Ostatnio używane</strong><div data-builder-variable-chips></div></div>
+                {% set insertable_builder_variables = (document_builder_variables|default([]))|rejectattr('type', 'equalto', 'criterion')|list %}
+                <div class="agreement-builder__variable-list">
+                    {% for category, variables in insertable_builder_variables|groupby('category') %}
+                    <details open data-builder-variable-category>
+                        <summary>{{ category }}</summary>
+                        {% for variable in variables %}
+                        <article class="agreement-builder__variable{% if variable.type == 'repeatable_group' %} agreement-builder__variable--repeatable{% endif %}" draggable="true" data-builder-variable="{{ variable.name }}" data-builder-variable-search-text="{{ (variable.name ~ ' ' ~ variable.label ~ ' ' ~ variable.description)|lower }}" title="{{ variable.description }}">
+                            <div class="db-variable__text">
+                                <strong>{{ variable.label }}</strong>
+                                <small>{% if variable.type == 'repeatable_group' %}Grupa powtarzalna · {% endif %}np. {{ variable.example }}</small>
+                                <code>{{ variable.placeholder }}</code>
+                            </div>
+                            <div class="db-variable__actions">
+                                <button type="button" class="builder-button builder-button--secondary builder-button--compact" data-builder-insert-variable="{{ variable.name }}" aria-label="Wstaw: {{ variable.label }}" {% if builder_readonly %}disabled{% endif %}>Wstaw</button>
+                                <button type="button" class="builder-button builder-button--icon builder-button--compact" data-builder-copy-variable="{{ variable.name }}" aria-label="Kopiuj nazwę techniczną: {{ variable.label }}" title="Kopiuj nazwę techniczną">{{ svg('M8 8h12v12H8zM4 16V4h12') }}</button>
+                                <button type="button" class="builder-button builder-button--icon builder-button--compact db-star" data-builder-favourite-variable="{{ variable.name }}" aria-pressed="false" aria-label="Ulubiona: {{ variable.label }}" title="Dodaj do ulubionych"></button>
+                            </div>
+                        </article>
+                        {% endfor %}
+                    </details>
+                    {% endfor %}
+                </div>
+                <p class="db-hint" data-builder-variable-empty hidden>Nie znaleziono zmiennych dostępnych dla tego dokumentu.</p>
+            </section>
         </aside>
     </div>
 
-    <footer class="agreement-builder__footer"><div class="agreement-builder__errors" data-agreement-builder-errors hidden></div><span>Podgląd używa wspólnego renderera Jinja, CSS dokumentów i generatora PDF.</span>{% if document_builder_can_show_html|default(false) %}<details class="agreement-builder__html-preview"><summary>Pokaż wygenerowany HTML</summary><textarea rows="10" readonly data-agreement-builder-html></textarea></details>{% endif %}</footer>
-    <dialog class="admin-modal agreement-builder-close-dialog" data-builder-close-dialog data-admin-modal role="dialog" aria-modal="true" aria-labelledby="document-builder-close-title"><h2 id="document-builder-close-title">Masz niezapisane zmiany.</h2><p>Co chcesz zrobić przed zamknięciem kreatora?</p><div><button type="button" class="builder-button builder-button--primary" data-builder-close-save>Zapisz i zamknij</button><button type="button" class="builder-button builder-button--danger" data-builder-close-discard>Zamknij bez zapisywania</button><button type="button" class="builder-button builder-button--secondary" data-builder-close-cancel>Anuluj</button></div></dialog>
+    <footer class="agreement-builder__footer">
+        <div class="agreement-builder__errors db-problems" id="document-builder-problems" data-agreement-builder-errors role="region" aria-label="Problemy w dokumencie" hidden></div>
+        <span data-builder-counts></span>
+        <button type="button" class="db-status-button" data-builder-problems-toggle aria-expanded="false" aria-controls="document-builder-problems" disabled>Brak problemów</button>
+        <span data-builder-preview-freshness></span>
+        <span data-builder-last-saved>{% if document_builder_updated_at|default('') %}Ostatni zapis: {{ document_builder_updated_at|replace('T', ' ')|truncate(16, true, '', 0) }}{% else %}Dokument nie był jeszcze zapisany{% endif %}</span>
+        {% if document_builder_can_show_html|default(false) %}<details class="agreement-builder__html-preview"><summary>Pokaż wygenerowany HTML</summary><textarea rows="10" readonly aria-label="Wygenerowany HTML" data-agreement-builder-html></textarea></details>{% endif %}
+    </footer>
+    <div class="db-toast" data-builder-toast role="status" hidden></div>
+
+    <dialog class="admin-modal agreement-builder-close-dialog" data-builder-close-dialog data-admin-modal aria-labelledby="document-builder-close-title"><h2 id="document-builder-close-title">Masz niezapisane zmiany.</h2><p>Co chcesz zrobić przed zamknięciem kreatora?</p><div><button type="button" class="builder-button builder-button--primary" data-builder-close-save>Zapisz i zamknij</button><button type="button" class="builder-button builder-button--danger" data-builder-close-discard>Zamknij bez zapisywania</button><button type="button" class="builder-button builder-button--secondary" data-builder-close-cancel>Anuluj</button></div></dialog>
+    <dialog class="admin-modal agreement-builder-close-dialog" data-builder-activate-dialog data-admin-modal aria-labelledby="document-builder-activate-title"><h2 id="document-builder-activate-title">Aktywować ten dokument?</h2><p>Bieżąca treść zostanie zapisana i od tej chwili będzie używana do generowania nowych plików. Sam zapis nie aktywuje dokumentu.</p><div><button type="button" class="builder-button builder-button--primary" data-builder-activate-confirm>Zapisz i aktywuj</button><button type="button" class="builder-button builder-button--secondary" data-builder-dialog-close>Anuluj</button></div></dialog>
+    <dialog class="admin-modal agreement-builder-close-dialog" data-builder-renumber-dialog data-admin-modal aria-labelledby="document-builder-renumber-title"><h2 id="document-builder-renumber-title">Ponumerować paragrafy?</h2><p>Paragrafy otrzymają kolejne numery od § 1 w obecnej kolejności. Zmianę można cofnąć.</p><p data-builder-renumber-references hidden></p><div><button type="button" class="builder-button builder-button--primary" data-builder-renumber-confirm>Ponumeruj</button><button type="button" class="builder-button builder-button--secondary" data-builder-dialog-close>Anuluj</button></div></dialog>
+    <dialog class="admin-modal agreement-builder-close-dialog" data-builder-shortcuts-dialog data-admin-modal aria-labelledby="document-builder-shortcuts-title"><h2 id="document-builder-shortcuts-title">Skróty klawiaturowe</h2><p>Na komputerach Mac zamiast Ctrl użyj klawisza Cmd.</p>
+        <dl class="db-shortcuts">
+            {% for keys, text in [('Ctrl+S', 'Zapisz wersję roboczą'), ('Ctrl+Z', 'Cofnij'), ('Ctrl+Y lub Ctrl+Shift+Z', 'Ponów'), ('Ctrl+B, Ctrl+I, Ctrl+U', 'Pogrubienie, kursywa, podkreślenie'), ('Ctrl+F', 'Znajdź i zamień'), ('Shift+kliknięcie lub przeciągnięcie myszą', 'Zaznacz kilka bloków'), ('Ctrl+A dwa razy', 'Zaznacz wszystkie bloki'), ('Esc, potem ↑ ↓ lub Shift+↑ ↓', 'Przejdź między blokami lub rozszerz zaznaczenie'), ('Ctrl+C, Ctrl+X, Ctrl+V', 'Kopiuj, wytnij i wklej zaznaczone bloki'), ('Ctrl+Shift+V', 'Wklej bez formatowania'), ('Enter', 'Nowy akapit lub punkt'), ('Shift+Enter', 'Nowy wiersz w tym samym akapicie'), ('Tab, Shift+Tab', 'Poziom punktu listy lub następna komórka tabeli'), ('Alt+Shift+↑, Alt+Shift+↓', 'Przesuń blok'), ('Esc', 'Wyjdź z pola na poziom bloku; Enter wraca do edycji')] %}<div><dt>{{ keys }}</dt><dd>{{ text }}</dd></div>{% endfor %}
+        </dl><div><button type="button" class="builder-button builder-button--secondary" data-builder-dialog-close>Zamknij</button></div></dialog>
 </section>

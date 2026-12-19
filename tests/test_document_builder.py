@@ -13,16 +13,19 @@ from services.documents.declaration_template_context_service import (
     declaration_criteria_catalog,
     declaration_variable_catalog,
 )
+from services.documents import document_builder_service
 from services.documents.document_builder_service import (
+    builder_activation_state,
     document_builder_block_types,
-    normalize_inline_runs,
     normalize_document_builder_document,
+    normalize_inline_runs,
     render_document_builder_template,
     validate_document_builder_document,
 )
 from services.documents.docx_template_parser import parse_docx_template
 from services.documents.agreement_docx_template_service import AgreementDocxTemplateService
 from testing_support import InMemoryStorage
+from tests.document_builder_assets import document_builder_scripts
 from services.form_config_service import FormConfigService
 
 
@@ -95,7 +98,7 @@ def test_dotted_fields_reject_empty_label_and_leave_older_documents_unchanged():
 def test_dotted_fields_are_available_in_shared_editor_without_submission_fields():
     root = Path(__file__).resolve().parents[1]
     editor = (root / "templates/admin/forms/_document_builder.html").read_text(encoding="utf-8")
-    script = (root / "static/js/agreement_builder.js").read_text(encoding="utf-8")
+    script = document_builder_scripts()
 
     assert 'data-builder-add="dotted_fields"' in editor
     assert 'data-builder-field="left_label"' in script
@@ -547,3 +550,117 @@ def test_custom_docx_uses_existing_parser_and_isolated_template_path():
     # Expected: the template is version scoped and the renderer sees its text.
     assert "/employment_certificate/versions/1-1-2/" in metadata["storage_path"]
     assert "{{ participant_name }}" in service.parse_stored_template(metadata).html
+
+
+def _document(*blocks, document_type="agreement"):
+    return {"version": 1, "document_type": document_type, "blocks": list(blocks)}
+
+
+def _table(**layout):
+    return {"type": "table", "header": True, "rows": [[{"content": "Nazwa"}, {"content": "Kwota"}], [{"content": "A"}, {"content": "1"}]], **layout}
+
+
+def test_table_without_layout_renders_as_before_and_layout_is_opt_in():
+    plain = render_document_builder_template(_document(_table()))
+    assert "colgroup" not in plain and "document-align-" not in plain and "borderless" not in plain
+    styled = render_document_builder_template(_document(_table(column_widths=[30, 10], column_alignments=["left", "right"], borders="none")))
+    assert styled.count("<col ") == 2 and "document-align-right" in styled and "document-table--borderless" in styled
+    stored = normalize_document_builder_document(_document(_table(column_widths=[30, 10])))["blocks"][0]
+    assert sum(stored["column_widths"]) == 100
+    assert normalize_document_builder_document(_document(stored))["blocks"][0] == stored
+    assert "column_widths" not in normalize_document_builder_document(_document(_table()))["blocks"][0]
+
+
+@pytest.mark.parametrize("layout", [
+    {"column_widths": [50]}, {"column_widths": [0, 100]}, {"column_widths": ["1;color:red", 50]}, {"column_widths": "50,50"},
+    {"column_alignments": ["left", 'x" onclick="y']}, {"borders": "javascript:1"},
+])
+def test_table_layout_rejects_unsupported_values(layout):
+    assert validate_document_builder_document(_document(_table())) == []
+    assert validate_document_builder_document(_document(_table(**layout)))
+
+
+@pytest.mark.parametrize("condition", [
+    {"variable": "x }}{{ config", "operator": "not_empty"},
+    {"variable": "x.__class__", "operator": "not_empty"},
+    {"variable": "imie", "operator": "or 1==1"},
+])
+def test_condition_cannot_carry_a_template_expression(condition):
+    block = {"type": "paragraph", "content": "Treść", "condition": condition}
+    assert validate_document_builder_document(_document({**block, "condition": {"variable": "imie", "operator": "not_empty"}}), [{"name": "imie"}]) == []
+    assert validate_document_builder_document(_document(block), [{"name": "imie"}])
+
+
+def test_activation_state_distinguishes_saved_and_active_content():
+    document = _document({"type": "paragraph", "content": "Treść"})
+    changed = _document({"type": "paragraph", "content": "Nowa treść"})
+    assert builder_activation_state("builder", document, document, "agreement") == "active"
+    assert builder_activation_state("builder", document, changed, "agreement") == "outdated"
+    assert builder_activation_state("docx", document, document, "agreement") == "inactive"
+
+
+def _agreement(*blocks):
+    return {"version": 1, "document_type": "agreement", "blocks": list(blocks)}
+
+
+def test_extended_text_formatting_uses_fixed_values_and_leaves_plain_runs_unchanged():
+    plain = normalize_document_builder_document(_agreement({"type": "paragraph", "runs": [{"text": "a"}]}))["blocks"][0]["runs"]
+    assert plain == [{"text": "a", "bold": False, "italic": False, "underline": False}]
+    runs = [
+        {"text": "H", "size": 14, "color": "red", "strike": True, "underline": True},
+        {"text": "2", "script": "sub"},
+        {"text": "x", "size": '14pt;"><script>', "color": ["red"], "script": True},
+    ]
+    document = _agreement({"type": "paragraph", "runs": runs})
+    assert validate_document_builder_document(document) == []
+    rendered = render_document_builder_template(document)
+    assert '<span class="document-text-underline document-text-strike document-text-size-14 document-text-color-red">H</span>' in rendered
+    assert '<sub class="document-text-script">2</sub>x</p>' in rendered
+    css = (Path(__file__).parents[1] / "static/css/document_template.css").read_text(encoding="utf-8")
+    for size in document_builder_service.TEXT_SIZES:
+        assert f".document-text-size-{size} " in css
+    for color in document_builder_service.TEXT_COLORS:
+        assert f".document-text-color-{color} " in css
+
+
+def test_spacing_is_optional_range_checked_and_rendered_for_text_and_lists():
+    document = _agreement(
+        {"type": "paragraph", "format": {"alignment": "left", "line_spacing": 1.5, "first_line_mm": 10}, "runs": [{"text": "a"}]},
+        {"type": "bullet_list", "format": {"alignment": "center", "space_after": 4}, "items": [{"content": "b"}]},
+        {"type": "bullet_list", "items": [{"content": "c"}]},
+        {"type": "divider"},
+    )
+    assert validate_document_builder_document(document) == []
+    rendered = render_document_builder_template(document)
+    assert 'document-spacing" style="line-height: 1.5; text-indent: 10mm">a' in rendered
+    assert 'document-spacing" style="margin-bottom: 4pt">' in rendered
+    assert '<ul class="document-list document-list--bullet"><li' in rendered
+    assert "document-divider" in rendered
+    assert "format" not in normalize_document_builder_document(document)["blocks"][2]
+    for value in (99, "1; color: red", True, float("nan")):
+        document["blocks"][0]["format"]["line_spacing"] = value
+        assert [error.path for error in validate_document_builder_document(document)] == ["blocks.0.format"]
+        assert "line-height" not in render_document_builder_template(document)
+
+
+def test_merged_cells_render_once_and_invalid_spans_are_rejected():
+    def table(*rows, **extra):
+        return _agreement({"type": "table", "rows": [list(row) for row in rows], **extra})
+
+    cell = {"content": "x", "colspan": 2, "rowspan": 2}
+    document = table(["a", "b", "c"], [dict(cell), "", "d"], ["", "", "e"])
+    assert validate_document_builder_document(document) == []
+    rendered = render_document_builder_template(document)
+    assert '<tr><td rowspan="2" colspan="2">x</td><td>d</td></tr><tr><td>e</td></tr>' in rendered
+    invalid = [
+        table(["a", "b"], [{"content": "x", "colspan": 3}, ""]),
+        table(["a", "b"], [{"content": "x", "rowspan": 2}, ""]),
+        table(["a", "b"], [{"content": "x", "colspan": '2" onclick="'}, ""]),
+        table(["a", "b"], [{"content": "x", "colspan": 10**9}, ""]),
+        table(["a", "b"], [dict(cell), {"content": "y", "rowspan": 2}], ["", ""]),
+        table([{"content": "x", "rowspan": 2}, "b"], ["", "c"]),
+    ]
+    for item in invalid:
+        assert [error.path for error in validate_document_builder_document(item)] == ["blocks.0.rows"]
+        assert "span=" not in render_document_builder_template(item)
+    assert validate_document_builder_document(table([{"content": "x", "rowspan": 2}, "b"], ["", "c"], header=False)) == []

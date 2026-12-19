@@ -133,13 +133,18 @@ def normalize_admin_form_definition(form_definition: dict) -> dict:
     return FormConfigService().normalize_form_config(normalized)
 
 
-def validate_admin_form_config(form_definition: dict, *, validate_visual_workflow: bool = True) -> list[str]:
+def validate_admin_form_config(
+    form_definition: dict,
+    *,
+    validate_visual_workflow: bool = True,
+    mail_sending_enabled: bool = True,
+) -> list[str]:
     try:
         validate_form_definition(form_definition)
     except Exception as exc:
         return [str(exc)]
     validator = FormConfigValidator(skip_template_check=True)
-    errors = validator.validate(form_definition)
+    errors = validator.validate(form_definition, mail_sending_enabled=mail_sending_enabled)
     training_field = TrainingCatalogService.get_training_field(form_definition)
     errors.extend(TrainingCatalogService().validate_field(training_field))
     errors.extend(FieldAvailabilityService().validate_config(form_definition))
@@ -151,6 +156,8 @@ def validate_admin_form_config(form_definition: dict, *, validate_visual_workflo
             )
         )
     return list(dict.fromkeys(errors))
+
+UNKNOWN_NOTIFICATION_STEP_MESSAGE = "Wybrano nieznany etap powiadomień o dokumentach."
 
 _WORKFLOW_STEP_REFERENCE_KEYS = {
     "next",
@@ -589,8 +596,12 @@ def build_form_definition_from_admin_form(
     if "logo_width_px" in form_data:
         definition["logo_width_px"] = parse_form_logo_width(form_data.get("logo_width_px"))
     if form_data.get("new_submission_notification_present") == "1":
-        definition["system_mail_disabled"] = form_data.get("system_mail_disabled") == "on"
-    if form_data.get("new_submission_notification_present") == "1":
+        # The editor shows a positive switch; `system_mail_disabled` stays the stored meaning
+        # and is still accepted from clients that post the older field.
+        if form_data.get("system_mail_enabled_present") == "1":
+            definition["system_mail_disabled"] = form_data.get("system_mail_enabled") != "on"
+        else:
+            definition["system_mail_disabled"] = form_data.get("system_mail_disabled") == "on"
         available_steps = {
             str(step.get("id")) for step in (definition.get("workflow") or {}).get("steps") or []
             if isinstance(step, dict) and str(step.get("id") or "").strip()
@@ -598,7 +609,7 @@ def build_form_definition_from_admin_form(
         selected_steps = list(dict.fromkeys(str(step) for step in
             _form_getlist(form_data, "document_notification_steps")))
         if any(step not in available_steps for step in selected_steps):
-            raise ValueError("Wybrano nieznany etap powiadomień o dokumentach.")
+            raise ValueError(UNKNOWN_NOTIFICATION_STEP_MESSAGE)
         definition["new_submission_notification"] = {
             **definition.get("new_submission_notification", {}),
             "enabled": form_data.get("new_submission_notification_enabled") == "on",

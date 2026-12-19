@@ -1,0 +1,59 @@
+{# Powiadomienia zapisane w workflow.email_notifications; edytowane tylko tutaj. #}
+{% set workflow = workflow_builder %}
+{% set notification_definitions = [
+    ('application_accepted', 'Po akceptacji wniosku'), ('application_rejected', 'Po odrzuceniu wniosku'),
+    ('correction_required', 'Po wymaganiu korekty'), ('declaration_uploaded', 'Po wgraniu deklaracji'),
+    ('beneficiary_agreement_confirmed', 'Po podpisaniu umowy przez urząd'), ('beneficiary_agreement_rejected', 'Po skierowaniu umowy do poprawy')
+] %}
+{% set available_mail_templates = form.mail_templates|selectattr('is_active')|list %}
+{% set mail_events = namespace(rows=notification_definitions, ids=notification_definitions|map(attribute=0)|list) %}
+{% for notification in workflow.get('email_notifications', []) %}
+    {% if notification.get('id') and notification.id not in mail_events.ids %}
+        {% set mail_events.rows = mail_events.rows + [(notification.id, notification.get('label') or notification.id)] %}
+        {% set mail_events.ids = mail_events.ids + [notification.id] %}
+    {% endif %}
+{% endfor %}
+{% for mail_template in available_mail_templates %}
+    {% if mail_template.template_type not in mail_events.ids %}
+        {% set mail_events.rows = mail_events.rows + [(mail_template.template_type, mail_template.name)] %}
+        {% set mail_events.ids = mail_events.ids + [mail_template.template_type] %}
+    {% endif %}
+{% endfor %}
+{% set recipient_groups = form.workflow_editor_fields|default([])|selectattr('type', 'equalto', 'repeatable_group')|list %}
+    <div class="workflow-notification-list">
+        {% for event_id, event_label in mail_events.rows %}
+            {% set notification = (workflow.get('email_notifications', [])|selectattr('id', 'equalto', event_id)|list|first)|default({}, true) %}
+            <article class="workflow-notification-row">
+                <input type="hidden" name="notification_id" value="{{ event_id }}">
+                <h3>{{ event_label }}</h3>
+                <label class="admin-check"><input type="checkbox" name="notification_{{ event_id }}_enabled" {% if notification.get('enabled') %}checked{% endif %}><span>Wyślij e-mail</span></label>
+                <label><span>Szablon e-maila</span><select name="notification_{{ event_id }}_template">
+                    {% set selected_template_type = notification.get('template_type', event_id) %}
+                    {% if selected_template_type and not (available_mail_templates|selectattr('template_type', 'equalto', selected_template_type)|list) %}<option value="{{ selected_template_type }}" selected>{{ selected_template_type }}</option>{% endif %}
+                    {% for mail_template in available_mail_templates %}<option value="{{ mail_template.template_type }}" {% if selected_template_type == mail_template.template_type %}selected{% endif %}>{{ mail_template.name }}</option>{% endfor %}
+                    {% if not available_mail_templates and not selected_template_type %}<option value="">Brak aktywnych szablonów</option>{% endif %}
+                </select></label>
+                <label><span>Zdarzenie (opcjonalne)</span><input name="notification_{{ event_id }}_event" value="{{ notification.get('event', '') }}" placeholder="Każde wywołanie wybranego szablonu"></label>
+                {% set source = notification.get('recipient_source') or {} %}
+                <div data-mail-recipient>
+                    <label><span>Odbiorcy wiadomości</span><select name="notification_{{ event_id }}_recipient_type" data-mail-recipient-type>
+                        <option value="submission" {% if not source %}selected{% endif %}>Dotychczasowy odbiorca zgłoszenia</option>
+                        <option value="repeatable_group" {% if source.get('type') == 'repeatable_group' %}selected{% endif %}>Każda osoba z listy — osobna wiadomość</option>
+                    </select></label>
+                    <div data-mail-recipient-fields {% if source.get('type') != 'repeatable_group' %}hidden{% endif %}>
+                        <label><span>Lista osób</span><select name="notification_{{ event_id }}_recipient_group">
+                            <option value="">Wybierz listę</option>
+                            {% for group in recipient_groups %}<option value="{{ group.name }}" {% if source.get('group') == group.name %}selected{% endif %}>{{ group.get('label') or group.name }}</option>{% endfor %}
+                        </select></label>
+                        <label><span>Pole e-mail osoby</span><select name="notification_{{ event_id }}_recipient_email">
+                            <option value="">Pole kontaktowe listy</option>
+                            {% for group in recipient_groups %}{% for field in group.get('fields', []) if field.get('type') == 'email' %}<option value="{{ field.name }}" {% if source.get('email_field') == field.name %}selected{% endif %}>{{ group.get('label') or group.name }} — {{ field.get('label') or field.name }}</option>{% endfor %}{% endfor %}
+                        </select></label>
+                        <p class="admin-help-text">Dla zdarzenia całego zgłoszenia każda osoba z aktywnej listy otrzyma osobną wiadomość. Decyzja osoby trafi wyłącznie do tej osoby. Powiadomienie nie nadaje dostępu do edycji zgłoszenia.</p>
+                    </div>
+                </div>
+                <label class="admin-check"><input type="checkbox" name="notification_{{ event_id }}_manual" {% if notification.get('manual_confirmation') %}checked{% endif %}><span>Ręczne potwierdzenie</span></label>
+                <label class="admin-check"><input type="checkbox" name="notification_{{ event_id }}_automatic" {% if notification.get('automatic') %}checked{% endif %}><span>Automatycznie po zmianie statusu</span></label>
+            </article>
+        {% endfor %}
+    </div>

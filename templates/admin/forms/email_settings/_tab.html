@@ -1,0 +1,243 @@
+{# Zakładka „E-mail” ustawień formularza. Dane: FormEmailSettingsService.build_view. #}
+{% set es = email_settings %}
+{% set sending = es.mode != 'disabled' %}
+{% macro field_error(name) -%}
+<p class="es-error" id="es-{{ name }}-error" data-error-for="{{ name }}" {% if not es.errors.get(name) %}hidden{% endif %}>{{ es.errors.get(name, '') }}</p>
+{%- endmacro %}
+{% macro field(name, label, value='', type='text', help='', optional=false, attrs='', control='') -%}
+<div class="es-field">
+    <label for="es-{{ name }}">{{ label }}{% if optional %} <span class="es-optional">(opcjonalnie)</span>{% endif %}</label>
+    <input type="{{ type }}" name="{{ name }}" value="{{ value }}" id="es-{{ name }}" aria-describedby="{% if help %}es-{{ name }}-help {% endif %}es-{{ name }}-error" {% if es.errors.get(name) %}aria-invalid="true"{% endif %} {{ attrs|safe }} {{ control|safe }}>
+    {% if help %}<p class="es-help" id="es-{{ name }}-help">{{ help }}</p>{% endif %}
+    {{ field_error(name) }}
+</div>
+{%- endmacro %}
+{% macro pill(key, label, attrs='') -%}
+<span class="es-pill" data-state="{{ key }}" {{ attrs|safe }}><span class="es-pill__dot" aria-hidden="true"></span><span data-pill-label>{{ label }}</span></span>
+{%- endmacro %}
+
+<section class="admin-form-tab-panel email-settings" id="form-tab-emails" role="tabpanel" aria-labelledby="es-title" data-form-tab-panel="emails" data-email-settings
+         data-saved-mode="{{ form.mail_mode or 'system' }}" data-system-available="{{ 'true' if es.system_mail.available else 'false' }}"
+         data-password-saved="{{ 'true' if es.password_saved else 'false' }}" data-save-failed="{{ 'true' if es.save_failed else 'false' }}"
+         data-saved-status="{{ es.status.key }}" {% if active_tab != 'emails' %}hidden{% endif %}>
+    <header class="es-header">
+        <div>
+            <h2 id="es-title">Komunikacja e-mail</h2>
+            <p>Wybierz, skąd formularz wysyła wiadomości, kto dostaje powiadomienia i o czym.</p>
+        </div>
+        {{ pill(es.status.key, es.status.label, 'data-email-status role="status"') }}
+    </header>
+
+    {% if validation_errors and active_tab == 'emails' %}
+    <div class="admin-validation-errors" role="alert">
+        <h3>Nie zapisano zmian</h3>
+        {% for error in (es.errors.values() if es.errors else validation_errors) %}<p>{{ error }}</p>{% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="es-summary" data-email-summary>
+        <dl>
+            <div><dt>Sposób wysyłki</dt><dd data-summary="mode">{{ es.mode_labels[es.mode] }}</dd></div>
+            <div><dt>Wiadomości systemowe</dt><dd data-summary="system">{{ 'Wyłączone' if not sending or not es.system_enabled else 'Włączone' }}</dd></div>
+            <div><dt>Powiadomienia o nowych zgłoszeniach</dt><dd data-summary="submissions">{{ 'Włączone' if sending and es.system_enabled and es.submissions_enabled else ('Wstrzymane' if es.submissions_enabled else 'Wyłączone') }}</dd></div>
+            <div><dt>Powiadomienia o dokumentach</dt><dd data-summary="documents">{{ 'Włączone' if sending and es.system_enabled and es.documents_enabled else ('Wstrzymane' if es.documents_enabled else 'Wyłączone') }}</dd></div>
+            <div><dt>Odbiorca</dt><dd data-summary="recipient">{{ es.recipient or 'Nie podano' }}</dd></div>
+        </dl>
+        <div class="es-issues" data-email-issues {% if not es.issues %}hidden{% endif %}>
+            <strong>Do uzupełnienia:</strong>
+            <ul>{% for issue in es.issues %}<li><button type="button" class="es-link" data-issue-target="{{ issue.target }}">{{ issue.message }}</button></li>{% endfor %}</ul>
+        </div>
+    </div>
+
+    {# 1. Sposób wysyłki #}
+    <section class="es-section" aria-labelledby="es-mode-title">
+        <div class="es-section__head"><h3 id="es-mode-title">Sposób wysyłki</h3>
+            <p>{% if form.editable_version_id %}Ta zmiana działa od razu po zapisaniu, także dla opublikowanej wersji formularza.{% else %}Ta zmiana działa od razu po zapisaniu.{% endif %}</p></div>
+        <div class="es-modes" role="radiogroup" aria-labelledby="es-mode-title" aria-describedby="es-mail_mode-error">
+            <label class="es-mode"><input type="radio" name="mail_mode" value="system" {% if es.mode == 'system' %}checked{% endif %} data-mail-mode>
+                <span class="es-mode__text"><strong>Poczta systemowa</strong><span>Korzystaj z centralnej konfiguracji poczty aplikacji.</span></span></label>
+            <label class="es-mode"><input type="radio" name="mail_mode" value="custom" {% if es.mode == 'custom' %}checked{% endif %} data-mail-mode>
+                <span class="es-mode__text"><strong>Własna poczta SMTP</strong><span>Skonfiguruj osobne konto pocztowe dla tego formularza.</span></span></label>
+            <label class="es-mode"><input type="radio" name="mail_mode" value="disabled" {% if es.mode == 'disabled' %}checked{% endif %} data-mail-mode>
+                <span class="es-mode__text"><strong>Wyłączona wysyłka</strong><span>Formularz nie wysyła żadnych wiadomości: systemowych, workflow ani wysyłanych ręcznie ze zgłoszenia.</span></span></label>
+        </div>
+        {{ field_error('mail_mode') }}
+
+        <div class="es-panel" data-mode-panel="system" {% if es.mode != 'system' %}hidden{% endif %}>
+            {% if es.system_mail.available %}
+            <p><strong>Poczta systemowa jest skonfigurowana.</strong>
+                {% if es.system_mail.details %}Nadawca: {{ es.system_mail.mail_from }}. Serwer: {{ es.system_mail.host }}:{{ es.system_mail.port }}{{ {'starttls': ' (STARTTLS)', 'ssl': ' (SSL/TLS)', 'none': ' (bez szyfrowania)'}[es.system_mail.security] }}.{% else %}Zarządza nią administrator aplikacji.{% endif %}</p>
+            {% else %}
+            <p class="es-warning"><strong>Poczta systemowa nie jest skonfigurowana.</strong> Wiadomości nie będą wysyłane, dopóki nie skonfiguruje jej administrator aplikacji.</p>
+            {% endif %}
+            {% if es.system_mail.details %}<a class="es-link" href="{{ url_for('admin.system_mail_settings') }}">Ustawienia poczty systemowej</a>{% endif %}
+            {% if form.smtp_config and form.smtp_config.get('host') %}<p class="es-help">Zapisana własna konfiguracja SMTP zostaje zachowana. Nie jest teraz używana.</p>{% endif %}
+        </div>
+        <div class="es-panel" data-mode-panel="disabled" {% if es.mode != 'disabled' %}hidden{% endif %}>
+            <p>Pozostałe ustawienia zostają zachowane i wrócą po ponownym włączeniu wysyłki.</p>
+        </div>
+        <fieldset class="es-panel es-smtp" data-mode-panel="custom" data-custom-smtp {% if es.mode != 'custom' %}hidden{% endif %}>
+            <legend class="es-visually-hidden">Własna poczta SMTP</legend>
+            <div class="es-group" role="group" aria-labelledby="es-sender-title">
+                <h4 id="es-sender-title">Nadawca</h4>
+                <div class="es-grid">
+                    {{ field('form_smtp_sender_name', 'Nazwa nadawcy', es.smtp.sender_name, optional=true, help='Np. nazwa projektu lub urzędu.', attrs='autocomplete="off" maxlength="255"') }}
+                    {{ field('form_smtp_mail_from', 'E-mail nadawcy', es.smtp.mail_from, type='email', attrs='autocomplete="off" maxlength="255"', control='data-smtp-required') }}
+                    {{ field('form_smtp_reply_to', 'Adres do odpowiedzi (Reply-To)', es.smtp.reply_to, type='email', optional=true, help='Na ten adres trafią odpowiedzi odbiorców.', attrs='autocomplete="off" maxlength="255"') }}
+                </div>
+            </div>
+            <div class="es-group" role="group" aria-labelledby="es-server-title">
+                <h4 id="es-server-title">Połączenie z serwerem</h4>
+                <div class="es-grid">
+                    {{ field('form_smtp_host', 'Serwer SMTP', es.smtp.host, help='Np. smtp.example.com', attrs='autocomplete="off" spellcheck="false" maxlength="253"', control='data-smtp-required') }}
+                    <div class="es-field">
+                        <label for="es-form_smtp_security">Zabezpieczenie połączenia</label>
+                        <select name="form_smtp_security" id="es-form_smtp_security" aria-describedby="es-form_smtp_security-help es-form_smtp_security-error" data-smtp-security>
+                            <option value="starttls" {% if es.security == 'starttls' %}selected{% endif %}>STARTTLS (zwykle port 587)</option>
+                            <option value="ssl" {% if es.security == 'ssl' %}selected{% endif %}>SSL/TLS (zwykle port 465)</option>
+                            <option value="none" {% if es.security == 'none' %}selected{% endif %}>Bez szyfrowania (niezalecane)</option>
+                        </select>
+                        <p class="es-help" id="es-form_smtp_security-help" data-security-help>Wybierz wariant podany przez dostawcę poczty.</p>
+                        {{ field_error('form_smtp_security') }}
+                    </div>
+                    {{ field('form_smtp_port', 'Port', es.smtp.port, type='number', attrs='min="1" max="65535" step="1" inputmode="numeric"', control='data-smtp-required data-smtp-port') }}
+                    {{ field('form_smtp_user', 'Użytkownik', es.smtp.user, optional=true, help='Zostaw puste, jeśli serwer nie wymaga logowania.', attrs='autocomplete="off" spellcheck="false"') }}
+                    <div class="es-field">
+                        <label for="es-form_smtp_password">{{ 'Nowe hasło' if es.password_saved else 'Hasło' }}</label>
+                        <input type="password" name="form_smtp_password" value="" id="es-form_smtp_password" autocomplete="new-password" aria-describedby="es-password-state es-form_smtp_password-error" {% if es.errors.get('form_smtp_password') %}aria-invalid="true"{% endif %} data-smtp-password>
+                        <p class="es-help" id="es-password-state" role="status" data-password-state>{% if es.clear_password %}Hasło zostanie usunięte{% elif es.password_saved %}Hasło zapisane. Zostaw puste, aby go nie zmieniać.{% else %}Brak zapisanego hasła{% endif %}</p>
+                        {{ field_error('form_smtp_password') }}
+                        {% if es.save_failed and es.mode == 'custom' %}<p class="es-help">Jeśli wpisano nowe hasło, podaj je ponownie. Nie zachowujemy go po nieudanym zapisie.</p>{% endif %}
+                    </div>
+                </div>
+            </div>
+            <details class="es-details" {% if es.errors.get('form_smtp_timeout') or es.clear_password %}open{% endif %}>
+                <summary>Zaawansowane opcje serwera</summary>
+                <div class="es-grid">
+                    {{ field('form_smtp_timeout', 'Limit czasu połączenia (s)', es.smtp.timeout, type='number', help='Od 1 do 120 sekund. Zwykle wystarcza 10.', attrs='min="1" max="120" step="1" inputmode="numeric"') }}
+                    {% if es.password_saved %}
+                    <div class="es-field">
+                        <label class="es-check"><input type="checkbox" name="form_smtp_clear_password" {% if es.clear_password %}checked{% endif %} data-smtp-clear-password><span>Usuń zapisane hasło</span></label>
+                        <p class="es-help">Hasło zniknie po zapisaniu zmian. Nie da się go odzyskać.</p>
+                    </div>
+                    {% endif %}
+                </div>
+            </details>
+        </fieldset>
+    </section>
+
+    {# 2. Odbiorca #}
+    <section class="es-section" aria-labelledby="es-recipient-title">
+        <div class="es-section__head"><h3 id="es-recipient-title">Odbiorca powiadomień administracyjnych</h3></div>
+        <div class="es-inactive" data-when-disabled {% if sending %}hidden{% endif %}><p>Nieaktywne, ponieważ wysyłka jest wyłączona. Zapisany adres: <strong data-recipient-echo>{{ es.recipient or 'nie podano' }}</strong>.</p></div>
+        <div class="es-recipient" data-when-sending {% if not sending %}hidden{% endif %}>
+            <div class="es-field">
+                <label for="es-new_submission_notification_email">Adres e-mail</label>
+                <input type="email" name="new_submission_notification_email" value="{{ es.recipient }}" id="es-new_submission_notification_email" autocomplete="email" maxlength="255" aria-describedby="es-recipient-help es-new_submission_notification_email-error" {% if es.errors.get('new_submission_notification_email') %}aria-invalid="true"{% endif %} data-recipient>
+                <p class="es-help" id="es-recipient-help">Na ten adres będą wysyłane włączone powiadomienia o nowych zgłoszeniach i przyjętych dokumentach.</p>
+                {{ field_error('new_submission_notification_email') }}
+            </div>
+        </div>
+    </section>
+
+    {# 3. Automatyczne wiadomości #}
+    <section class="es-section" aria-labelledby="es-messages-title">
+        <div class="es-section__head"><h3 id="es-messages-title">Automatyczne wiadomości i powiadomienia</h3>
+            {% if form.editable_version_id %}<p>Odbiorca i te przełączniki należą do wersji roboczej. Zaczną działać po jej opublikowaniu.</p>{% endif %}</div>
+        <input type="hidden" name="new_submission_notification_present" value="1">
+        <input type="hidden" name="system_mail_enabled_present" value="1">
+        <div class="es-inactive" data-when-disabled {% if sending %}hidden{% endif %}><p>Nieaktywne, ponieważ wysyłka jest wyłączona. Wybrane ustawienia zostają zachowane.</p></div>
+        <div class="es-rows" data-when-sending {% if not sending %}hidden{% endif %}>
+            {% macro toggle(name, title, help, checked, key) -%}
+            <div class="es-row__main">
+                <div class="es-row__text"><label for="es-{{ name }}">{{ title }}</label><p class="es-help" id="es-{{ name }}-help">{{ help }}</p></div>
+                <span class="es-row__state" data-toggle-state="{{ key }}"></span>
+                <input type="checkbox" role="switch" class="es-switch" id="es-{{ name }}" aria-describedby="es-{{ name }}-help" name="{{ name }}" {% if checked %}checked{% endif %} data-email-toggle="{{ key }}">
+            </div>
+            {%- endmacro %}
+            <div class="es-row">
+                {{ toggle('system_mail_enabled', 'Wysyłaj wiadomości systemowe', 'Automatyczne wiadomości do uczestników i administratorów, np. potwierdzenie zgłoszenia, prośba o korektę i powiadomienia poniżej. Wiadomości workflow i wysyłane ręcznie działają niezależnie.', es.system_enabled, 'system') }}
+            </div>
+            <p class="es-warning es-note" data-system-off {% if es.system_enabled %}hidden{% endif %}>Wiadomości systemowe są wyłączone, więc powiadomienia poniżej są wstrzymane.</p>
+            <div class="es-row">
+                {{ toggle('new_submission_notification_enabled', 'Powiadamiaj o nowych zgłoszeniach', 'Wyślij wiadomość do odbiorcy administracyjnego po złożeniu nowego formularza.', es.submissions_enabled, 'submissions') }}
+            </div>
+            <div class="es-row">
+                {{ toggle('document_notifications_enabled', 'Powiadamiaj o wpływie dokumentów', 'Wyślij wiadomość po przyjęciu dokumentu od uczestnika.', es.documents_enabled, 'documents') }}
+                <div class="es-row__extra" data-documents-config {% if not es.documents_enabled %}hidden{% endif %}>
+                    {% if es.steps %}
+                    <fieldset class="es-steps" aria-describedby="es-document_notification_steps-error" data-steps>
+                        <legend>Etapy, dla których wysyłać powiadomienia</legend>
+                        <div class="es-steps__tools">
+                            <span class="es-steps__count" role="status" data-steps-count>Wybrano {{ es.steps|selectattr('selected')|list|length }} z {{ es.steps|length }}</span>
+                            <button type="button" class="es-link" data-steps-all>Zaznacz wszystkie</button>
+                            <button type="button" class="es-link" data-steps-none>Odznacz wszystkie</button>
+                            {% if es.steps|length > 8 %}<label class="es-steps__search"><span class="es-visually-hidden">Szukaj etapu</span><input type="search" placeholder="Szukaj etapu" autocomplete="off" data-steps-search></label>{% endif %}
+                        </div>
+                        <div class="es-steps__list">
+                            {% for step in es.steps %}
+                            <label class="es-check" data-step-option><input type="checkbox" name="document_notification_steps" value="{{ step.id }}" {% if step.selected %}checked{% endif %}><span>{{ step.label }}{% if not step.active %} <span class="es-optional">(etap nieaktywny)</span>{% endif %}<span class="es-step-removed" data-step-removed hidden> Etap usunięty z workflow</span></span></label>
+                            {% endfor %}
+                            <p class="es-help" data-steps-no-match hidden>Żaden etap nie pasuje do wyszukiwania.</p>
+                        </div>
+                    </fieldset>
+                    <p class="es-warning es-note" data-steps-empty-warning {% if es.steps|selectattr('selected')|list %}hidden{% endif %}>Nie wybrano żadnego etapu. Powiadomienia o dokumentach nie będą wysyłane.</p>
+                    {% else %}
+                    <p class="es-empty">Workflow nie ma jeszcze etapów. Dodaj je w zakładce „Workflow” i zapisz, aby wybrać je tutaj. <button type="button" class="es-link" data-goto-tab="workflow">Przejdź do Workflow</button></p>
+                    {% endif %}
+                    {% if es.stale_steps %}<p class="es-warning es-note" data-stale-steps>Wybrane wcześniej etapy nie istnieją już w workflow: {{ es.stale_steps|join(', ') }}. Po zapisaniu znikną z powiadomień.</p>{% endif %}
+                    {{ field_error('document_notification_steps') }}
+                </div>
+            </div>
+        </div>
+    </section>
+
+    {# 4. Workflow #}
+    <section class="es-section" aria-labelledby="es-workflow-title">
+        <div class="es-section__head"><h3 id="es-workflow-title">Wiadomości workflow</h3>
+            <p>To wiadomości do uczestników po wejściu w etap lub po decyzji. Przełącznik wiadomości systemowych ich nie wyłącza.</p></div>
+        <p class="es-warning es-note" data-when-disabled {% if sending %}hidden{% endif %}>Wysyłka jest wyłączona, więc wiadomości workflow też nie są wysyłane.</p>
+        <ul class="es-facts">
+            <li>{% if es.workflow.has_stages %}Etapy z aktywną wiadomością: <strong>{{ es.workflow.stages }}</strong>{% else %}Workflow nie ma jeszcze aktywnych etapów.{% endif %}</li>
+            <li>Włączone powiadomienia po zmianie statusu: <strong>{{ es.workflow.notifications }}</strong>{% if es.workflow.notifications and not es.workflow.notifications_switch %}. Opcja „Wysyłaj powiadomienia e-mail” w zakładce „Workflow” jest wyłączona, więc część z nich nie zostanie wysłana.{% endif %}</li>
+            {% if es.workflow.broken %}<li class="es-warning">Szablony wymagające ponownego przypisania do etapu: <strong>{{ es.workflow.broken }}</strong></li>{% endif %}
+        </ul>
+        <div class="es-actions">
+            <button type="button" class="admin-button-secondary" data-goto-tab="workflow">Otwórz Workflow</button>
+            <a class="admin-button-secondary" href="{{ url_for('admin.mail_templates_list', form_id=form.id) }}">Szablony wiadomości</a>
+        </div>
+        <details class="es-details" data-workflow-notifications>
+            <summary>Powiadomienia e-mail po zmianie statusu</summary>
+            {% include "admin/forms/email_settings/_status_notifications.html" %}
+        </details>
+    </section>
+
+    {# 5. Diagnostyka – przyciski należą do osobnych formularzy (_test_forms.html), więc nie zapisują ustawień. #}
+    <section class="es-section" aria-labelledby="es-diagnostics-title" data-email-diagnostics>
+        <div class="es-section__head"><h3 id="es-diagnostics-title">Diagnostyka poczty</h3>
+            <p>Test używa zapisanej konfiguracji i nie zmienia ustawień formularza.</p></div>
+        <p class="es-note es-warning" data-test-blocked hidden></p>
+        <div class="es-tests">
+            <div class="es-test">
+                <h4>Połączenie z serwerem</h4>
+                <p class="es-help">Sprawdza adres, szyfrowanie i logowanie. Nie wysyła wiadomości.</p>
+                <button type="submit" class="admin-button-secondary" form="email-connection-test" data-test-button>Testuj połączenie</button>
+            </div>
+            <div class="es-test">
+                <h4>Wiadomość testowa</h4>
+                <div class="es-field">
+                    <label for="es-test_recipient">Wyślij na adres</label>
+                    <input type="email" name="test_recipient" id="es-test_recipient" form="email-message-test" autocomplete="off" maxlength="255" aria-describedby="es-test-help es-test_recipient-error" data-test-recipient>
+                    <p class="es-help" id="es-test-help">Wyślemy jedną wiadomość oznaczoną [TEST], bez danych uczestników.</p>
+                    {{ field_error('test_recipient') }}
+                </div>
+                <button type="submit" class="admin-button-secondary" form="email-message-test" data-test-button>Wyślij wiadomość testową</button>
+            </div>
+        </div>
+        <div class="es-result" role="status" aria-live="polite" data-test-result {% if es.last_test %}data-state="{{ 'stale' if not es.last_test.current else ('ok' if es.last_test.ok else 'error') }}"{% endif %}>
+            {% if es.last_test %}<strong>{% if not es.last_test.current %}Konfiguracja zmieniła się od ostatniego testu. Wykonaj go ponownie.{% elif es.last_test.ok %}Ostatni test zakończył się powodzeniem.{% else %}Ostatni test nie powiódł się.{% endif %}</strong>
+            <span>{% if es.last_test.at %}{{ es.last_test.at.strftime('%d.%m.%Y') }}. {% endif %}{% if es.last_test.current %}{{ es.last_test.message }}{% endif %}</span>
+            {% else %}<span>Nie wykonano jeszcze testu.</span>{% endif %}
+        </div>
+    </section>
+</section>

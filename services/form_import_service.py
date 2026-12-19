@@ -31,7 +31,7 @@ from services.form_import_parsers import (
 from services.form_version_service import FORM_VERSION_DRAFT
 from services.instruction_html_service import sanitize_form_description_html
 from services.logo_service import can_select_logo
-from services.mail_settings_service import MAIL_MODES
+from services.mail_settings_service import MAIL_MODES, mail_form_data, validate_custom_smtp
 from services.process_instruction_service import normalize_instruction_config
 
 ROLE_SUPER_ADMIN = "super_admin"
@@ -44,7 +44,6 @@ NON_INPUT_TYPES = frozenset({"section", "static_text"})
 FIELD_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,79}$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-SMTP_HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$|^\[[0-9A-Fa-f:.]+\]$")
 LOGO_ALIGNMENTS = ("left", "center", "right")
 DEFAULT_LABEL_COLOR = "#7a5c22"
 DEFAULT_LABEL_BACKGROUND = "#f7f3ec"
@@ -54,21 +53,6 @@ KEEP_ON_TYPE_CHANGE = (
     "required_if", "data_classification", "readonly", "availability", "documents",
 )
 SETTINGS_SUBMITTED_FLAG = "import_settings_submitted"
-
-
-def mail_form_data(form_data: Mapping[str, Any]) -> dict[str, Any]:
-    """Translate the wizard's mail choices to the fields MailSettingsService reads.
-
-    The SMTP password is only kept for the custom SMTP mode.
-    """
-    data = {key: form_data.get(key) for key in form_data.keys()}
-    security = str(form_data.get("form_smtp_security") or "").strip()
-    if security in {"starttls", "ssl", "none"}:
-        data["form_smtp_use_tls"] = "on" if security == "starttls" else ""
-        data["form_smtp_use_ssl"] = "on" if security == "ssl" else ""
-    if str(form_data.get("mail_mode") or "system") != "custom":
-        data.pop("form_smtp_password", None)
-    return data
 
 
 class FormImportError(ValueError):
@@ -420,7 +404,8 @@ class FormImportService:
         if mode not in MAIL_MODES:
             add("mail", "mail_mode", "Wybierz tryb wysyłki wiadomości.")
         elif mode == "custom":
-            self._validate_smtp(mail_form_data(form_data), add)
+            for field, message in validate_custom_smtp(mail_form_data(form_data)):
+                add("mail", field, message)
 
         logo_id = text("logo_id")
         if logo_id:
@@ -433,40 +418,6 @@ class FormImportService:
             if value and not HEX_COLOR_RE.fullmatch(value):
                 add("appearance", field, f"Kolor {label} musi mieć format #RRGGBB.")
         return {step: items for step, items in errors.items() if items}
-
-    @staticmethod
-    def _validate_smtp(form_data: Mapping[str, Any], add) -> None:
-        def text(name: str) -> str:
-            return str(form_data.get(name) or "").strip()
-
-        host = text("form_smtp_host")
-        if not host:
-            add("mail", "form_smtp_host", "Podaj adres serwera SMTP.")
-        elif not SMTP_HOST_RE.fullmatch(host):
-            add("mail", "form_smtp_host", "Adres serwera SMTP jest nieprawidłowy.")
-        port = text("form_smtp_port")
-        if not port.isdigit() or not 1 <= int(port) <= 65535:
-            add("mail", "form_smtp_port", "Port musi być liczbą od 1 do 65535.")
-        timeout = text("form_smtp_timeout") or "10"
-        if not timeout.isdigit() or not 1 <= int(timeout) <= 120:
-            add("mail", "form_smtp_timeout", "Limit czasu musi być liczbą sekund od 1 do 120.")
-        mail_from = text("form_smtp_mail_from")
-        if not mail_from:
-            add("mail", "form_smtp_mail_from", "Podaj adres nadawcy.")
-        elif not EMAIL_REGEX.fullmatch(mail_from):
-            add("mail", "form_smtp_mail_from", "Adres nadawcy jest nieprawidłowy.")
-        reply_to = text("form_smtp_reply_to")
-        if reply_to and not EMAIL_REGEX.fullmatch(reply_to):
-            add("mail", "form_smtp_reply_to", "Adres do odpowiedzi jest nieprawidłowy.")
-        for field in ("form_smtp_sender_name", "form_smtp_mail_from", "form_smtp_reply_to", "form_smtp_user", "form_smtp_host"):
-            if re.search(r"[\r\n]", str(form_data.get(field) or "")):
-                add("mail", field, "Pole nie może zawierać znaków nowej linii.")
-        if len(text("form_smtp_sender_name")) > 255:
-            add("mail", "form_smtp_sender_name", "Nazwa nadawcy może mieć najwyżej 255 znaków.")
-        if form_data.get("form_smtp_use_tls") == "on" and form_data.get("form_smtp_use_ssl") == "on":
-            add("mail", "form_smtp_use_ssl", "Wybierz STARTTLS albo SSL/TLS, nie oba naraz.")
-        if text("form_smtp_user") and not str(form_data.get("form_smtp_password") or ""):
-            add("mail", "form_smtp_password", "Podaj hasło użytkownika SMTP.")
 
     def settings_warnings(self, form_data: Mapping[str, Any]) -> list[str]:
         color = str(form_data.get("label_color") or DEFAULT_LABEL_COLOR)

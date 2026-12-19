@@ -13,6 +13,10 @@ from services.upload_validation import SAFE_ATTACHMENT_EXTENSIONS, SAFE_ATTACHME
 from services.form_option_service import option_value
 
 
+NOTIFICATION_RECIPIENT_REQUIRED = "Powiadomienia o nowych zgłoszeniach wymagają adresu e-mail odbiorcy."
+NOTIFICATION_RECIPIENT_INVALID = "Niepoprawny adres e-mail odbiorcy powiadomień o nowych zgłoszeniach."
+NOTIFICATION_UNKNOWN_STEP = "Powiadomienia o dokumentach zawierają nieznany etap workflow."
+
 FIELD_CONDITION_OPERATORS = {"equals", "not_equals", "in", "not_in", "is_empty", "is_not_empty", "contains", "not_contains", "contains_any", "contains_all", "contains_none"}
 FIELD_CONDITION_LIST_OPERATORS = {"in", "not_in", "contains_any", "contains_all", "contains_none"}
 FIELD_CONDITION_MULTI_OPERATORS = {"contains", "not_contains", "contains_any", "contains_all", "contains_none"}
@@ -34,7 +38,7 @@ class FormConfigValidator:
         self.template_root = Path(template_root) if template_root else Path.cwd() / "templates"
         self.skip_template_check = skip_template_check
 
-    def validate(self, form_config: dict) -> list[str]:
+    def validate(self, form_config: dict, *, mail_sending_enabled: bool = True) -> list[str]:
         errors: list[str] = []
         if not str(form_config.get("title") or "").strip():
             errors.append("title is required")
@@ -71,15 +75,19 @@ class FormConfigValidator:
         notification = form_config.get("new_submission_notification") or {}
         if isinstance(notification, dict):
             recipient = str(notification.get("recipient_email") or "").strip()
-            if (notification.get("enabled") or notification.get("document_notifications_enabled")) and not recipient:
-                errors.append("Powiadomienia o nowych zgłoszeniach wymagają adresu e-mail odbiorcy.")
+            # Both notifications are system mail: nothing reaches the recipient while either
+            # the form's mail delivery or its system mail is switched off.
+            delivers = mail_sending_enabled and form_config.get("system_mail_disabled") is not True
+            wanted = notification.get("enabled") or notification.get("document_notifications_enabled")
+            if delivers and wanted and not recipient:
+                errors.append(NOTIFICATION_RECIPIENT_REQUIRED)
             elif recipient and not EMAIL_REGEX.fullmatch(recipient):
-                errors.append("Niepoprawny adres e-mail odbiorcy powiadomień o nowych zgłoszeniach.")
+                errors.append(NOTIFICATION_RECIPIENT_INVALID)
             selected_steps = notification.get("document_notification_steps") or []
             if not isinstance(selected_steps, list) or any(
                 not isinstance(step, str) or step not in steps for step in selected_steps
             ):
-                errors.append("Powiadomienia o dokumentach zawierają nieznany etap workflow.")
+                errors.append(NOTIFICATION_UNKNOWN_STEP)
         errors.extend(
             QualificationConditionService().validate_config(
                 form_config.get("qualification_conditions"),

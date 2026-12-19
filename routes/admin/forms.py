@@ -8,7 +8,7 @@ from datetime import datetime
 from io import BytesIO
 from pathlib import PurePosixPath
 
-from flask import abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file, url_for
+from flask import abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file, session, url_for
 from jinja2 import TemplateSyntaxError, UndefinedError, meta
 from jinja2.sandbox import SecurityError
 from sqlalchemy import func, or_, select
@@ -112,6 +112,7 @@ from . import (
     db_session_factory,
     ensure_form_access,
     field_options_text,
+    has_permission,
     list_accessible_forms,
     list_selectable_logos,
     login_required,
@@ -822,6 +823,16 @@ def form_edit(form_id: int):
             if project_logo:
                 logos.append(project_logo)
         instruction_statuses = instruction_status_options()
+        email_service = current_app.extensions["services"].form_email_settings_service
+
+        def email_settings(definition, *, errors=None, rejected=False):
+            return email_service.build_view(
+                db, form, definition, current_app.config,
+                can_manage_system_mail=has_permission(db, "can_manage_site"),
+                form_data=request.form if rejected else None,
+                errors=errors,
+            )
+
         if request.method == "POST":
             _editable_form_version(db, form)
             training_catalog_actions: list[dict] = []
@@ -846,6 +857,10 @@ def form_edit(form_id: int):
                     != (current_definition.get("system_mail_disabled") is True)
                 )
                 appearance_changed = updated_definition.get("logo_width_px") != current_definition.get("logo_width_px")
+                mail_settings_changed = (
+                    mail_settings_changed
+                    or current_app.extensions["services"].mail_settings_service.form_settings_changed(form, request.form)
+                )
                 if (mail_settings_changed or appearance_changed) and not current_app.extensions["services"].permission_service.has_permission(
                     db, g.admin_user, "can_edit_form", form=form,
                 ):
@@ -934,7 +949,9 @@ def form_edit(form_id: int):
             except Exception as exc:
                 updated_definition = normalize_admin_form_definition(current_definition)
                 validation_errors = [str(exc) or "Niepoprawne dane formularza."]
-                active_tab = _tab_for_form_error(validation_errors, active_tab, request.form)
+                email_errors = email_service.field_errors(validation_errors)
+                active_tab = "emails" if email_errors else _tab_for_form_error(
+                    validation_errors, active_tab, request.form)
                 assigned_user_ids = {permission.user_id for permission in form.permissions}
                 fields = active_fields_for_form(db, form.id)
                 workflow_context = _workflow_editor_context(
@@ -954,6 +971,7 @@ def form_edit(form_id: int):
                     instruction_statuses=instruction_statuses,
                     validation_errors=validation_errors,
                     active_tab=active_tab,
+                    email_settings=email_settings(updated_definition, errors=email_errors, rejected=True),
                     **workflow_context,
                 ), 400
             validation_errors = validate_admin_form_config(
@@ -962,12 +980,25 @@ def form_edit(form_id: int):
                     request.form.get("workflow_builder_json")
                     or request.form.get("workflow_use_advanced_json") == "on"
                 ),
+                mail_sending_enabled=request.form.get("mail_mode", form.mail_mode) != "disabled",
             )
+            email_errors = email_service.field_errors(validation_errors)
+            delivery_errors = email_service.validate_delivery(
+                form, request.form, tab_is_active=active_tab == "emails")
+            only_email_errors = len(email_errors) == len(validation_errors)
+            email_errors.update(delivery_errors)
+            validation_errors.extend(delivery_errors.values())
             if validation_errors:
-                active_tab = _tab_for_form_error(validation_errors, active_tab, request.form)
+                active_tab = "emails" if only_email_errors else _tab_for_form_error(
+                    validation_errors, active_tab, request.form)
                 form.workflow_editor_definition = updated_definition
                 form.qualification_fields = current_app.extensions["services"].qualification_condition_service.field_catalog(updated_definition)
-                flash("Nie można zapisać workflow: " + " ".join(validation_errors), "error")
+                flash(
+                    "Nie zapisano ustawień e-mail. Popraw oznaczone pola."
+                    if only_email_errors
+                    else "Nie można zapisać workflow: " + " ".join(validation_errors),
+                    "error",
+                )
                 assigned_user_ids = {permission.user_id for permission in form.permissions}
                 fields = active_fields_for_form(db, form.id)
                 return render_template(
@@ -982,6 +1013,7 @@ def form_edit(form_id: int):
                     instruction_statuses=instruction_statuses,
                     validation_errors=validation_errors,
                     active_tab=active_tab,
+                    email_settings=email_settings(updated_definition, errors=email_errors, rejected=True),
                     **_workflow_editor_context(
                         updated_definition.get("workflow") or {}, instruction_config=instruction_config
                     ),
@@ -1006,6 +1038,7 @@ def form_edit(form_id: int):
                     instruction_statuses=instruction_statuses,
                     validation_errors=[],
                     active_tab="basic",
+                    email_settings=email_settings(updated_definition, rejected=True),
                     trigger_descriptions=TRIGGER_DESCRIPTIONS,
                     **_workflow_editor_context(
                         current_definition.get("workflow") or {},
@@ -1080,6 +1113,7 @@ def form_edit(form_id: int):
                         instruction_statuses=instruction_statuses,
                         validation_errors=[],
                         active_tab="documents",
+                        email_settings=email_settings(updated_definition, rejected=True),
                         **_workflow_editor_context(
                             current_definition.get("workflow") or {},
                             instruction_config=form.user_instruction_config,
@@ -1102,6 +1136,7 @@ def form_edit(form_id: int):
                 training_catalog_actions,
             )
             flash("Formularz został zapisany.", "success")
+            session["form_saved_notice"] = form.id
             if overbooked:
                 flash(
                     "Limit miejsc jest niższy od liczby istniejących rezerwacji (nowe zapisy są zablokowane): "
@@ -1135,6 +1170,8 @@ def form_edit(form_id: int):
             instruction_statuses=instruction_statuses,
             validation_errors=[],
             active_tab=active_tab,
+            email_settings=email_settings(current_definition),
+            just_saved=session.pop("form_saved_notice", None) == form.id,
             **_workflow_editor_context(
                 current_definition.get("workflow") or {},
                 instruction_config=form.user_instruction_config,
@@ -2881,7 +2918,7 @@ def form_fields_validate(form_id: int):
         state: list = []
         try:
             definition, _fields, _version, state = _builder_candidate(db, form)
-            messages = validate_admin_form_config(definition)
+            messages = validate_admin_form_config(definition, mail_sending_enabled=form.mail_mode != "disabled")
             if not any(
                 isinstance(field, dict) and field.get("name")
                 for field in definition.get("fields") or []

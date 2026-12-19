@@ -268,7 +268,7 @@
   padding: 0.8rem;
   border: 1px solid var(--admin-border, var(--color-border));
   border-radius: 12px;
-  background: var(--admin-surface-raised);
+  background: var(--color-surface-raised);
   box-shadow: 0 8px 24px rgba(25, 32, 45, 0.12);
   color: var(--admin-text);
 }

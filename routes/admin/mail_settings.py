@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
-from flask import current_app, flash, g, redirect, render_template, request, url_for
+from flask import current_app, flash, g, jsonify, redirect, render_template, request, url_for
 from jinja2 import TemplateError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from form_loader import EMAIL_REGEX
 from models import EmailLog, PlatformMailTemplate, SystemMailSettings
+from services.admin_login_rate_limit_service import LoginRateLimitPolicy
 from services.mail_settings_service import diagnose_smtp_error
 from services.mail_template_service import html_to_text, sanitize_content_html
 
@@ -408,31 +412,118 @@ def system_mail_settings_test_email():
     return redirect(url_for("admin.system_mail_settings"))
 
 
+def _wants_json() -> bool:
+    return request.accept_mimetypes.best_match(["text/html", "application/json"]) == "application/json"
+
+
+def _form_mail_result(form_id: int, *, ok: bool, category: str, message: str, status: int = 200):
+    """One answer for the tab script (JSON) and for a plain form post (flash and redirect)."""
+    if not _wants_json():
+        flash(message, "success" if ok else "error")
+        return redirect(url_for("admin.form_edit", form_id=form_id, tab="emails"))
+    response = jsonify(ok=ok, category=category, message=message,
+                       tested_at=datetime.now(ZoneInfo("Europe/Warsaw")).strftime("%d.%m.%Y, %H:%M"))
+    response.status_code = status
+    response.headers["Cache-Control"] = "no-store"
+    if status == 429:
+        response.headers["Retry-After"] = "60"
+    return response
+
+
+def _form_mail_test_allowed(db, form_id: int, scope: str, policy: LoginRateLimitPolicy) -> bool:
+    """Persistent limit per administrator and form, shared by all application workers."""
+    allowed = current_app.extensions["services"].admin_login_rate_limit_service.consume_request(
+        db, client_address=f"user:{g.admin_user.id}", scope=f"{scope}:{form_id}", policy=policy,
+    )
+    db.commit()
+    return allowed
+
+
+def _run_form_mail_test(form_id: int, *, scope: str, policy: LoginRateLimitPolicy, attempt, success: str,
+                        to_email: str = "", subject: str = "Test połączenia SMTP", log_message: str = ""):
+    """Run one diagnostic on the *saved* configuration. Never stores form settings."""
+    services = current_app.extensions["services"]
+    settings_service = services.mail_settings_service
+    with db_session_factory()() as db:
+        form = ensure_form_access(db, form_id, manage=True)
+        problem = services.form_email_settings_service.configuration_problem(db, form, current_app.config)
+        if problem:
+            return _form_mail_result(form_id, ok=False, category="configuration", message=problem)
+        if not _form_mail_test_allowed(db, form_id, scope, policy):
+            return _form_mail_result(
+                form_id, ok=False, category="limit", status=429,
+                message="Wykonano zbyt wiele testów. Odczekaj chwilę i spróbuj ponownie.",
+            )
+        config = settings_service.resolve_smtp(db, form, current_app.config)
+        values = {
+            "form": form, "to_email": to_email, "subject": subject,
+            "config_fingerprint": settings_service.config_fingerprint(db, form, current_app.config),
+        }
+        try:
+            attempt(services, config)
+        except Exception as exc:
+            diagnostic = diagnose_smtp_error(exc)
+            _log_smtp_failure(config, form=form, diagnostic=diagnostic)
+            _save_smtp_attempt(db, status="failed", diagnostic=diagnostic, **values)
+            return _form_mail_result(
+                form_id, ok=False, category=diagnostic.category, message=diagnostic.administrator_message)
+        _log_smtp_success(config, form=form)
+        if log_message:
+            values["success_message"] = log_message
+        if not _save_smtp_attempt(db, status="sent", **values):
+            success += " Nie udało się jednak zapisać wyniku testu."
+        return _form_mail_result(form_id, ok=True, category="success", message=success)
+
+
 @bp.post("/forms/<int:form_id>/mail-settings/test")
 @login_required
 def form_mail_settings_test(form_id: int):
-    service = current_app.extensions["services"].mail_settings_service
-    with db_session_factory()() as db:
-        form = ensure_form_access(db, form_id, manage=True)
-        config = service.resolve_smtp(db, form, current_app.config)
-        try:
-            service.test_connection(config or {})
-        except Exception as exc:
-            diagnostic = diagnose_smtp_error(exc)
-            _log_smtp_failure(config or {}, form=form, diagnostic=diagnostic)
-            _save_smtp_attempt(db, form=form, status="failed", diagnostic=diagnostic)
-            flash(diagnostic.administrator_message, "error")
-        else:
-            _log_smtp_success(config or {}, form=form)
-            if _save_smtp_attempt(db, form=form, status="sent"):
-                flash("Połączenie SMTP zakończyło się powodzeniem. Nie wysłano wiadomości.", "success")
-            else:
-                flash(
-                    "Połączenie SMTP działa, ale nie udało się zapisać logu testu. "
-                    "Sprawdź migracje bazy danych.",
-                    "error",
-                )
-    return redirect(url_for("admin.form_edit", form_id=form_id, tab="emails"))
+    return _run_form_mail_test(
+        form_id,
+        scope="form_smtp_test",
+        policy=LoginRateLimitPolicy(short_attempts=6, long_attempts=60),
+        attempt=lambda services, config: services.mail_settings_service.test_connection(config),
+        success="Połączenie SMTP zakończyło się powodzeniem. Nie wysłano wiadomości.",
+    )
+
+
+@bp.post("/forms/<int:form_id>/mail-settings/test-email")
+@login_required
+def form_mail_settings_test_email(form_id: int):
+    """Send one fixed, clearly marked message: no submission, workflow or participant data."""
+    recipient = str(request.form.get("test_recipient") or "").strip()
+    if len(recipient) > 255 or not EMAIL_REGEX.fullmatch(recipient):
+        with db_session_factory()() as db:
+            ensure_form_access(db, form_id, manage=True)
+        return _form_mail_result(
+            form_id, ok=False, category="recipient", status=422,
+            message="Podaj poprawny adres e-mail, na który wysłać wiadomość testową.",
+        )
+    text = (
+        "To jest wiadomość testowa wysłana ręcznie przez administratora formularzy. "
+        "Sprawdza konfigurację poczty. Nie dotyczy żadnego zgłoszenia i nie wymaga odpowiedzi."
+    )
+    subject = "[TEST] Sprawdzenie konfiguracji poczty formularza"
+
+    def send(services, config):
+        dispatch = services.mail_dispatch_service
+        sender = dispatch.smtp_sender or getattr(dispatch.notification_service, "smtp_sender", None)
+        if sender is None:
+            raise RuntimeError("Brak adaptera SMTP.")
+        sender(**config, to_emails=[recipient], subject=subject,
+               html_body=f"<html><body><p>{text}</p></body></html>", text_body=text,
+               inline_images=[], attachments=[])
+
+    return _run_form_mail_test(
+        form_id,
+        scope="form_test_email",
+        policy=LoginRateLimitPolicy(short_attempts=3, long_attempts=20),
+        attempt=send,
+        success=f"Wysłano wiadomość testową na adres {recipient}.",
+        to_email=recipient,
+        subject=subject,
+        log_message="Wiadomość testowa SMTP została wysłana.",
+    )
 
 
 def _smtp_error_message(exc: Exception) -> str:
@@ -448,6 +539,7 @@ def _log_smtp_attempt(
     to_email: str = "",
     subject: str = "Test połączenia SMTP",
     success_message: str = "Połączenie SMTP zakończyło się powodzeniem.",
+    config_fingerprint: str = "",
 ) -> None:
     administrator_message = (
         diagnostic.administrator_message
@@ -462,6 +554,8 @@ def _log_smtp_attempt(
             subject=subject,
             status=status,
             event_type="smtp_test",
+            # Opaque digest of the tested configuration; shows later whether the result still applies.
+            text_body=config_fingerprint,
             error_type=diagnostic.error_type if diagnostic else "",
             administrator_message=administrator_message,
             error_message=administrator_message if diagnostic else "",

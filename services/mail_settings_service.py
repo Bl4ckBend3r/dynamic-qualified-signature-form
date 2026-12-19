@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
+import json
+import re
 import socket
 import smtplib
 import ssl
@@ -11,11 +14,14 @@ from typing import Any, Mapping
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import select
 
+from form_loader import EMAIL_REGEX
 from models import SystemMailSettings
 from services.mail_template_service import sanitize_content_html
 
 
 MAIL_MODES = {"system", "custom", "disabled"}
+SMTP_SECURITY_MODES = ("starttls", "ssl", "none")
+SMTP_HOST_RE = re.compile(r"^[A-Za-z0-9._-]{1,253}$|^\[[0-9A-Fa-f:.]+\]$")
 LOGO_POSITIONS = {"none", "header", "before_content", "after_content"}
 LOGO_ALIGNMENTS = {"left", "center", "right"}
 DEFAULT_LAYOUT = {
@@ -55,6 +61,10 @@ SMTP_DISCONNECTED_MESSAGE = (
 SMTP_PROTOCOL_MESSAGE = (
     "Serwer SMTP zwrócił błąd protokołu. Sprawdź konfigurację SMTP i logi techniczne."
 )
+SMTP_ENCRYPTION_MESSAGE = (
+    "Nie udało się zestawić szyfrowanego połączenia z serwerem SMTP. "
+    "Sprawdź rodzaj zabezpieczenia, port i certyfikat serwera."
+)
 SMTP_UNKNOWN_MESSAGE = (
     "Nie udało się połączyć z serwerem SMTP. "
     "Sprawdź adres serwera, port i metodę szyfrowania."
@@ -65,14 +75,20 @@ SMTP_UNKNOWN_MESSAGE = (
 class SMTPErrorDiagnostic:
     error_type: str
     administrator_message: str
+    category: str = "connection"
 
 
 def diagnose_smtp_error(exc: Exception) -> SMTPErrorDiagnostic:
     """Map SMTP/network failures to safe, actionable administrator diagnostics."""
     error_type = type(exc).__name__
     details = str(exc).lower()
-    if isinstance(exc, smtplib.SMTPAuthenticationError) or "authentication" in details or "uwierzyteln" in details:
-        message = SMTP_AUTHENTICATION_MESSAGE
+    category = "connection"
+    if isinstance(exc, ssl.SSLError) or (
+        isinstance(exc, smtplib.SMTPNotSupportedError) and "starttls" in details
+    ):
+        message, category = SMTP_ENCRYPTION_MESSAGE, "encryption"
+    elif isinstance(exc, smtplib.SMTPAuthenticationError) or "authentication" in details or "uwierzyteln" in details:
+        message, category = SMTP_AUTHENTICATION_MESSAGE, "authentication"
     elif isinstance(exc, socket.gaierror):
         message = SMTP_DNS_MESSAGE
     elif isinstance(exc, ConnectionRefusedError):
@@ -87,13 +103,80 @@ def diagnose_smtp_error(exc: Exception) -> SMTPErrorDiagnostic:
         message = SMTP_PROTOCOL_MESSAGE
     else:
         message = SMTP_UNKNOWN_MESSAGE
-    return SMTPErrorDiagnostic(error_type=error_type, administrator_message=message)
+    return SMTPErrorDiagnostic(error_type=error_type, administrator_message=message, category=category)
+
+
+def smtp_security(config: Mapping[str, Any] | None) -> str:
+    """Single security choice for the two stored flags; SSL wins, exactly as in the sender."""
+    source = config if isinstance(config, Mapping) else {}
+    if source.get("use_ssl"):
+        return "ssl"
+    return "starttls" if source.get("use_tls") else "none"
+
+
+def mail_form_data(form_data: Mapping[str, Any]) -> dict[str, Any]:
+    """Translate the mail choices of the admin UI to the fields MailSettingsService reads.
+
+    The SMTP password is only kept for the custom SMTP mode.
+    """
+    data = {key: form_data.get(key) for key in form_data.keys()}
+    security = str(form_data.get("form_smtp_security") or "").strip()
+    if security in SMTP_SECURITY_MODES:
+        data["form_smtp_use_tls"] = "on" if security == "starttls" else ""
+        data["form_smtp_use_ssl"] = "on" if security == "ssl" else ""
+    if str(form_data.get("mail_mode") or "system") != "custom":
+        data.pop("form_smtp_password", None)
+    return data
+
+
+def validate_custom_smtp(form_data: Mapping[str, Any], *, password_saved: bool = False) -> list[tuple[str, str]]:
+    """Validate the custom SMTP fields shared by the creation wizard and the form settings."""
+    errors: list[tuple[str, str]] = []
+
+    def text(name: str) -> str:
+        return str(form_data.get(name) or "").strip()
+
+    host = text("form_smtp_host")
+    if not host:
+        errors.append(("form_smtp_host", "Podaj adres serwera SMTP."))
+    elif not SMTP_HOST_RE.fullmatch(host):
+        errors.append(("form_smtp_host", "Adres serwera SMTP jest nieprawidłowy."))
+    port = text("form_smtp_port")
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        errors.append(("form_smtp_port", "Port musi być liczbą od 1 do 65535."))
+    timeout = text("form_smtp_timeout") or "10"
+    if not timeout.isdigit() or not 1 <= int(timeout) <= 120:
+        errors.append(("form_smtp_timeout", "Limit czasu musi być liczbą sekund od 1 do 120."))
+    mail_from = text("form_smtp_mail_from")
+    if not mail_from:
+        errors.append(("form_smtp_mail_from", "Podaj adres nadawcy."))
+    elif not EMAIL_REGEX.fullmatch(mail_from):
+        errors.append(("form_smtp_mail_from", "Adres nadawcy jest nieprawidłowy."))
+    reply_to = text("form_smtp_reply_to")
+    if reply_to and not EMAIL_REGEX.fullmatch(reply_to):
+        errors.append(("form_smtp_reply_to", "Adres do odpowiedzi jest nieprawidłowy."))
+    for field in ("form_smtp_sender_name", "form_smtp_mail_from", "form_smtp_reply_to", "form_smtp_user", "form_smtp_host"):
+        if re.search(r"[\r\n]", str(form_data.get(field) or "")):
+            errors.append((field, "Pole nie może zawierać znaków nowej linii."))
+    if len(text("form_smtp_sender_name")) > 255:
+        errors.append(("form_smtp_sender_name", "Nazwa nadawcy może mieć najwyżej 255 znaków."))
+    if form_data.get("form_smtp_use_tls") == "on" and form_data.get("form_smtp_use_ssl") == "on":
+        errors.append(("form_smtp_use_ssl", "Wybierz STARTTLS albo SSL/TLS, nie oba naraz."))
+    if text("form_smtp_user") and not str(form_data.get("form_smtp_password") or ""):
+        clearing = form_data.get("form_smtp_clear_password") == "on"
+        if clearing and password_saved:
+            errors.append(("form_smtp_password", "Usuwasz hasło, ale konto ma nazwę użytkownika. "
+                                                 "Podaj nowe hasło albo wyczyść nazwę użytkownika."))
+        elif not password_saved:
+            errors.append(("form_smtp_password", "Podaj hasło użytkownika SMTP."))
+    return errors
 
 
 class MailSettingsService:
     def __init__(self, secret_key: str) -> None:
         digest = hashlib.sha256(str(secret_key or "").encode("utf-8")).digest()
         self._fernet = Fernet(base64.urlsafe_b64encode(digest))
+        self._fingerprint_key = hmac.new(digest, b"smtp-config-fingerprint", hashlib.sha256).digest()
 
     def encrypt_password(self, value: str) -> str | None:
         password = str(value or "")
@@ -108,14 +191,64 @@ class MailSettingsService:
             return ""
 
     def update_form(self, form, form_data) -> None:
+        """Save the delivery mode; the stored SMTP account changes only in the custom mode."""
+        if "mail_mode" not in form_data:
+            return
+        form_data = mail_form_data(form_data)
         mode = str(form_data.get("mail_mode") or "system").strip()
         form.mail_mode = mode if mode in MAIL_MODES else "system"
-        form.smtp_config = self.config_from_form(form_data, prefix="form_smtp_")
+        if form.mail_mode != "custom":
+            return
+        form.smtp_config = {
+            **(form.smtp_config if isinstance(form.smtp_config, dict) else {}),
+            **self.config_from_form(form_data, prefix="form_smtp_"),
+        }
         password = str(form_data.get("form_smtp_password") or "")
         if password:
             form.smtp_password_encrypted = self.encrypt_password(password)
         elif form_data.get("form_smtp_clear_password") == "on":
             form.smtp_password_encrypted = None
+
+    def form_settings_changed(self, form, form_data) -> bool:
+        """Whether a submitted form would change the delivery mode, SMTP account or password."""
+        if "mail_mode" not in form_data:
+            return False
+        form_data = mail_form_data(form_data)
+        mode = str(form_data.get("mail_mode") or "system").strip()
+        if mode != str(form.mail_mode or "system"):
+            return True
+        if mode != "custom":
+            return False
+        if form_data.get("form_smtp_password") or (
+            form_data.get("form_smtp_clear_password") == "on" and form.smtp_password_encrypted
+        ):
+            return True
+
+        def effective(config):
+            public = self.public_config(config)
+            security = smtp_security(public)
+            return {**public, "use_tls": security == "starttls", "use_ssl": security == "ssl"}
+
+        return effective(form.smtp_config) != effective(self.config_from_form(form_data, prefix="form_smtp_"))
+
+    def config_fingerprint(self, db, form, app_config: Mapping[str, Any]) -> str:
+        """Opaque keyed digest telling whether a recorded test still matches the live configuration."""
+        mode = str(getattr(form, "mail_mode", "system") or "system")
+        if mode == "custom":
+            config, secret = form.smtp_config, form.smtp_password_encrypted
+        else:
+            settings = db.execute(select(SystemMailSettings).order_by(SystemMailSettings.id)).scalars().first()
+            if settings and settings.smtp_config:
+                config, secret = settings.smtp_config, settings.smtp_password_encrypted
+            else:
+                resolved = self.resolve_smtp(db, form, app_config) or {}
+                config = {key: value for key, value in resolved.items() if key != "smtp_password"}
+                return self._digest([mode, config, ""])
+        return self._digest([mode, self.public_config(config), secret or ""])
+
+    def _digest(self, value: Any) -> str:
+        payload = json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+        return hmac.new(self._fingerprint_key, payload, hashlib.sha256).hexdigest()[:32]
 
     def get_or_create_system_settings(self, db) -> SystemMailSettings:
         settings = db.execute(select(SystemMailSettings).order_by(SystemMailSettings.id)).scalars().first()

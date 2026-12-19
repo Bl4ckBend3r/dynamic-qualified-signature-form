@@ -1,0 +1,7 @@
+{# Osobne formularze diagnostyki: wysyłają tylko token i adres, nigdy hasła ani ustawień. #}
+<form id="email-connection-test" method="post" action="{{ url_for('admin.form_mail_settings_test', form_id=form.id) }}" data-required-note="false" data-email-test="connection" hidden>
+    <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+</form>
+<form id="email-message-test" method="post" action="{{ url_for('admin.form_mail_settings_test_email', form_id=form.id) }}" data-required-note="false" data-email-test="message" hidden>
+    <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+</form>

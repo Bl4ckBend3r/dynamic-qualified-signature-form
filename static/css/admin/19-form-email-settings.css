@@ -1,0 +1,627 @@
+/* Zakładka „E-mail” ustawień formularza (templates/admin/forms/email_settings/). */
+
+.email-settings {
+  max-width: 60rem;
+}
+
+#form-tab-emails [hidden] {
+  display: none !important;
+}
+
+.email-settings :is(h2, h3, h4, p, dl, dd, ul) {
+  margin: 0;
+}
+
+.email-settings .es-visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Pasek zakładek i pasek zapisu są przyklejone: przewijanie do pola zatrzymuje je pomiędzy nimi. */
+html:has(#form-tab-emails:not([hidden])) {
+  scroll-padding-block: 7rem;
+}
+
+.es-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--admin-space-3);
+  margin-bottom: var(--admin-space-4);
+}
+
+.es-header h2 {
+  font-size: 1.375rem;
+}
+
+.es-header p,
+.es-section__head p {
+  margin-top: 0.25rem;
+  color: var(--color-text-muted);
+  line-height: 1.45;
+}
+
+.es-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  color: var(--color-info);
+  font-weight: 700;
+  font-size: 0.875rem;
+}
+
+.es-pill__dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.es-pill[data-state="verified"] {
+  color: var(--color-success);
+}
+
+.es-pill[data-state="incomplete"] {
+  color: var(--color-warning);
+}
+
+.es-pill[data-state="failed"] {
+  color: var(--color-danger);
+}
+
+.es-pill[data-state="disabled"] {
+  color: var(--color-text-muted);
+}
+
+.es-summary {
+  display: grid;
+  gap: var(--admin-space-3);
+  padding: var(--admin-space-3) var(--admin-space-4);
+  border-radius: 8px;
+  background: var(--color-surface-muted);
+}
+
+.es-summary dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--admin-space-2) var(--admin-space-5);
+}
+
+.es-summary dt {
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+}
+
+.es-summary dd {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.es-issues ul {
+  padding-left: 1.25rem;
+}
+
+.es-section {
+  display: grid;
+  gap: var(--admin-space-3);
+  padding-block: var(--admin-space-5);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.es-section:last-child {
+  border-bottom: 0;
+}
+
+.es-section h3 {
+  font-size: 1.125rem;
+}
+
+.es-section h4 {
+  font-size: 1rem;
+}
+
+/* Wybór sposobu wysyłki ---------------------------------------------------- */
+.es-modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--admin-space-3);
+}
+
+#form-tab-emails .es-mode {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--admin-space-3);
+  padding: var(--admin-space-3) var(--admin-space-4);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+#form-tab-emails .es-mode:has(input:checked) {
+  background: var(--color-surface-muted);
+  box-shadow: inset 0 0 0 2px var(--color-primary);
+}
+
+#form-tab-emails .es-mode:has(input:focus-visible) {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+#form-tab-emails :is(input[type="radio"], input[type="checkbox"]:not(.es-switch)) {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0.1rem 0 0;
+  padding: 0;
+  accent-color: var(--color-primary);
+}
+
+#form-tab-emails .es-mode__text,
+#form-tab-emails .es-mode__text > span {
+  display: block;
+  margin: 0;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+#form-tab-emails .es-mode__text > span {
+  margin-top: 0.2rem;
+  color: var(--color-text-muted);
+  font-size: 0.9375rem;
+}
+
+.es-panel {
+  display: grid;
+  gap: var(--admin-space-2);
+  justify-items: start;
+  min-width: 0;
+}
+
+.es-smtp {
+  gap: var(--admin-space-5);
+  justify-items: stretch;
+  margin: var(--admin-space-2) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.es-group,
+.es-field {
+  display: grid;
+  align-content: start;
+  gap: var(--admin-space-3);
+  min-width: 0;
+}
+
+.es-field {
+  gap: 0.35rem;
+}
+
+.es-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: var(--admin-space-4);
+}
+
+.es-grid > .es-field,
+.es-recipient,
+.es-test .es-field {
+  max-width: 28rem;
+}
+
+#form-tab-emails .es-field > label:not(.es-check) {
+  display: block;
+  font-weight: 600;
+}
+
+#form-tab-emails label .es-optional {
+  display: inline;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-weight: 400;
+}
+
+#form-tab-emails :is(input:not([type="radio"], [type="checkbox"]), select) {
+  min-height: 2.75rem;
+  border-color: var(--color-border-strong);
+}
+
+#form-tab-emails :is(input, select)[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+
+#form-tab-emails :is(input, select, summary, button, a):focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+#form-tab-emails .es-mode input:focus-visible {
+  outline: 0;
+}
+
+.es-help {
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.es-error {
+  color: var(--color-danger);
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+
+.es-error:not(:empty)::before {
+  content: "Błąd: ";
+}
+
+.es-warning {
+  color: var(--color-warning);
+}
+
+.es-note,
+.es-inactive,
+.es-empty {
+  padding: var(--admin-space-2) var(--admin-space-3);
+  border-left: 3px solid currentColor;
+  background: var(--color-surface-muted);
+  line-height: 1.45;
+}
+
+.es-inactive,
+.es-empty {
+  color: var(--color-text-muted);
+}
+
+.es-link {
+  display: inline;
+  min-height: 1.5rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-link);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.es-link:hover {
+  color: var(--color-link-hover);
+}
+
+.es-details summary {
+  width: fit-content;
+  padding-block: 0.35rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.es-details[open] summary {
+  margin-bottom: var(--admin-space-3);
+}
+
+/* Przełączniki ------------------------------------------------------------- */
+.es-rows {
+  display: grid;
+  gap: var(--admin-space-3);
+}
+
+.es-row {
+  display: grid;
+  gap: var(--admin-space-3);
+}
+
+.es-row + .es-row {
+  padding-top: var(--admin-space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+.es-row__main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6.5rem auto;
+  align-items: center;
+  gap: var(--admin-space-3);
+}
+
+#form-tab-emails .es-row__text label {
+  display: inline-block;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.es-row__state {
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+  text-align: right;
+}
+
+.es-row__state[data-state="on"] {
+  color: var(--color-success);
+  font-weight: 700;
+}
+
+.es-row__state[data-state="paused"] {
+  color: var(--color-warning);
+  font-weight: 700;
+}
+
+#form-tab-emails .es-switch {
+  position: relative;
+  flex: none;
+  width: 2.75rem;
+  height: 1.5rem;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 2px solid var(--color-text-muted);
+  border-radius: 999px;
+  background: var(--color-surface);
+  appearance: none;
+  cursor: pointer;
+}
+
+.es-switch::before {
+  position: absolute;
+  top: 50%;
+  left: 0.2rem;
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+  content: "";
+  transform: translateY(-50%);
+  transition: left 0.15s ease;
+}
+
+#form-tab-emails .es-switch:checked {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+}
+
+.es-switch:checked::before {
+  left: calc(100% - 1.1rem);
+  background: #fff;
+}
+
+/* Etapy -------------------------------------------------------------------- */
+.es-row__extra {
+  display: grid;
+  gap: var(--admin-space-3);
+  padding-left: var(--admin-space-4);
+  border-left: 2px solid var(--color-border);
+}
+
+.es-steps {
+  display: grid;
+  gap: var(--admin-space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.es-steps legend {
+  margin-bottom: var(--admin-space-2);
+  padding: 0;
+  font-weight: 600;
+}
+
+.es-steps__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--admin-space-2) var(--admin-space-4);
+}
+
+.es-steps__count {
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+#form-tab-emails .es-steps__search {
+  flex: 1 1 12rem;
+  max-width: 18rem;
+}
+
+.es-steps__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  gap: 0 var(--admin-space-4);
+  max-height: 18rem;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+#form-tab-emails .es-check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--admin-space-2);
+  padding-block: 0.35rem;
+  cursor: pointer;
+}
+
+#form-tab-emails .es-check > span {
+  display: inline;
+  margin: 0;
+  font-weight: 400;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+#form-tab-emails .es-step-removed {
+  display: block;
+  margin: 0;
+  color: var(--color-warning);
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
+#form-tab-emails :is(.es-actions, .es-test) > .admin-button-secondary {
+  margin: 0;
+}
+
+#form-tab-emails .admin-button-secondary:disabled {
+  border-style: dashed;
+  color: var(--color-input-disabled-text);
+  cursor: not-allowed;
+}
+
+/* Pusty kontener pozostałych zakładek nie dokłada odstępu pod tą zakładką. */
+#form-tab-emails:not([hidden]) ~ .admin-workflow-builder {
+  display: none;
+}
+
+/* Workflow i diagnostyka --------------------------------------------------- */
+.es-facts {
+  display: grid;
+  gap: 0.35rem;
+  padding-left: 1.25rem;
+  line-height: 1.45;
+}
+
+.es-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--admin-space-3);
+}
+
+.es-tests {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--admin-space-5);
+}
+
+.es-test {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: var(--admin-space-2);
+}
+
+.es-test .es-field {
+  width: 100%;
+}
+
+.es-result {
+  display: grid;
+  gap: 0.2rem;
+  padding: var(--admin-space-3);
+  border-left: 3px solid var(--color-text-muted);
+  background: var(--color-surface-muted);
+  line-height: 1.45;
+}
+
+.es-result[data-state="ok"] {
+  border-color: var(--color-success);
+}
+
+.es-result[data-state="ok"] strong {
+  color: var(--color-success);
+}
+
+.es-result[data-state="error"] {
+  border-color: var(--color-danger);
+}
+
+.es-result[data-state="error"] strong {
+  color: var(--color-danger);
+}
+
+.es-result[data-state="running"] {
+  border-color: var(--color-info);
+}
+
+/* Stan zapisu w pasku formularza ------------------------------------------- */
+.admin-save-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-right: auto;
+  color: var(--color-text-muted);
+  font-size: 0.9375rem;
+}
+
+.admin-save-state__dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+}
+
+.admin-save-state[data-save-state="dirty"] .admin-save-state__dot {
+  background: var(--color-warning);
+}
+
+.admin-save-state[data-save-state="saving"] .admin-save-state__dot {
+  background: var(--color-info);
+}
+
+.admin-save-state[data-save-state="saved"] .admin-save-state__dot {
+  background: var(--color-success);
+}
+
+.admin-save-state[data-save-state="error"] {
+  color: var(--color-danger);
+  font-weight: 600;
+}
+
+.admin-save-state[data-save-state="error"] .admin-save-state__dot {
+  background: var(--color-danger);
+}
+
+@media (max-width: 820px) {
+  .es-modes,
+  .es-tests {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 480px) {
+  .es-row__main {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .es-row__text {
+    grid-column: 1 / -1;
+  }
+
+  .es-row__state {
+    text-align: left;
+  }
+
+  .es-row__extra {
+    padding-left: var(--admin-space-3);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .es-switch::before {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .es-switch::before {
+    background: CanvasText;
+  }
+
+  #form-tab-emails .es-mode:has(input:checked) {
+    outline: 2px solid Highlight;
+  }
+}

@@ -467,7 +467,9 @@ class FormVersionService:
 
         if version.version_label != expected_label:
             raise FormVersionError("Etykieta wersji musi odpowiadać numerowi major/minor.")
-        errors = validate_admin_form_config(version.definition_json or {})
+        errors = validate_admin_form_config(
+            version.definition_json or {}, mail_sending_enabled=form.mail_mode != "disabled"
+        )
         from services.verification_checklist_service import VerificationChecklistService
         errors.extend(VerificationChecklistService().validate_version(db, version))
         if not any(

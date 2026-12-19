@@ -27,6 +27,7 @@ from services.field_availability_service import FieldAvailabilityService
 from services.legacy_fallback_report_service import LegacyFallbackReportService
 from services.legacy_fallback_readiness_service import LegacyFallbackReadinessService
 from services.mail_dispatch_service import MailDispatchService
+from services.form_email_settings_service import FormEmailSettingsService
 from services.mail_settings_service import MailSettingsService
 from services.nextcloud_storage import create_nextcloud_storage_from_env
 from services.notification_service import NotificationService
@@ -78,6 +79,7 @@ class ServiceContainer:
     notification_service: NotificationService
     mail_dispatch_service: MailDispatchService
     mail_settings_service: MailSettingsService
+    form_email_settings_service: FormEmailSettingsService
     submission_document_service: SubmissionDocumentService
     submission_stage_rollback_service: SubmissionStageRollbackService
     submission_workflow_history_service: SubmissionWorkflowHistoryService
@@ -311,6 +313,7 @@ def create_services(app, storage_override=None) -> ServiceContainer:
         workflow_sla_service=workflow_sla_service,
         permission_service=permission_service,
         decision_definition_service=decision_definition_service,
+        form_email_settings_service=FormEmailSettingsService(mail_settings_service),
         admin_login_rate_limit_service=admin_login_rate_limit_service,
         password_policy_service=password_policy_service,
         form_import_service=FormImportService(

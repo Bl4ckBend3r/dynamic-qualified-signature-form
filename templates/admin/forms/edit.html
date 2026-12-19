@@ -728,69 +728,7 @@
             <p>Podgląd nagłówka formularza publicznego</p>
         </div>
     </section>
-    {% set form_smtp = form.smtp_config or {} %}
-    <section class="admin-form-tab-panel" id="form-tab-emails" role="tabpanel" data-form-tab-panel="emails" {% if active_tab != 'emails' %}hidden{% endif %}>
-    {% set new_submission_notification = form.workflow_editor_definition.get('new_submission_notification') or {} %}
-    <div class="admin-section">
-        <h2>Wiadomości systemowe</h2>
-        <label class="admin-check"><input type="checkbox" name="system_mail_disabled" {% if form.workflow_editor_definition.get('system_mail_disabled') is sameas true %}checked{% endif %}><span>Nie wysyłaj maili systemowych</span></label>
-        <p>Dotyczy automatycznych wiadomości tego formularza do uczestników i administratorów. Wiadomości workflow i wysyłane ręcznie pozostają aktywne.</p>
-    </div>
-    <div class="admin-section">
-        <h2>Powiadomienia o nowych zgłoszeniach</h2>
-        <p>Jedna wiadomość na adres odbiorcy po złożeniu nowego wniosku. Używa ustawień SMTP tego formularza.</p>
-        <input type="hidden" name="new_submission_notification_present" value="1">
-        <label class="admin-check"><input type="checkbox" name="new_submission_notification_enabled" {% if new_submission_notification.get('enabled') %}checked{% endif %}><span>Wysyłaj powiadomienia e-mail</span></label>
-        <div class="admin-form-grid"><label><span>Adres e-mail odbiorcy</span><input type="email" name="new_submission_notification_email" value="{{ new_submission_notification.get('recipient_email', '') }}" autocomplete="email"></label></div>
-    </div>
-    <div class="admin-section">
-        <h2>Powiadomienia o dokumentach</h2>
-        <p>Wiadomość jest wysyłana na adres odbiorcy podany powyżej po przyjęciu dokumentu od uczestnika.</p>
-        <label class="admin-check"><input type="checkbox" name="document_notifications_enabled" {% if new_submission_notification.get('document_notifications_enabled') %}checked{% endif %}><span>Wysyłaj powiadomienia o wpływie dokumentów</span></label>
-        {% set notification_steps = new_submission_notification.get('document_notification_steps') or [] %}
-        {% set workflow_steps = (form.workflow_editor_definition.get('workflow') or {}).get('steps') or [] %}
-        {% if workflow_steps %}
-        <fieldset><legend>Etapy, dla których wysyłać powiadomienia</legend>
-            {% for step in workflow_steps %}
-            {% if step.id %}
-            <label class="admin-check"><input type="checkbox" name="document_notification_steps" value="{{ step.id }}" {% if step.id in notification_steps %}checked{% endif %}><span>{{ step.admin_label or step.user_label or step.label or step.name or step.id }}</span></label>
-            {% endif %}
-            {% endfor %}
-        </fieldset>
-        {% endif %}
-    </div>
-    <div class="admin-section" data-mail-settings>
-        <h2>Ustawienia wysyłki e-mail</h2>
-        <div class="admin-form-grid">
-            <label><span>Sposób wysyłki</span><select name="mail_mode" data-mail-mode>
-                <option value="system" {% if (form.mail_mode or 'system') == 'system' %}selected{% endif %}>Użyj domyślnej poczty systemowej</option>
-                <option value="custom" {% if form.mail_mode == 'custom' %}selected{% endif %}>Użyj indywidualnej poczty dla tego formularza</option>
-                <option value="disabled" {% if form.mail_mode == 'disabled' %}selected{% endif %}>Nie wysyłaj maili dla tego formularza</option>
-            </select></label>
-        </div>
-        <div data-custom-smtp>
-            <div class="admin-form-grid">
-                <label><span>Nadawca e-mail</span><input type="email" name="form_smtp_mail_from" value="{{ form_smtp.get('mail_from', '') }}"></label>
-                <label><span>Nazwa nadawcy</span><input name="form_smtp_sender_name" value="{{ form_smtp.get('sender_name', '') }}"></label>
-                <label><span>Reply-To</span><input type="email" name="form_smtp_reply_to" value="{{ form_smtp.get('reply_to', '') }}"></label>
-            </div>
-            <details>
-                <summary>Zaawansowane ustawienia własnego SMTP</summary>
-                <div class="admin-form-grid">
-            <label><span>SMTP host</span><input name="form_smtp_host" value="{{ form_smtp.get('host', '') }}"></label>
-            <label><span>SMTP port</span><input type="number" min="1" max="65535" name="form_smtp_port" value="{{ form_smtp.get('port', 587) }}"></label>
-            <label><span>Użytkownik SMTP</span><input name="form_smtp_user" value="{{ form_smtp.get('user', '') }}" autocomplete="off"></label>
-            <label><span>Nowe hasło SMTP</span><input type="password" name="form_smtp_password" value="" autocomplete="new-password" placeholder="{{ 'Hasło jest zapisane' if form.smtp_password_encrypted else 'Brak zapisanego hasła' }}"></label>
-            <label><span>Timeout (s)</span><input type="number" min="1" max="120" name="form_smtp_timeout" value="{{ form_smtp.get('timeout', 10) }}"></label>
-            <label class="admin-check"><input type="checkbox" name="form_smtp_use_tls" {% if form_smtp.get('use_tls') %}checked{% endif %}><span>TLS/STARTTLS</span></label>
-            <label class="admin-check"><input type="checkbox" name="form_smtp_use_ssl" {% if form_smtp.get('use_ssl') %}checked{% endif %}><span>SSL</span></label>
-            {% if form.smtp_password_encrypted %}<label class="admin-check"><input type="checkbox" name="form_smtp_clear_password"><span>Usuń zapisane hasło</span></label>{% endif %}
-                </div>
-            </details>
-        </div>
-        <button class="admin-button-secondary" type="submit" formaction="{{ url_for('admin.form_mail_settings_test', form_id=form.id) }}" formmethod="post">Testuj połączenie</button>
-    </div>
-    </section>
+    {% include "admin/forms/email_settings/_tab.html" %}
     {% set instruction_config = instruction_config_view if instruction_config_view is defined else (form.user_instruction_config or {}) %}
     {% if false %}
     <div class="admin-section admin-instruction-editor" data-instruction-editor data-legacy-editor hidden>
@@ -955,7 +893,7 @@
         <input type="hidden" name="workflow_controls_present" value="1">
         <input type="hidden" name="workflow_builder_json" data-workflow-builder-json>
 
-        {% if validation_errors %}
+        {% if validation_errors and active_tab != 'emails' %}
             <div class="admin-validation-errors" role="alert">
                 <h2>Popraw konfigurację workflow</h2>
                 {% for error in validation_errors %}<p>{{ error }}</p>{% endfor %}
@@ -1266,67 +1204,6 @@
             </section>
         </section>
 
-        {% set notification_definitions = [
-            ('application_accepted', 'Po akceptacji wniosku'), ('application_rejected', 'Po odrzuceniu wniosku'),
-            ('correction_required', 'Po wymaganiu korekty'), ('declaration_uploaded', 'Po wgraniu deklaracji'),
-            ('beneficiary_agreement_confirmed', 'Po podpisaniu umowy przez urząd'), ('beneficiary_agreement_rejected', 'Po skierowaniu umowy do poprawy')
-        ] %}
-        {% set available_mail_templates = form.mail_templates|selectattr('is_active')|list %}
-        {% set mail_events = namespace(rows=notification_definitions, ids=notification_definitions|map(attribute=0)|list) %}
-        {% for notification in workflow.get('email_notifications', []) %}
-            {% if notification.get('id') and notification.id not in mail_events.ids %}
-                {% set mail_events.rows = mail_events.rows + [(notification.id, notification.get('label') or notification.id)] %}
-                {% set mail_events.ids = mail_events.ids + [notification.id] %}
-            {% endif %}
-        {% endfor %}
-        {% for mail_template in available_mail_templates %}
-            {% if mail_template.template_type not in mail_events.ids %}
-                {% set mail_events.rows = mail_events.rows + [(mail_template.template_type, mail_template.name)] %}
-                {% set mail_events.ids = mail_events.ids + [mail_template.template_type] %}
-            {% endif %}
-        {% endfor %}
-        {% set recipient_groups = form.workflow_editor_fields|default([])|selectattr('type', 'equalto', 'repeatable_group')|list %}
-        <section class="admin-section workflow-section admin-form-tab-panel" data-form-tab-panel="emails" {% if active_tab != 'emails' %}hidden{% endif %}>
-            <div class="admin-section-heading"><div><h2>Powiadomienia e-mail</h2><p>Włącz wiadomości wysyłane po najważniejszych zmianach statusu.</p></div></div>
-            <div class="workflow-notification-list">
-                {% for event_id, event_label in mail_events.rows %}
-                    {% set notification = (workflow.get('email_notifications', [])|selectattr('id', 'equalto', event_id)|list|first)|default({}, true) %}
-                    <article class="workflow-notification-row">
-                        <input type="hidden" name="notification_id" value="{{ event_id }}">
-                        <h3>{{ event_label }}</h3>
-                        <label class="admin-check"><input type="checkbox" name="notification_{{ event_id }}_enabled" {% if notification.get('enabled') %}checked{% endif %}><span>Wyślij e-mail</span></label>
-                        <label><span>Szablon e-maila</span><select name="notification_{{ event_id }}_template">
-                            {% set selected_template_type = notification.get('template_type', event_id) %}
-                            {% if selected_template_type and not (available_mail_templates|selectattr('template_type', 'equalto', selected_template_type)|list) %}<option value="{{ selected_template_type }}" selected>{{ selected_template_type }}</option>{% endif %}
-                            {% for mail_template in available_mail_templates %}<option value="{{ mail_template.template_type }}" {% if selected_template_type == mail_template.template_type %}selected{% endif %}>{{ mail_template.name }}</option>{% endfor %}
-                            {% if not available_mail_templates and not selected_template_type %}<option value="">Brak aktywnych szablonów</option>{% endif %}
-                        </select></label>
-                        <label><span>Zdarzenie (opcjonalne)</span><input name="notification_{{ event_id }}_event" value="{{ notification.get('event', '') }}" placeholder="Każde wywołanie wybranego szablonu"></label>
-                        {% set source = notification.get('recipient_source') or {} %}
-                        <div data-mail-recipient>
-                            <label><span>Odbiorcy wiadomości</span><select name="notification_{{ event_id }}_recipient_type" data-mail-recipient-type>
-                                <option value="submission" {% if not source %}selected{% endif %}>Dotychczasowy odbiorca zgłoszenia</option>
-                                <option value="repeatable_group" {% if source.get('type') == 'repeatable_group' %}selected{% endif %}>Każda osoba z listy — osobna wiadomość</option>
-                            </select></label>
-                            <div data-mail-recipient-fields {% if source.get('type') != 'repeatable_group' %}hidden{% endif %}>
-                                <label><span>Lista osób</span><select name="notification_{{ event_id }}_recipient_group">
-                                    <option value="">Wybierz listę</option>
-                                    {% for group in recipient_groups %}<option value="{{ group.name }}" {% if source.get('group') == group.name %}selected{% endif %}>{{ group.get('label') or group.name }}</option>{% endfor %}
-                                </select></label>
-                                <label><span>Pole e-mail osoby</span><select name="notification_{{ event_id }}_recipient_email">
-                                    <option value="">Pole kontaktowe listy</option>
-                                    {% for group in recipient_groups %}{% for field in group.get('fields', []) if field.get('type') == 'email' %}<option value="{{ field.name }}" {% if source.get('email_field') == field.name %}selected{% endif %}>{{ group.get('label') or group.name }} — {{ field.get('label') or field.name }}</option>{% endfor %}{% endfor %}
-                                </select></label>
-                                <p class="admin-help-text">Dla zdarzenia całego zgłoszenia każda osoba z aktywnej listy otrzyma osobną wiadomość. Decyzja osoby trafi wyłącznie do tej osoby. Powiadomienie nie nadaje dostępu do edycji zgłoszenia.</p>
-                            </div>
-                        </div>
-                        <label class="admin-check"><input type="checkbox" name="notification_{{ event_id }}_manual" {% if notification.get('manual_confirmation') %}checked{% endif %}><span>Ręczne potwierdzenie</span></label>
-                        <label class="admin-check"><input type="checkbox" name="notification_{{ event_id }}_automatic" {% if notification.get('automatic') %}checked{% endif %}><span>Automatycznie po zmianie statusu</span></label>
-                    </article>
-                {% endfor %}
-            </div>
-        </section>
-
         {% if workflow_advanced_elements %}
             <section class="admin-section workflow-section workflow-advanced-summary admin-form-tab-panel" data-form-tab-panel="advanced" {% if active_tab != 'advanced' %}hidden{% endif %}>
                 <h2>Elementy zaawansowane</h2><p>Te ustawienia zostały zachowane z istniejącej konfiguracji i nie są usuwane przez kreator.</p>
@@ -1472,10 +1349,12 @@
     </div>
     </section>
     <div class="admin-form-actions admin-form-tab-save">
+        <span class="admin-save-state" data-save-state="{{ 'error' if validation_errors else ('saved' if just_saved else 'clean') }}" role="status"><span class="admin-save-state__dot" aria-hidden="true"></span><span data-save-state-label>{{ 'Błąd zapisu. Zmiany nie zostały zapisane.' if validation_errors else ('Zapisano' if just_saved else 'Brak niezapisanych zmian') }}</span></span>
         <a class="admin-button-secondary" href="{{ url_for('admin.forms_list') }}">Anuluj</a>
         <button class="admin-button" type="submit" data-save-form title="Zapisz workflow i pozostałe zmiany">Zapisz zmiany</button>
     </div>
 </form>
+{% include "admin/forms/email_settings/_test_forms.html" %}
 <template data-workflow-fields-json>{{ (workflow_converted_fields if workflow_converted_fields is defined and workflow_converted_fields is not none else form.workflow_editor_fields|default((form.workflow_editor_definition|default(form.definition_json) or {}).get("fields", [])))|tojson }}</template>
 <template data-workflow-documents-json>{{ form.workflow_editor_documents|default([])|tojson }}</template>
 <template data-workflow-decisions-json>{{ workflow_decision_catalog|default([])|tojson }}</template>
@@ -1666,7 +1545,7 @@ const activeTabInput = tabbedForm?.querySelector("[data-active-tab-input]");
 const tabButtons = Array.from(document.querySelectorAll("[data-form-tab-target]"));
 const tabSelect = document.querySelector("[data-form-tab-select]");
 let activeFormTab = tabbedForm?.dataset.initialTab || "basic";
-let formIsDirty = false;
+let formIsDirty = document.querySelector("[data-save-state]")?.dataset.saveState === "error";
 let formIsSubmitting = false;
 function syncConditionCancelProcess(row) {
     if (!row) {
@@ -1720,6 +1599,7 @@ function setActiveFormTab(tabName, updateAddress = true) {
     });
     if (tabSelect) tabSelect.value = tabName;
     if (activeTabInput) activeTabInput.value = tabName;
+    document.dispatchEvent(new CustomEvent("form-tab:change", { detail: { tab: tabName } }));
     if (updateAddress) {
         const url = new URL(window.location.href);
         url.searchParams.set("tab", tabName);
@@ -1764,12 +1644,6 @@ window.addEventListener("beforeunload", (event) => {
     event.returnValue = "";
 });
 setActiveFormTab(activeFormTab, false);
-
-const mailMode = document.querySelector("[data-mail-mode]");
-const customSmtp = document.querySelector("[data-custom-smtp]");
-function syncMailSettingsVisibility() { if (customSmtp) customSmtp.hidden = mailMode?.value !== "custom"; }
-mailMode?.addEventListener("change", syncMailSettingsVisibility);
-syncMailSettingsVisibility();
 
 const headerPreview = document.querySelector("[data-form-header-preview]");
 const logoWidthRange = document.querySelector("[data-logo-width-range]");
@@ -4426,4 +4300,6 @@ if (shareLinkCopyButton) {
 
 </script>
 <script src="{{ url_for('static', filename='js/agreement_builder.js') }}"></script>
+<script src="{{ url_for('static', filename='js/form_save_state.js') }}"></script>
+<script src="{{ url_for('static', filename='js/form_email_settings.js') }}"></script>
 {% endblock %}

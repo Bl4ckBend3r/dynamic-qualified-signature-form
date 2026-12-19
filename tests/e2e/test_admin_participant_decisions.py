@@ -43,6 +43,7 @@ def test_repeatable_mail_recipient_editor_persists_draft(record_mail_env, partic
         page.locator('[name="password"]').fill('secret')
         page.locator('button[type="submit"]').click()
         assert page.goto(f'{base}/admin/forms/{env.form_id}/edit?tab=emails').status == 200
+        page.locator('[data-workflow-notifications] > summary').click()
         source = page.locator('[name="notification_notice_recipient_type"]')
         expect(source).to_have_value('repeatable_group')
         source.select_option('submission')

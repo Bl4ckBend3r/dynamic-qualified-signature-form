@@ -4786,8 +4786,8 @@ def test_new_submission_notification_editor_saves_draft_and_requires_form_permis
     assert page.status_code == 200
     assert "Powiadomienia o nowych zgłoszeniach" in page.get_data(as_text=True)
     assert "Powiadomienia o dokumentach" in page.get_data(as_text=True)
-    assert 'name="system_mail_disabled"' in page.get_data(as_text=True)
-    assert 'name="system_mail_disabled" checked' not in page.get_data(as_text=True)
+    # Pozytywny przełącznik: zaznaczony oznacza system_mail_disabled = False.
+    assert 'name="system_mail_enabled" checked' in page.get_data(as_text=True)
     assert 'name="document_notifications_enabled"' in page.get_data(as_text=True)
     step_ids = re.findall(r'name="document_notification_steps" value="([^"]+)"', page.get_data(as_text=True))
     assert len(step_ids) >= 2
@@ -4821,7 +4821,8 @@ def test_new_submission_notification_editor_saves_draft_and_requires_form_permis
         assert version and version.definition_json["new_submission_notification"]["recipient_email"] == "office@example.org"
         assert version.definition_json["system_mail_disabled"] is True
     reloaded = admin_client.get(f"/admin/forms/{form_id}/edit?tab=emails").get_data(as_text=True)
-    assert 'name="system_mail_disabled" checked' in reloaded
+    assert 'name="system_mail_enabled"' in reloaded
+    assert 'name="system_mail_enabled" checked' not in reloaded
     assert 'name="document_notifications_enabled" checked' in reloaded
     for step_id in step_ids[:2]:
         assert f'name="document_notification_steps" value="{step_id}" checked' in reloaded

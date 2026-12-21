@@ -1,0 +1,54 @@
+{# Pola edytora układu wiadomości. Każda kontrolka ma prawdziwe pole formularza, więc zapis działa także bez JavaScript. #}
+
+{% macro error_line(key) %}<p class="mle-error" id="mle-{{ key }}-error" data-error-for="{{ key }}" hidden></p>{% endmacro %}
+
+{% macro color(key, label, help, value, auto="") %}
+<div class="mle-field mle-color" data-field="{{ key }}">
+  <label for="mle-{{ key }}">{{ label }}</label>
+  <p class="mle-help" id="mle-{{ key }}-help">{{ help }}</p>
+  <div class="mle-color__row">
+    <input type="color" class="mle-color__picker" data-picker="{{ key }}" value="{{ value or '#1d2e5b' }}" aria-label="{{ label }} — próbnik kolorów">
+    <input type="text" class="mle-color__hex" id="mle-{{ key }}" name="layout_{{ key }}" value="{{ value }}" maxlength="7"
+           spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="{{ auto or '#rrggbb' }}"
+           aria-describedby="mle-{{ key }}-help mle-{{ key }}-error">
+    <button type="button" class="mle-button mle-button--small" data-show-color="{{ key }}" aria-pressed="false" aria-label="Pokaż w podglądzie: {{ label }}" title="Pokaż w podglądzie, gdzie występuje ten kolor">Pokaż</button>
+    <button type="button" class="mle-button mle-button--small" data-reset="{{ key }}" aria-label="{{ 'Ustaw automatycznie' if auto else 'Przywróć domyślny' }}: {{ label }}">{{ "Automatyczny" if auto else "Domyślny" }}</button>
+  </div>
+  {{ error_line(key) }}
+</div>
+{% endmacro %}
+
+{% macro number(key, label, value, spec, unit="px", help="", step=1) %}
+{% set limits = spec.numbers[key] %}
+<div class="mle-field mle-number" data-field="{{ key }}">
+  <label for="mle-{{ key }}">{{ label }}</label>
+  {% if help %}<p class="mle-help" id="mle-{{ key }}-help">{{ help }}</p>{% endif %}
+  <div class="mle-number__row">
+    <input type="range" data-range="{{ key }}" min="{{ limits[0] }}" max="{{ limits[1] }}" step="{{ step }}" value="{{ value }}" aria-label="{{ label }} — suwak">
+    <input type="number" id="mle-{{ key }}" name="layout_{{ key }}" min="{{ limits[0] }}" max="{{ limits[1] }}" step="1" value="{{ value }}" inputmode="numeric"
+           aria-describedby="{% if help %}mle-{{ key }}-help {% endif %}mle-{{ key }}-error">
+    <span class="mle-unit" aria-hidden="true">{{ unit }}</span>
+  </div>
+  {{ error_line(key) }}
+</div>
+{% endmacro %}
+
+{% macro choice(key, legend, options, value, kind="text") %}
+<fieldset class="mle-field mle-choice mle-choice--{{ kind }}" data-field="{{ key }}">
+  <legend>{{ legend }}</legend>
+  <div class="mle-choice__list">
+    {% for option, label in options %}
+    <label class="mle-option">
+      <input type="radio" name="layout_{{ key }}" value="{{ option }}" {% if value == option %}checked{% endif %}>
+      {% if kind == "position" %}
+      <span class="mle-schema" data-schema="{{ option }}" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      {% elif kind == "align" %}
+      <span class="mle-align" data-align="{{ option }}" aria-hidden="true"><i></i><i></i><i></i></span>
+      {% endif %}
+      <span>{{ label }}</span>
+    </label>
+    {% endfor %}
+  </div>
+  {{ error_line(key) }}
+</fieldset>
+{% endmacro %}

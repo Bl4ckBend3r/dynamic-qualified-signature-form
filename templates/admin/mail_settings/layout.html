@@ -1,134 +1,291 @@
 {% extends "admin/base.html" %}
+{% import "admin/mail_settings/_layout_fields.html" as fields %}
 {% block title %}Układ wiadomości{% endblock %}
 
 {% block content %}
+<form method="post" class="mle" data-mail-layout data-view="settings" novalidate
+      data-preview-url="{{ url_for('admin.system_mail_layout_preview') }}">
+  <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+  <input type="hidden" name="base_revision" value="{{ revision }}">
 
-<div class="admin-page-title">
-  <div>
-    <h1>Układ wiadomości</h1>
-    <p>Globalne ustawienia wyglądu e-maili.</p>
+  <header class="mle-bar">
+    <div class="mle-bar__title">
+      <h1>Układ wiadomości</h1>
+      <span class="mle-pill">Ustawienie globalne</span>
+    </div>
+    <p class="mle-status" data-status data-state="saved" role="status">Wszystkie zmiany zapisane</p>
+    <div class="mle-bar__actions">
+      <button type="button" class="mle-button" data-undo disabled title="Cofnij (Ctrl+Z)">Cofnij</button>
+      <button type="button" class="mle-button" data-redo disabled title="Ponów (Ctrl+Shift+Z)">Ponów</button>
+      <details class="mle-menu" data-restore-menu>
+        <summary class="mle-button">Przywróć</summary>
+        <div class="mle-menu__list">
+          <button type="button" data-discard disabled>
+            <strong>Odrzuć niezapisane zmiany</strong>
+            <span>Wraca do ostatnio zapisanego układu.</span>
+          </button>
+          <button type="button" data-defaults>
+            <strong>Wczytaj ustawienia domyślne</strong>
+            <span>Niczego nie zapisuje. Możesz to cofnąć.</span>
+          </button>
+        </div>
+      </details>
+      <button type="submit" class="admin-button" data-save>Zapisz układ</button>
+    </div>
+  </header>
+
+  <p class="mle-scope">
+    Zapis zmienia wygląd <strong>wszystkich wiadomości platformy</strong> dotyczących zgłoszeń, dokumentów i szkoleń, we wszystkich formularzach.
+    Nie zmienia treści wiadomości, stopek ani ustawień SMTP.
+  </p>
+  <div class="mle-banner" data-conflict role="alert" hidden>
+    <p><strong>Ktoś inny zapisał układ w międzyczasie.</strong> Twoje zmiany są nadal w edytorze.</p>
+    <button type="button" class="mle-button" data-conflict-reload>Wczytaj zapisaną wersję</button>
+    <button type="button" class="mle-button" data-conflict-overwrite>Zapisz moją wersję</button>
   </div>
-</div>
+  <p class="mle-message" data-message data-visible="false" role="status"></p>
 
-<form method="post" class="admin-card admin-form">
-  <input type="hidden"
-         name="csrf_token"
-         value="{{ admin_csrf_token() }}">
-
-  <div class="admin-form-grid">
-
-    <label>
-      <span>Nazwa platformy</span>
-      <input name="layout_platform_name"
-             value="{{ layout.platform_name }}">
-    </label>
-
-    <label>
-      <span>Kolor główny</span>
-      <input type="color"
-             name="layout_primary_color"
-             value="{{ layout.primary_color }}">
-    </label>
-
-    <label>
-      <span>Kolor akcentu</span>
-      <input type="color"
-             name="layout_accent_color"
-             value="{{ layout.accent_color }}">
-    </label>
-
-    <label>
-      <span>Tło wiadomości</span>
-      <input type="color"
-             name="layout_body_background"
-             value="{{ layout.body_background | default('#f0f1f5') }}">
-    </label>
-
-    <label>
-      <span>Tło karty</span>
-      <input type="color"
-             name="layout_card_background"
-             value="{{ layout.card_background | default('#ffffff') }}">
-    </label>
-
-    <label>
-      <span>Tło bloku treści</span>
-      <input type="color"
-             name="layout_light_panel_background"
-             value="{{ layout.light_panel_background | default('#f7f3ec') }}">
-    </label>
-
-    <label>
-      <span>Logo</span>
-      <select name="layout_logo_id">
-        <option value="">Bez logo</option>
-        {% for logo in logos %}
-        <option value="{{ logo.id }}"
-          {% if layout.logo_id == logo.id %}selected{% endif %}>
-          {{ logo.name }}
-        </option>
-        {% endfor %}
-      </select>
-    </label>
-
-    <label>
-      <span>Położenie logo</span>
-      <select name="layout_logo_position">
-        {% for value, label in [
-          ('none', 'Brak'),
-          ('header', 'Nagłówek'),
-          ('before_content', 'Przed treścią'),
-          ('after_content', 'Po treści')
-        ] %}
-        <option value="{{ value }}"
-          {% if layout.logo_position == value %}selected{% endif %}>
-          {{ label }}
-        </option>
-        {% endfor %}
-      </select>
-    </label>
-
-    <label>
-      <span>Wyrównanie logo</span>
-      <select name="layout_logo_alignment">
-        {% for value, label in [
-          ('left', 'Do lewej'),
-          ('center', 'Do środka'),
-          ('right', 'Do prawej')
-        ] %}
-        <option value="{{ value }}"
-          {% if layout.logo_alignment == value %}selected{% endif %}>
-          {{ label }}
-        </option>
-        {% endfor %}
-      </select>
-    </label>
-
-    <label>
-      <span>Wysokość logo (px)</span>
-      <input type="number"
-             min="16" max="200"
-             name="layout_logo_height_px"
-             value="{{ layout.logo_height_px }}">
-    </label>
-
+  <div class="mle-tabs" role="group" aria-label="Widok edytora">
+    <button type="button" data-view-button="settings" aria-pressed="true">Ustawienia</button>
+    <button type="button" data-view-button="preview" aria-pressed="false">Podgląd</button>
   </div>
 
-  <div class="admin-form-actions">
-    <button type="submit" class="admin-button">
-      Zapisz układ
-    </button>
+  <div class="mle-workspace">
+    <div class="mle-settings" data-settings>
+
+      <details class="mle-section" id="mle-identity" open>
+        <summary><h2>Identyfikacja wizualna</h2></summary>
+        <div class="mle-section__body">
+          <div class="mle-field" data-field="platform_name">
+            <label for="mle-platform_name">Nazwa platformy</label>
+            <p class="mle-help" id="mle-platform_name-help">Widoczna nad tytułem wiadomości. Puste pole ukrywa ten wiersz.</p>
+            <input type="text" id="mle-platform_name" name="layout_platform_name" value="{{ layout.platform_name }}" maxlength="{{ spec.name_limit }}"
+                   aria-describedby="mle-platform_name-help mle-platform_name-error">
+            {{ fields.error_line("platform_name") }}
+          </div>
+          <details class="mle-more">
+            <summary>Czym różni się od innych nazw?</summary>
+            <dl>
+              <dt>Nazwa platformy</dt><dd>Podpis całego serwisu. Zmieniasz ją tutaj.</dd>
+              <dt>Nazwa nadawcy</dt><dd>Widoczna w skrzynce jako „od kogo”. Zmieniasz ją w <a href="{{ url_for('admin.system_mail_settings') }}">ustawieniach SMTP</a>.</dd>
+              <dt>Nazwa formularza</dt><dd>Pojawia się w danych zgłoszenia. Pochodzi z ustawień formularza.</dd>
+              <dt>Tytuł wiadomości</dt><dd>Duży nagłówek, np. „Potwierdzenie otrzymania zgłoszenia”. Zależy od <a href="{{ url_for('admin.system_mail_templates') }}">rodzaju wiadomości</a>.</dd>
+              <dt>Nazwa projektu</dt><dd>Należy do treści formularza i dokumentów. Układ wiadomości jej nie używa.</dd>
+            </dl>
+          </details>
+        </div>
+      </details>
+
+      <details class="mle-section" id="mle-colors">
+        <summary><h2>Paleta kolorów</h2><span class="mle-flag" data-contrast-flag hidden></span></summary>
+        <div class="mle-section__body">
+          <div class="mle-js" role="group" aria-labelledby="mle-palettes-label">
+            <p class="mle-label" id="mle-palettes-label">Gotowe palety</p>
+            <div class="mle-palettes">
+              {% for palette in spec.palettes %}
+              <button type="button" class="mle-palette" data-palette="{{ palette.id }}" aria-pressed="false">
+                <span class="mle-palette__swatches" aria-hidden="true">
+                  {% for key in ["primary_color", "accent_color", "body_background", "card_background", "light_panel_background"] %}<i style="background:{{ palette.colors[key] }}"></i>{% endfor %}
+                </span>
+                {{ palette.name }}
+              </button>
+              {% endfor %}
+            </div>
+          </div>
+          {{ fields.color("primary_color", "Kolor główny", "Tytuł, nazwa platformy, tekst treści i tło bloku z danymi zgłoszenia.", layout.primary_color) }}
+          {{ fields.color("accent_color", "Kolor akcentu", "Wartości w bloku z danymi zgłoszenia i linia przy instrukcji.", layout.accent_color) }}
+          {{ fields.color("body_background", "Tło zewnętrzne wiadomości", "Obszar dookoła karty z wiadomością.", layout.body_background) }}
+          {{ fields.color("card_background", "Tło głównej karty", "Powierzchnia, na której leżą wszystkie elementy.", layout.card_background) }}
+          {{ fields.color("light_panel_background", "Tło bloków informacyjnych", "Blok z treścią wiadomości i blok instrukcji.", layout.light_panel_background) }}
+          <div class="mle-contrast mle-js">
+            <h3>Kontrast tekstu</h3>
+            <p class="mle-help">Wymagane minimum WCAG 2.2 AA: 4,5:1, a dla dużego tekstu 3:1. Sprawdzane są tylko kolory, nie cała dostępność wiadomości.</p>
+            <ul data-contrast></ul>
+          </div>
+        </div>
+      </details>
+
+      <details class="mle-section" id="mle-logo">
+        <summary><h2>Logo i nagłówek</h2></summary>
+        <div class="mle-section__body">
+          <fieldset class="mle-field" data-field="logo_id">
+            <legend>Logo z biblioteki</legend>
+            {% if logos|length > 6 %}
+            <input type="search" class="mle-logo-search mle-js" data-logo-search placeholder="Szukaj po nazwie" aria-label="Szukaj logo po nazwie">
+            {% endif %}
+            <div class="mle-logos">
+              <label class="mle-option mle-logo">
+                <input type="radio" name="layout_logo_id" value="" {% if not layout.logo_id %}checked{% endif %}>
+                <span class="mle-logo__none" aria-hidden="true"></span><span>Bez logo</span>
+              </label>
+              {% if missing_logo %}
+              <label class="mle-option mle-logo">
+                <input type="radio" name="layout_logo_id" value="{{ layout.logo_id }}" checked>
+                <span class="mle-logo__none" aria-hidden="true"></span><span>Logo niedostępne</span>
+              </label>
+              {% endif %}
+              {% for logo in logos %}
+              <label class="mle-option mle-logo" data-logo-name="{{ logo.name|lower }}">
+                <input type="radio" name="layout_logo_id" value="{{ logo.id }}" {% if layout.logo_id == logo.id %}checked{% endif %}>
+                <img src="{{ url_for('admin.logo_asset', logo_id=logo.id) }}" alt="" loading="lazy"><span>{{ logo.name }}</span>
+              </label>
+              {% endfor %}
+            </div>
+            <p class="mle-help" data-logo-empty role="status" hidden>Brak logo o takiej nazwie.</p>
+            {% if missing_logo %}<p class="mle-help">Zapisane logo zostało wyłączone lub usunięte, więc nie pojawia się w wiadomościach. Wybierz inne.</p>{% endif %}
+            {{ fields.error_line("logo_id") }}
+            <p class="mle-help"><a href="{{ url_for('admin.logos_list') }}">Zarządzaj biblioteką logo</a></p>
+          </fieldset>
+          <div data-when="logo">
+            {{ fields.choice("logo_position", "Położenie logo", [("none", "Bez logo"), ("header", "W nagłówku"), ("before_content", "Przed treścią"), ("after_content", "Po treści")], layout.logo_position, "position") }}
+            <div data-when="logo-visible">
+              {{ fields.choice("logo_alignment", "Wyrównanie logo", [("left", "Do lewej"), ("center", "Do środka"), ("right", "Do prawej")], layout.logo_alignment, "align") }}
+              {{ fields.number("logo_height_px", "Wysokość logo", layout.logo_height_px, spec, help="Proporcje obrazu są zachowane. Szerokie logo zmniejsza się na telefonie.") }}
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <details class="mle-section" id="mle-typography">
+        <summary><h2>Typografia</h2></summary>
+        <div class="mle-section__body">
+          <div class="mle-field" data-field="font_family_id">
+            <label for="mle-font_family_id">Czcionka</label>
+            <p class="mle-help" id="mle-font_family_id-help">Tylko czcionki zainstalowane w systemach. Gdy którejś brakuje, program pocztowy użyje podobnej.</p>
+            <select id="mle-font_family_id" name="layout_font_family_id" aria-describedby="mle-font_family_id-help mle-font_family_id-error">
+              {% for value, label in fonts %}<option value="{{ value }}" {% if layout.font_family_id == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+            {{ fields.error_line("font_family_id") }}
+          </div>
+          {{ fields.number("title_size_px", "Rozmiar tytułu", layout.title_size_px, spec) }}
+          {{ fields.number("section_heading_size_px", "Rozmiar nagłówków sekcji", layout.section_heading_size_px, spec, help="Np. „Dokumenty”, „Dalsze działanie”.") }}
+          {{ fields.number("text_size_px", "Rozmiar tekstu", layout.text_size_px, spec) }}
+          {{ fields.number("line_height_percent", "Interlinia", layout.line_height_percent, spec, unit="%", step=5) }}
+          {{ fields.color("heading_color", "Kolor nagłówków", "Tytuł, nazwa platformy i nagłówki sekcji. Domyślnie jak kolor główny.", layout.heading_color, "automatyczny") }}
+          {{ fields.color("content_text_color", "Kolor tekstu", "Treść, instrukcja, lista dokumentów i stopka. Automatyczny: treść w kolorze głównym, pozostałe granatowe.", layout.content_text_color, "automatyczny") }}
+          {{ fields.color("link_color", "Kolor linków", "Linki w treści, instrukcji i stopce. Automatyczny pozostawia wybór programowi pocztowemu.", layout.link_color, "automatyczny") }}
+        </div>
+      </details>
+
+      <details class="mle-section" id="mle-spacing">
+        <summary><h2>Układ i odstępy</h2></summary>
+        <div class="mle-section__body">
+          <figure class="mle-diagram">
+            <div class="mle-diagram__outer" aria-hidden="true"><span>margines zewnętrzny</span>
+              <div class="mle-diagram__card"><span>odstęp od krawędzi karty</span>
+                <div class="mle-diagram__block"><span>odstęp wewnątrz bloku</span><b>Treść</b></div>
+              </div>
+            </div>
+            <figcaption>Margines oddziela kartę od okna. Odstępy wewnętrzne oddzielają treść od krawędzi karty i bloku.</figcaption>
+          </figure>
+          {{ fields.number("container_width_px", "Maksymalna szerokość wiadomości", layout.container_width_px, spec, step=10, help="Najbezpieczniejsza wartość to 600 px. Na telefonie karta zawsze dopasowuje się do ekranu.") }}
+          {{ fields.number("outer_margin_px", "Margines nad i pod kartą", layout.outer_margin_px, spec) }}
+          {{ fields.number("card_top_padding_px", "Odstęp u góry karty", layout.card_top_padding_px, spec) }}
+          {{ fields.number("content_padding_px", "Odstęp od krawędzi karty", layout.content_padding_px, spec) }}
+          {{ fields.number("block_padding_px", "Odstęp wewnątrz bloków", layout.block_padding_px, spec) }}
+          {{ fields.number("section_gap_px", "Odstęp między sekcjami", layout.section_gap_px, spec) }}
+          {{ fields.number("card_radius_px", "Zaokrąglenie karty", layout.card_radius_px, spec, help="Outlook dla Windows pokazuje proste rogi.") }}
+          {{ fields.number("card_border_px", "Grubość obramowania karty", layout.card_border_px, spec) }}
+        </div>
+      </details>
+
+      <details class="mle-section" id="mle-elements">
+        <summary><h2>Przyciski i elementy wiadomości</h2></summary>
+        <div class="mle-section__body">
+          {{ fields.choice("action_style", "Odnośnik „Dalsze działanie”", [("link", "Zwykły link"), ("button", "Przycisk")], layout.action_style) }}
+          <div data-when="button">
+            {{ fields.color("button_background", "Tło przycisku", "Domyślnie jak kolor główny.", layout.button_background, "automatyczny") }}
+            {{ fields.color("button_text_color", "Tekst przycisku", "Napis na przycisku.", layout.button_text_color) }}
+            {{ fields.choice("button_alignment", "Wyrównanie przycisku", [("left", "Do lewej"), ("center", "Do środka"), ("right", "Do prawej")], layout.button_alignment, "align") }}
+            {{ fields.number("button_radius_px", "Zaokrąglenie przycisku", layout.button_radius_px, spec) }}
+            {{ fields.number("button_padding_y_px", "Wysokość wnętrza przycisku", layout.button_padding_y_px, spec, help="Odstęp nad i pod napisem.") }}
+            {{ fields.number("button_padding_x_px", "Szerokość wnętrza przycisku", layout.button_padding_x_px, spec, help="Odstęp po bokach napisu.") }}
+          </div>
+          <h3>Blok z danymi zgłoszenia</h3>
+          {{ fields.color("details_background", "Tło bloku", "Używane też w końcowej notatce. Domyślnie jak kolor główny.", layout.details_background, "automatyczny") }}
+          {{ fields.color("details_text_color", "Tekst bloku", "Nazwy pól, np. „Numer zgłoszenia”.", layout.details_text_color) }}
+          <h3>Bloki i linie</h3>
+          {{ fields.number("block_radius_px", "Zaokrąglenie bloków", layout.block_radius_px, spec) }}
+          {{ fields.color("border_soft", "Kolor obramowań i linii", "Ramka bloku z treścią, ramka karty i linia nad stopką.", layout.border_soft) }}
+          {{ fields.choice("footer_separator", "Linia nad stopką", [("none", "Brak"), ("line", "Pozioma linia")], layout.footer_separator) }}
+        </div>
+      </details>
+
+      <details class="mle-section" id="mle-footer">
+        <summary><h2>Stopka wiadomości</h2></summary>
+        <div class="mle-section__body">
+          {% if footer %}
+          <p>Aktywna stopka ogólna: <strong>{{ footer.name }}</strong></p>
+          {% elif layout.footer_html %}
+          <p>Nie ma aktywnej stopki ogólnej. Wiadomości używają starszej stopki zapisanej w układzie.</p>
+          {% else %}
+          <p>Nie ma aktywnej stopki ogólnej, więc wiadomości wychodzą bez stopki.</p>
+          {% endif %}
+          {% if footer_frame %}<iframe class="mle-footer-frame" title="Podgląd stopki ogólnej" sandbox srcdoc="{{ footer_frame }}"></iframe>{% endif %}
+          <ul class="mle-rules">
+            <li>Formularz z własną aktywną stopką używa jej. Pozostałe formularze używają stopki ogólnej.</li>
+            <li>Opublikowana wersja formularza zapamiętuje stopkę z chwili publikacji. Późniejsza zmiana stopki jej nie obejmuje.</li>
+            <li>W starszych formularzach bez wersji potwierdzenie otrzymania zgłoszenia zawsze ma stopkę ogólną.</li>
+          </ul>
+          <p><a href="{{ url_for('admin.global_mail_footer_edit') }}">Edytuj stopkę ogólną</a></p>
+        </div>
+      </details>
+
+      <details class="mle-section mle-js" id="mle-advanced">
+        <summary><h2>Ustawienia zaawansowane</h2></summary>
+        <div class="mle-section__body">
+          <p>Plik JSON pozwala przenieść wygląd do innej instalacji. Nie zawiera wybranego logo, stopki ani danych SMTP.</p>
+          <div class="mle-row">
+            <button type="button" class="mle-button" data-export>Eksportuj wygląd</button>
+            <button type="button" class="mle-button" data-import>Importuj wygląd</button>
+            <input type="file" accept=".json,application/json" data-import-file hidden aria-label="Plik z wyglądem wiadomości">
+          </div>
+          <p class="mle-help">Import tylko wczytuje wartości do edytora. Sprawdź podgląd, a potem zapisz układ.</p>
+        </div>
+      </details>
+    </div>
+
+    <section class="mle-preview" aria-label="Podgląd wiadomości">
+      <div class="mle-preview__tools mle-js">
+        <label class="mle-preview__type"><span>Przykładowa wiadomość</span>
+          <select data-mail-type>
+            {% for item in mail_types %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+          </select>
+        </label>
+        <div class="mle-devices" role="group" aria-label="Szerokość podglądu">
+          <button type="button" data-device="desktop" aria-pressed="true">Komputer</button>
+          <button type="button" data-device="tablet" aria-pressed="false">Tablet</button>
+          <button type="button" data-device="phone" aria-pressed="false">Telefon</button>
+        </div>
+        <button type="button" class="mle-button" data-dark aria-pressed="false" title="Przybliżona symulacja odwracania kolorów">Symulacja ciemnej skrzynki</button>
+        <button type="button" class="mle-button" data-expand aria-pressed="false">Powiększ</button>
+      </div>
+      <div class="mle-preview__meta">
+        <p class="mle-subject">Temat: <strong data-subject>{{ preview_subject }}</strong></p>
+        <p class="mle-preview__state" data-preview-state data-state="current" role="status">Podgląd aktualny</p>
+        <span class="mle-size mle-js" data-size></span>
+      </div>
+      <div class="mle-elements mle-js" role="group" aria-label="Przejdź do ustawień elementu">
+        <span aria-hidden="true">Ustawienia:</span>
+        <button type="button" data-goto="mle-logo">Logo</button>
+        <button type="button" data-goto="mle-typography">Tytuł i tekst</button>
+        <button type="button" data-goto="mle-colors">Kolory i tła</button>
+        <button type="button" data-goto="mle-spacing">Odstępy</button>
+        <button type="button" data-goto="mle-elements">Dane i przycisk</button>
+        <button type="button" data-goto="mle-footer">Stopka</button>
+      </div>
+      <div class="mle-stage" data-stage tabindex="0" role="region" aria-label="Wiadomość — obszar przewijany">
+        <div class="mle-canvas" data-canvas>
+          <iframe title="Podgląd wiadomości" sandbox srcdoc="{{ preview_html }}" data-frame></iframe>
+        </div>
+      </div>
+      <p class="mle-help">Dane są przykładowe, a linki nieaktywne. Podgląd pokazuje przeglądarka, więc Gmail czy Outlook mogą wyświetlić wiadomość nieco inaczej.</p>
+    </section>
   </div>
 </form>
-
-<section class="admin-card" style="margin-top:24px;">
-  <h2>Podgląd zapisanego układu</h2>
-  <iframe
-    title="Podgląd wiadomości"
-    sandbox
-    srcdoc="{{ preview_html }}"
-    style="width:100%;height:620px;border:0;background:white;">
-  </iframe>
-</section>
-
+<script type="application/json" id="mail-layout-spec">{{ spec|tojson }}</script>
+{% for module in ["colors", "contrast", "fields", "preview", "save", "store", "transfer"] %}
+<link rel="modulepreload" href="{{ url_for('static', filename='js/mail_layout_editor/' ~ module ~ '.js') }}">
+{% endfor %}
+<script type="module" src="{{ url_for('static', filename='js/mail_layout_editor/main.js') }}"></script>
 {% endblock %}

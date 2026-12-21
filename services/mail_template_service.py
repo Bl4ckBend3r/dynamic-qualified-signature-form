@@ -15,6 +15,7 @@ from jinja2 import ChainableUndefined, TemplateError
 from jinja2.sandbox import SandboxedEnvironment
 
 from form_loader import evaluate_scoped_condition
+from services.mail_layout_spec import FONT_STACKS, normalize_layout
 from services.status_catalog import get_status_label
 from services.form_option_service import option_label_for_value
 from services.workflow_service import workflow_status_label
@@ -731,6 +732,29 @@ def _mail_document_names(context: dict[str, Any]) -> list[str]:
     return [str(item) for item in explicit if item is not None and str(item).strip()] if isinstance(explicit, (list, tuple)) else []
 
 
+def _with_link_color(content: str, color: str) -> str:
+    """Colour links that have no colour of their own; mail clients need it inline."""
+    if not color or not content:
+        return content
+    applier = _InlineStyleApplier([("a", f"color:{color};")])
+    applier.feed(content)
+    applier.close()
+    return applier.html()
+
+
+def _action_button(look: dict[str, Any], url: str, label: str, background: str) -> str:
+    # A coloured cell stays visible in clients that ignore padding or rounded corners on links.
+    padding = f'{look["button_padding_y_px"]}px {look["button_padding_x_px"]}px'
+    radius = f'border-radius:{look["button_radius_px"]}px;'
+    return (
+        f'<table role="presentation" align="{look["button_alignment"]}" cellpadding="0" cellspacing="0" class="platform-button" '
+        'style="border-collapse:separate;"><tr>'
+        f'<td align="center" bgcolor="{background}" style="background:{background};{radius}mso-padding-alt:{padding};">'
+        f'<a href="{url}" style="display:inline-block;padding:{padding};{radius}color:{look["button_text_color"]};'
+        f'font-size:{look["text_size_px"]}px;font-weight:700;text-decoration:none;">{label}</a></td></tr></table>'
+    )
+
+
 def render_platform_mail_html(
     template,
     context: dict[str, Any],
@@ -738,6 +762,20 @@ def render_platform_mail_html(
     layout: dict[str, Any] | None = None,
 ) -> str:
     mail_layout = {**MAIL_LAYOUT, **(layout or {})}
+    look = normalize_layout(layout)
+    side, gap, block = look["content_padding_px"], look["section_gap_px"], look["block_padding_px"]
+    text_size, heading_size = look["text_size_px"], look["section_heading_size_px"]
+    line_height = f'{look["line_height_percent"] / 100:g}'
+    content_color = look["content_text_color"] or mail_layout["primary_color"]
+    title_color = look["heading_color"] or mail_layout["primary_color"]
+    heading_style = f'color:{look["heading_color"]};' if look["heading_color"] else ""
+    details_background = look["details_background"] or mail_layout["primary_color"]
+    details_color = look["details_text_color"]
+    border_color = look["border_soft"]
+    # Text outside the coloured blocks inherits from <body>; only a changed size is repeated inline.
+    inherited_size = "" if text_size == 16 else f"font-size:{text_size}px;"
+    block_radius = look["block_radius_px"]
+    block_collapse = "collapse" if block_radius == 20 else "separate"
     title = render_template_text(getattr(template, "content_title", "") or getattr(template, "name", "") or "Wiadomosc", context)
     body_html = ""
     for source in (
@@ -760,26 +798,27 @@ def render_platform_mail_html(
             formatted_instruction, context, escape_html=True))
     instruction_heading = (
         "" if re.match(r"(?is)^\s*<h[1-4]\b[^>]*>\s*Instrukcja\s*</h[1-4]>", instruction_html)
-        else '<h2 class="platform-instruction-title" style="margin:0 0 8px;font-size:20px;line-height:1.3;">Instrukcja</h2>'
+        else '<h2 class="platform-instruction-title" style="margin:0 0 8px;font-size:'
+             f'{heading_size}px;line-height:1.3;{heading_style}">Instrukcja</h2>'
     )
     instruction_section = (
-        f'<tr><td style="padding:0 24px 16px;">'
+        f'<tr class="platform-instruction"><td style="padding:0 {side}px {gap}px;">'
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
         f'style="border-collapse:collapse;background:{mail_layout["light_panel_background"]};'
         f'border-left:3px solid {mail_layout["accent_color"]};">'
-        f'<tr><td style="padding:16px 20px;color:{mail_layout["primary_color"]};'
-        f'font-size:16px;line-height:1.5;word-break:break-word;">'
+        f'<tr><td style="padding:{block - 8}px {block - 4}px;color:{content_color};'
+        f'font-size:{text_size}px;line-height:{(look["line_height_percent"] + 10) / 100:g};word-break:break-word;">'
         f'{instruction_heading}'
-        f'{instruction_html}</td></tr></table></td></tr>'
+        f'{_with_link_color(instruction_html, look["link_color"])}</td></tr></table></td></tr>'
         if html_to_text(instruction_html).strip()
         else ""
     )
     footer_note = sanitize_content_html(render_template_text(
         getattr(template, "footer_note", "") or "", context, escape_html=True))
     footer_note_section = (
-        '<tr class="platform-footer-note"><td style="padding:0 24px 16px;">'
-        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:{mail_layout["primary_color"]};border-radius:20px;">'
-        f'<tr><td style="padding:24px;color:#ffffff;font-size:16px;line-height:1.4;">{footer_note}</td></tr></table>'
+        f'<tr class="platform-footer-note"><td style="padding:0 {side}px {gap}px;">'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:{block_collapse};background:{details_background};border-radius:{block_radius}px;">'
+        f'<tr><td style="padding:{block}px;color:{details_color};font-size:{text_size}px;line-height:{line_height};">{_with_link_color(footer_note, details_color if look["link_color"] else "")}</td></tr></table>'
         '</td></tr>'
         if html_to_text(footer_note).strip()
         else ""
@@ -790,8 +829,8 @@ def render_platform_mail_html(
     platform_name = html.escape(str(mail_layout.get("platform_name") or ""))
     platform_name_section = (
         f'<tr><td class="platform-name" '
-        f'style="padding:0 24px 12px;text-align:center;'
-        f'color:{mail_layout["primary_color"]};font-size:16px;font-weight:700;">'
+        f'style="padding:0 {side}px 12px;text-align:center;'
+        f'color:{title_color};font-size:{text_size}px;font-weight:700;">'
         f'{platform_name}</td></tr>'
         if platform_name
         else ""
@@ -818,7 +857,7 @@ def render_platform_mail_html(
         f'<div class="platform-logo platform-logo-{logo_position}" data-logo-position="{logo_position}" '
         f'align="{logo_alignment}" style="text-align:{logo_alignment};">'
         f'<img src="{logo_url}" alt="" height="{logo_height}" '
-        f'style="height:{logo_height}px;width:auto;max-width:100%;display:block;border:0;margin:{logo_margin};">'
+        f'style="height:{logo_height}px;width:auto;max-width:100%;object-fit:contain;object-position:{logo_alignment} center;display:block;border:0;margin:{logo_margin};">'
         "</div>"
         if logo_position != "none" and logo_url
         else ""
@@ -827,7 +866,7 @@ def render_platform_mail_html(
     def logo_row(position: str) -> str:
         if logo_position != position or not logo_block:
             return ""
-        return f'<tr><td style="padding:0 24px 16px;">{logo_block}</td></tr>'
+        return f'<tr><td style="padding:0 {side}px {gap}px;">{logo_block}</td></tr>'
 
     header_logo_section = logo_row("header")
     before_content_logo_section = logo_row("before_content")
@@ -837,8 +876,16 @@ def render_platform_mail_html(
     # rendered exclusively by MailDispatchService.build_footer().
     footer_parts = [footer_html]
     footer_content = "\n".join(part for part in footer_parts if part)
-    footer_section = (
-        f'<tr><td class="platform-layout-footer" style="padding:0 24px 16px;">{footer_content}</td></tr>'
+    footer_separator = (
+        f'<tr class="platform-footer-separator"><td style="padding:0 {side}px {gap}px;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
+        f'<td height="1" style="height:1px;border-top:1px solid {border_color};font-size:0;line-height:0;">&nbsp;</td>'
+        '</tr></table></td></tr>'
+        if look["footer_separator"] == "line" else ""
+    )
+    footer_section = footer_separator + (
+        f'<tr><td class="platform-layout-footer" style="padding:0 {side}px {gap}px;{inherited_size}">'
+        f'{_with_link_color(footer_content, look["link_color"])}</td></tr>'
         if footer_content
         else ""
     )
@@ -849,28 +896,29 @@ def render_platform_mail_html(
     ]
     info_rows = [(str(label), str(value)) for label, value in info_rows if label not in (None, "") and value not in (None, "")]
     info_html = "".join(
-        f'<tr><td style="padding:4px 0;color:#ffffff;font-size:16px;line-height:1.4;word-break:break-word;">'
+        f'<tr><td style="padding:4px 0;color:{details_color};font-size:{text_size}px;line-height:{line_height};word-break:break-word;">'
         f'<strong>{html.escape(label)}:</strong> '
         f'<strong style="color:{mail_layout["accent_color"]};">{html.escape(value)}</strong>'
         f'</td></tr>'
         for label, value in info_rows
     )
     info_section = (
-        f'<tr class="platform-mail-details"><td style="padding:0 24px 16px;">'
-        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:{mail_layout["primary_color"]};border-radius:20px;"><tr><td style="padding:24px;">'
+        f'<tr class="platform-mail-details"><td style="padding:0 {side}px {gap}px;">'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:{block_collapse};background:{details_background};border-radius:{block_radius}px;"><tr><td style="padding:{block}px;">'
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">{info_html}</table>'
         f'</td></tr></table></td></tr>'
         if info_html and getattr(template, "include_submission_details", True) is not False else ""
     )
     body_section = (
-        f'<tr class="platform-mail-body"><td style="padding:0 24px 16px;">'
-        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:{mail_layout["light_panel_background"]};border:1px solid {mail_layout["border_soft"]};border-radius:20px;"><tr><td style="padding:24px;color:{mail_layout["primary_color"]};font-size:16px;line-height:1.4;">{body_html}</td></tr></table>'
+        f'<tr class="platform-mail-body"><td style="padding:0 {side}px {gap}px;">'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:{block_collapse};background:{mail_layout["light_panel_background"]};border:1px solid {border_color};border-radius:{block_radius}px;"><tr><td style="padding:{block}px;color:{content_color};font-size:{text_size}px;line-height:{line_height};">{_with_link_color(body_html, look["link_color"])}</td></tr></table>'
         f'</td></tr>'
         if html_to_text(body_html).strip() else ""
     )
     documents = _mail_document_names(context)
     documents_section = (
-        '<tr><td style="padding:0 24px 16px;"><h2 style="margin:0 0 12px;font-size:20px;">Dokumenty</h2>'
+        f'<tr class="platform-documents"><td style="padding:0 {side}px {gap}px;{inherited_size}">'
+        f'<h2 style="margin:0 0 12px;font-size:{heading_size}px;{heading_style}">Dokumenty</h2>'
         '<ul style="margin:0;padding-left:20px;">'
         + "".join(f'<li style="padding:0 0 6px;">{html.escape(item)}</li>' for item in documents)
         + '</ul></td></tr>'
@@ -879,15 +927,52 @@ def render_platform_mail_html(
     action_text = str(context.get("mail_action_text") or "").strip()
     action_url = str(context.get("mail_action_url") or "").strip()
     safe_action_url = action_url if action_url.lower().startswith(("https://", "http://")) else ""
+    action_label = html.escape(str(context.get("mail_action_link_label") or "Przejdź do zgłoszenia"))
+    action_href = html.escape(safe_action_url, quote=True)
+    if not safe_action_url:
+        action_link = ""
+    elif look["action_style"] == "button":
+        action_link = _action_button(look, action_href, action_label, look["button_background"] or mail_layout["primary_color"])
+    else:
+        action_link = _with_link_color(f'<a href="{action_href}">{action_label}</a>', look["link_color"])
     action_section = (
-        '<tr><td style="padding:0 24px 20px;"><h2 style="margin:0 0 8px;font-size:20px;">Dalsze działanie</h2>'
-        f'<p style="margin:0 0 8px;">{html.escape(action_text)}</p>'
-        + (f'<a href="{html.escape(safe_action_url, quote=True)}">'
-           f'{html.escape(str(context.get("mail_action_link_label") or "Przejdź do zgłoszenia"))}</a>'
-           if safe_action_url else "")
-        + '</td></tr>'
+        f'<tr class="platform-action"><td style="padding:0 {side}px {gap + 4}px;{inherited_size}">'
+        f'<h2 style="margin:0 0 8px;font-size:{heading_size}px;{heading_style}">Dalsze działanie</h2>'
+        f'<p style="margin:0 0 8px;">{html.escape(action_text)}</p>{action_link}</td></tr>'
         if action_text or safe_action_url else ""
     )
+    width = look["container_width_px"]
+    card_style = f'width:100%;max-width:{width}px;'
+    if look["card_radius_px"] or look["card_border_px"]:
+        card_style += f'border-collapse:separate;border-radius:{look["card_radius_px"]}px;'
+        if look["card_border_px"]:
+            card_style += f'border:{look["card_border_px"]}px solid {border_color};'
+    else:
+        card_style += "border-collapse:collapse;"
+    card_style += f'background:{mail_layout["card_background"]};'
+    font_family = mail_layout["font_family"]
+    if look["font_family_id"] != "arial":
+        font_family = FONT_STACKS[look["font_family_id"]][1]
+        card_style += f"font-family:{font_family};"
+    text_color = look["content_text_color"] or mail_layout["text_color"]
+    if look["content_text_color"]:
+        card_style += f"color:{text_color};"
+    # Outlook for Windows ignores max-width, so a chosen width needs a table only Outlook can see.
+    outlook_open = outlook_close = ""
+    if width != 600:
+        outlook_open = (f'<!--[if mso]><table role="presentation" align="center" width="{width}" cellpadding="0" '
+                        'cellspacing="0"><tr><td><![endif]-->\n')
+        outlook_close = "\n<!--[if mso]></td></tr></table><![endif]-->"
+    card_top = (
+        f'<tr><td height="{look["card_top_padding_px"]}" style="height:{look["card_top_padding_px"]}px;'
+        'font-size:0;line-height:0;">&nbsp;</td></tr>\n' if look["card_top_padding_px"] else ""
+    )
+    mobile_rules = ""
+    if look["title_size_px"] > 30:
+        mobile_rules += "\n  .platform-title h1 { font-size:30px !important; }"
+    if logo_block:
+        # A wide logo narrowed to the screen keeps its proportions also without object-fit support.
+        mobile_rules += f"\n  .platform-logo img {{ height:auto !important; max-height:{logo_height}px !important; }}"
     return f"""<!doctype html>
 <html lang="pl">
 <head>
@@ -895,17 +980,17 @@ def render_platform_mail_html(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 @media(max-width:550px) {{
-  .platform-title {{ font-size:29.4px !important; }}
+  .platform-title {{ font-size:29.4px !important; }}{mobile_rules}
 }}
 </style>
 </head>
-<body style="margin:0;padding:0;background:{mail_layout["body_background"]};font-family:{mail_layout["font_family"]};color:{mail_layout["text_color"]};line-height:1.4;">
+<body style="margin:0;padding:0;background:{mail_layout["body_background"]};font-family:{font_family};color:{text_color};line-height:{line_height};">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:{mail_layout["body_background"]};">
-<tr><td align="center" style="padding:24px 0;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="platform-mail-card" style="width:100%;max-width:600px;border-collapse:collapse;background:{mail_layout["card_background"]};">
-    {header_logo_section}
+<tr><td align="center" style="padding:{look["outer_margin_px"]}px 0;">
+{outlook_open}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="platform-mail-card" style="{card_style}">
+{card_top}    {header_logo_section}
     {platform_name_section}
-<tr><td class="platform-title" style="padding:0 24px 16px;text-align:center;"><h1 style="margin:0;color:{mail_layout["primary_color"]};font-size:30px;font-weight:700;line-height:1.3;">{html.escape(title)}</h1></td></tr>
+<tr><td class="platform-title" style="padding:0 {side}px {gap}px;text-align:center;"><h1 style="margin:0;color:{title_color};font-size:{look["title_size_px"]}px;font-weight:700;line-height:1.3;">{html.escape(title)}</h1></td></tr>
     {before_content_logo_section}
     {info_section}
     {body_section}
@@ -915,7 +1000,7 @@ def render_platform_mail_html(
     {action_section}
     {footer_note_section}
     {footer_section}
-</table>
+</table>{outlook_close}
 </td></tr>
 </table>
 </body>

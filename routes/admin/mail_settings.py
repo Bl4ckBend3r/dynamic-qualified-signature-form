@@ -12,6 +12,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from form_loader import EMAIL_REGEX
 from models import EmailLog, PlatformMailTemplate, SystemMailSettings
 from services.admin_login_rate_limit_service import LoginRateLimitPolicy
+from services.mail_layout_preview_service import sample_mail_context
+from services.mail_layout_spec import FONT_STACKS, editor_spec, layout_revision, normalize_layout, parse_layout_form
 from services.mail_settings_service import diagnose_smtp_error
 from services.mail_template_service import html_to_text, sanitize_content_html
 
@@ -149,15 +151,7 @@ def system_mail_template_detail(mail_type_id):
     categories = dict.fromkeys(variable.category for variable in variables)
     for category in categories:
         categories[category] = tuple(variable for variable in variables if variable.category == category)
-    context = {variable.name: variable.example for variable in variables}
-    context.update(template.context_defaults)
-    context.update(
-        mail_details=[("Numer zgłoszenia", "ZGŁ-2026-001"),
-                      ("Formularz", "Wniosek o szkolenie"), ("Data", "10.11.2026")],
-        survey_description_lines=[context.get("survey_description", "")],
-        session_name_lines=[context.get("session_name", "")],
-        mail_message_lines=[],
-    )
+    context = sample_mail_context(mail_type_id, template)
     error = ""
 
     with db_session_factory()() as db:
@@ -243,72 +237,113 @@ def system_mail_template_detail(mail_type_id):
         preview_subject=preview_subject,
     ), (422 if error else 200)
 
+
+def _mail_logo_url(logo) -> str:
+    """Preview address of a logo on the host used by the administrator, not on a configured public one."""
+    path = url_for("public_forms.logo_asset", logo_id=logo.id, filename=logo.filename, _external=False)
+    return f"{request.scheme}://{request.host}{path}"
+
+
+def _submitted_layout(db, stored: dict):
+    """Validated form values on top of the saved layout; the footer text never comes from this form."""
+    logo_ids = {logo.id for logo in list_active_logos(db)}
+    if stored.get("logo_id"):
+        # A logo switched off after saving is not sent, but must not block saving other settings.
+        logo_ids.add(stored["logo_id"])
+    return parse_layout_form(request.form, logo_ids=logo_ids)
+
+
+def _layout_json(status: int = 200, **payload):
+    response = jsonify(ok=status < 400, **payload)
+    response.status_code = status
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @bp.route("/mail-settings/layout", methods=["GET", "POST"])
 @login_required
 @permission_required("can_manage_site")
 def system_mail_layout():
-    from services.mail_template_service import render_platform_mail_html
-    from models import Logo
-
-    service = current_app.extensions["services"].mail_settings_service
+    services = current_app.extensions["services"]
+    service = services.mail_settings_service
 
     with db_session_factory()() as db:
-        layout = service.get_layout(db)
-        logos = list_active_logos(db)
-
+        settings = db.execute(select(SystemMailSettings).order_by(SystemMailSettings.id)).scalars().first()
+        stored = dict(settings.layout_config or {}) if settings else {}
         if request.method == "POST":
-            settings = service.get_or_create_system_settings(db)
-
-            form_data = request.form.to_dict()
-            form_data["layout_footer_html"] = layout.get("footer_html", "")
-
-            logo_id = str(form_data.get("layout_logo_id") or "").strip()
-            if logo_id and logo_id not in {str(logo.id) for logo in logos}:
-                flash("Wybierz aktywne logo.", "error")
+            values, errors = _submitted_layout(db, stored)
+            if errors:
+                if _wants_json():
+                    return _layout_json(422, errors=errors, error="Popraw zaznaczone ustawienia.")
+                for message in dict.fromkeys(errors.values()):
+                    flash(message, "error")
                 return redirect(url_for("admin.system_mail_layout"))
-
-            settings.layout_config = {
-                **(settings.layout_config or {}),
-                **service.layout_from_form(form_data),
-            }
+            revision = request.form.get("base_revision", "")
+            if revision and revision != layout_revision(stored) and request.form.get("overwrite") != "1":
+                message = "Układ został w międzyczasie zmieniony przez inną osobę."
+                if _wants_json():
+                    return _layout_json(409, conflict=True, error=message)
+                flash(message, "error")
+                return redirect(url_for("admin.system_mail_layout"))
+            settings = settings or service.get_or_create_system_settings(db)
+            settings.layout_config = {**stored, **values}
             settings.updated_by_user_id = g.admin_user.id
-
+            new_revision = layout_revision(settings.layout_config)
             db.commit()
+            if _wants_json():
+                return _layout_json(revision=new_revision)
             flash("Układ wiadomości został zapisany.", "success")
             return redirect(url_for("admin.system_mail_layout"))
 
-        preview_layout = dict(layout)
-
-        if layout.get("logo_id") and layout.get("logo_position") != "none":
-            logo = db.get(Logo, layout["logo_id"])
-            if logo and logo.active:
-                preview_layout["logo_url"] = url_for(
-                    "public_forms.logo_asset",
-                    logo_id=logo.id,
-                    filename=logo.filename,
-                    _external=True,
-                )
-
-        sample = load_default_template("submission_received")
-
-        context = {
-            "mail_details": [
-                ("Numer zgłoszenia", "TEST-2026-001"),
-                ("Formularz", "Przykładowy formularz"),
-                ("Data", "10.11.2026"),
-            ]
-        }
-
-        preview_html = render_platform_mail_html(
-            sample, context, layout=preview_layout
-        )
-
+        layout = normalize_layout(stored)
+        logos = list_active_logos(db)
+        preview_service = services.mail_layout_preview_service
+        footer = preview_service.global_footer(db)
+        try:
+            preview = preview_service.render(
+                db, mail_type_id="submission_received", layout=layout, logo_url_builder=_mail_logo_url)
+        except TemplateError:
+            preview = {"html": "", "subject": ""}
         return render_template(
             "admin/mail_settings/layout.html",
             layout=layout,
+            revision=layout_revision(stored),
+            spec=editor_spec(),
+            fonts=[(key, name) for key, (name, _stack) in FONT_STACKS.items()],
             logos=logos,
-            preview_html=preview_html,
+            missing_logo=bool(layout["logo_id"]) and layout["logo_id"] not in {logo.id for logo in logos},
+            mail_types=SYSTEM_MAIL_TYPES,
+            preview_html=preview["html"],
+            preview_subject=preview["subject"],
+            footer=footer,
+            footer_frame=preview_service.footer_frame(footer, layout, _mail_logo_url),
         )
+
+
+@bp.post("/mail-settings/layout/preview")
+@login_required
+@permission_required("can_manage_site")
+def system_mail_layout_preview():
+    """Render unsaved values. The session is only read and always rolled back."""
+    mail_type_id = request.form.get("mail_type", "submission_received")
+    if mail_type_id not in SYSTEM_MAIL_BY_ID:
+        return _layout_json(422, error="Nieznany rodzaj wiadomości.")
+    services = current_app.extensions["services"]
+    with db_session_factory()() as db:
+        try:
+            stored = services.mail_settings_service.get_layout(db)
+            values, errors = _submitted_layout(db, stored)
+            if errors:
+                return _layout_json(422, errors=errors, error="Popraw zaznaczone ustawienia.")
+            preview = services.mail_layout_preview_service.render(
+                db, mail_type_id=mail_type_id, layout={**stored, **values}, logo_url_builder=_mail_logo_url)
+        except (TemplateError, SystemMailTemplateError) as exc:
+            current_app.logger.warning("mail_layout_preview_failed type=%s error=%s", mail_type_id, type(exc).__name__)
+            return _layout_json(422, error="Nie można wyświetlić tej wiadomości. Sprawdź treść jej szablonu.")
+        finally:
+            db.rollback()
+    return _layout_json(**preview)
+
 
 @bp.post("/mail-settings/test")
 @login_required

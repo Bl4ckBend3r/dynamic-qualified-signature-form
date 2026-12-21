@@ -16,27 +16,15 @@ from sqlalchemy import select
 
 from form_loader import EMAIL_REGEX
 from models import SystemMailSettings
+from services.mail_layout_spec import CHOICES, DEFAULT_LAYOUT, normalize_layout
 from services.mail_template_service import sanitize_content_html
 
 
 MAIL_MODES = {"system", "custom", "disabled"}
 SMTP_SECURITY_MODES = ("starttls", "ssl", "none")
 SMTP_HOST_RE = re.compile(r"^[A-Za-z0-9._-]{1,253}$|^\[[0-9A-Fa-f:.]+\]$")
-LOGO_POSITIONS = {"none", "header", "before_content", "after_content"}
-LOGO_ALIGNMENTS = {"left", "center", "right"}
-DEFAULT_LAYOUT = {
-    "platform_name": "Platforma formularzy",
-    "primary_color": "#1d2e5b",
-    "accent_color": "#c8a35d",
-    "footer_html": "",
-    "logo_id": None,
-    "logo_position": "none",
-    "logo_alignment": "center",
-    "logo_height_px": 64,
-    "body_background": "#f0f1f5",
-    "card_background": "#ffffff",
-    "light_panel_background": "#f7f3ec",
-}
+LOGO_POSITIONS = set(CHOICES["logo_position"][1])
+LOGO_ALIGNMENTS = set(CHOICES["logo_alignment"][1])
 DEFAULT_SMTP_TIMEOUT = 10
 
 SMTP_TIMEOUT_MESSAGE = (
@@ -265,7 +253,10 @@ class MailSettingsService:
             settings.smtp_password_encrypted = self.encrypt_password(password)
         elif form_data.get("system_smtp_clear_password") == "on":
             settings.smtp_password_encrypted = None
-        settings.layout_config = self.layout_from_form(form_data)
+        # The SMTP page shows only a part of the layout: what it does not submit stays as saved.
+        parsed = self.layout_from_form(form_data)
+        submitted = {key: value for key, value in parsed.items() if form_data.get(f"layout_{key}") is not None}
+        settings.layout_config = {**parsed, **(settings.layout_config or {}), **submitted}
         settings.updated_by_user_id = updated_by_user_id
 
     def resolve_smtp(self, db, form, app_config: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -298,17 +289,7 @@ class MailSettingsService:
 
     def get_layout(self, db) -> dict[str, Any]:
         settings = db.execute(select(SystemMailSettings).order_by(SystemMailSettings.id)).scalars().first()
-        layout = dict(DEFAULT_LAYOUT)
-        if settings and isinstance(settings.layout_config, dict):
-            layout.update(settings.layout_config)
-        if layout.get("logo_position") not in LOGO_POSITIONS:
-            layout["logo_position"] = DEFAULT_LAYOUT["logo_position"]
-        if layout.get("logo_alignment") not in LOGO_ALIGNMENTS:
-            layout["logo_alignment"] = DEFAULT_LAYOUT["logo_alignment"]
-        layout["logo_height_px"] = _bounded_int(
-            layout.get("logo_height_px"), DEFAULT_LAYOUT["logo_height_px"], 16, 200
-        )
-        return layout
+        return normalize_layout(settings.layout_config if settings else None)
 
     def config_from_form(self, form_data, *, prefix: str) -> dict[str, Any]:
         return {
@@ -352,7 +333,7 @@ class MailSettingsService:
                 form_data.get("layout_light_panel_background"),
                 DEFAULT_LAYOUT["light_panel_background"],
             ),
-                    }
+        }
 
     def test_connection(self, config: Mapping[str, Any]) -> None:
         host = str(config.get("smtp_host") or config.get("host") or "").strip()

@@ -3,6 +3,7 @@
 {% block title %}Układ wiadomości{% endblock %}
 
 {% block content %}
+{% set mail_section = 'layout' %}{% include "admin/mail_settings/_mail_nav.html" %}
 <form method="post" class="mle" data-mail-layout data-view="settings" novalidate
       data-preview-url="{{ url_for('admin.system_mail_layout_preview') }}">
   <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">

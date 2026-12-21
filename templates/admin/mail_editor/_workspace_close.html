@@ -1,0 +1,9 @@
+{# Koniec przestrzeni roboczej: edytor, uchwyt zmiany szerokości, podgląd. #}
+  <div class="mte-editor" data-edit-pane>
+    {% include "admin/mail_editor/_content.html" %}
+  </div>
+  <div class="mte-splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Szerokość podglądu"
+       aria-controls="podglad" aria-valuemin="25" aria-valuemax="65" aria-valuenow="45" data-splitter
+       title="Przeciągnij albo użyj strzałek ← →, aby zmienić szerokość podglądu"></div>
+  {% include "admin/mail_editor/_preview.html" %}
+</div>

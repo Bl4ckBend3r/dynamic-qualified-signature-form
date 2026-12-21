@@ -1,0 +1,108 @@
+{# Okna dialogowe wspólne dla edytorów. Test: recipients, admin_email, smtp_summary, smtp_ready, scenarios. #}
+<dialog class="mte-dialog" data-link-dialog aria-labelledby="mte-link-title">
+  <form method="dialog" data-link-form>
+    <h2 id="mte-link-title">Link</h2>
+    <label for="mte-link-text">Tekst linku</label>
+    <input id="mte-link-text" data-link-text>
+    <label for="mte-link-variable">Adres z danych wiadomości</label>
+    <select id="mte-link-variable" data-link-variable><option value="">— wpiszę adres —</option></select>
+    <label for="mte-link-url">Adres</label>
+    <input id="mte-link-url" data-link-url type="url" placeholder="https://" aria-describedby="mte-link-error">
+    <p class="mte-error" id="mte-link-error" data-link-error role="alert"></p>
+    <label class="mte-check"><input type="checkbox" data-link-button> Pokaż jako przycisk</label>
+    <div class="mte-dialog__actions">
+      <button type="button" class="mle-button" data-dialog-close>Anuluj</button>
+      <button type="submit" class="admin-button" value="ok">Wstaw</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="mte-dialog" data-condition-dialog aria-labelledby="mte-condition-title">
+  <form method="dialog" data-condition-form>
+    <h2 id="mte-condition-title">Sekcja warunkowa</h2>
+    <p class="mle-help">Treść pojawi się w wiadomości tylko wtedy, gdy warunek jest spełniony.</p>
+    <label for="mte-condition-variable">Gdy</label>
+    <select id="mte-condition-variable" data-condition-variable></select>
+    <label for="mte-condition-operator">Warunek</label>
+    <select id="mte-condition-operator" data-condition-operator>
+      <option value="filled">jest wypełnione</option>
+      <option value="empty">jest puste</option>
+      <option value="eq">jest równe</option>
+      <option value="ne">jest różne od</option>
+    </select>
+    <label for="mte-condition-value">Wartość</label>
+    <input id="mte-condition-value" data-condition-value maxlength="120">
+    <label for="mte-condition-text">Treść sekcji</label>
+    <textarea id="mte-condition-text" data-condition-text rows="3"></textarea>
+    <div class="mte-dialog__actions">
+      <button type="button" class="mle-button" data-dialog-close>Anuluj</button>
+      <button type="submit" class="admin-button" value="ok">Wstaw</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="mte-dialog" data-image-dialog aria-labelledby="mte-image-title">
+  <form method="dialog" data-image-form>
+    <h2 id="mte-image-title">Obraz z biblioteki logo</h2>
+    <p class="mle-help">Tylko obrazy z biblioteki logo platformy — bez obcych adresów i śledzenia.</p>
+    <label for="mte-image-logo">Obraz</label>
+    <select id="mte-image-logo" data-image-logo></select>
+    <label for="mte-image-alt">Tekst alternatywny</label>
+    <input id="mte-image-alt" data-image-alt required maxlength="200" aria-describedby="mte-image-help">
+    <p class="mle-help" id="mte-image-help">Opisz obraz dla osób, które go nie widzą lub mają wyłączone obrazy.</p>
+    <label for="mte-image-width">Szerokość (px)</label>
+    <input id="mte-image-width" data-image-width type="number" min="16" max="600" value="160">
+    <label for="mte-image-align">Wyrównanie</label>
+    <select id="mte-image-align" data-image-align><option value="left">Do lewej</option><option value="center">Do środka</option><option value="right">Do prawej</option></select>
+    <div class="mte-dialog__actions">
+      <button type="button" class="mle-button" data-dialog-close>Anuluj</button>
+      <button type="submit" class="admin-button" value="ok">Wstaw</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="mte-dialog" data-html-dialog aria-labelledby="mte-html-title">
+  <form method="dialog">
+    <h2 id="mte-html-title">Blok HTML (zaawansowane)</h2>
+    <p class="mle-help">Kod przejdzie przez filtr bezpieczeństwa: skrypty, formularze i obce obrazy zostaną usunięte przy zapisie.</p>
+    <label for="mte-html-code">Kod HTML</label>
+    <textarea id="mte-html-code" data-html-code rows="8" spellcheck="false"></textarea>
+    <div class="mte-dialog__actions">
+      <button type="button" class="mle-button" data-dialog-close>Anuluj</button>
+      <button type="submit" class="admin-button" value="ok">Wstaw</button>
+    </div>
+  </form>
+</dialog>
+
+{% if test_send_url %}
+<dialog class="mte-dialog mte-dialog--wide" data-test-dialog aria-labelledby="mte-test-title" id="test">
+  <form method="dialog" data-test-form>
+    <h2 id="mte-test-title">Wiadomość testowa</h2>
+    <p>Wysyła bieżącą treść z edytora — także niezapisaną — z tematem zaczynającym się od „[TEST]”. Dane są przykładowe, linki nie prowadzą do zgłoszeń, a wysyłka nie uruchamia procesu i nie trafia do historii zgłoszeń.</p>
+    <div class="mte-test-grid">
+      <div>
+        <label for="mte-test-recipient">Odbiorca</label>
+        <select id="mte-test-recipient" data-test-recipient>
+          {% for email in recipients %}<option value="{{ email }}" {% if email == admin_email %}selected{% endif %}>{{ email }}</option>{% endfor %}
+        </select>
+        <p class="mle-help">Tylko adresy aktywnych kont panelu — nigdy adresy uczestników.</p>
+        <label for="mte-test-scenario">Scenariusz wiadomości testowej</label>
+        <select id="mte-test-scenario" data-test-scenario>
+          {% for key, label in (test_scenarios | default(scenarios)).items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+        </select>
+        <p class="mte-test-config" data-state="{{ 'ok' if smtp_ready else 'error' }}">{{ smtp_summary }}</p>
+      </div>
+      <div class="mte-test-preview">
+        <p><span class="mle-help">Temat:</span> <strong data-test-subject></strong></p>
+        <iframe title="Treść wiadomości testowej" sandbox data-test-frame></iframe>
+      </div>
+    </div>
+    <p class="mte-test-result" data-test-result role="status" aria-live="polite"></p>
+    <div class="mte-dialog__actions">
+      <button type="button" class="mle-button" data-dialog-close>Zamknij</button>
+      <button type="submit" class="admin-button" value="ok" data-test-send {% if not smtp_ready %}disabled aria-describedby="mte-test-blocked"{% endif %}>Wyślij</button>
+    </div>
+    {% if not smtp_ready %}<p class="mte-error" id="mte-test-blocked">Wysyłka testowa jest niedostępna, bo poczta nie jest skonfigurowana.</p>{% endif %}
+  </form>
+</dialog>
+{% endif %}

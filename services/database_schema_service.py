@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -116,9 +117,56 @@ REQUIRED_SCHEMA_COLUMNS: dict[str, frozenset[str]] = {
             "is_active",
         }
     ),
+    "platform_mail_template_versions": frozenset(
+        {
+            "template_type",
+            "number",
+            "status",
+            "subject",
+            "html_body",
+            "text_body",
+            "change_note",
+            "source",
+            "revision",
+            "created_by_user_id",
+            "activated_by_user_id",
+            "created_at",
+            "updated_at",
+            "activated_at",
+        }
+    ),
 }
 
 MIGRATION_HINT = "Database schema is behind Alembic head. Run: alembic upgrade head"
+
+_MISSING_TABLE_PATTERNS = (
+    re.compile(r"Table '(?:[^'.]+\.)?([^'.]+)' doesn't exist"),  # MySQL / MariaDB 1146
+    re.compile(r'relation "(?:[^".]+\.)?([^".]+)" does not exist'),  # PostgreSQL 42P01
+    re.compile(r"no such table: (?:\w+\.)?(\w+)"),  # SQLite
+)
+
+
+def missing_table_from_error(exc: BaseException) -> str | None:
+    """Name of the table a database error reports as missing, or None for any other error.
+
+    A missing table means the schema is behind the code (migration not applied),
+    which needs an operator action, not a retry.
+    """
+    if not isinstance(exc, (sa.exc.ProgrammingError, sa.exc.OperationalError)):
+        return None
+    original = getattr(exc, "orig", None)
+    args = getattr(original, "args", ()) or ()
+    code = args[0] if args else None
+    pgcode = getattr(original, "pgcode", None) or getattr(getattr(original, "diag", None), "sqlstate", None)
+    message = str(original if original is not None else exc)
+    known_code = code == 1146 or pgcode == "42P01" or "no such table" in message
+    if not known_code:
+        return None
+    for pattern in _MISSING_TABLE_PATTERNS:
+        match = pattern.search(message)
+        if match:
+            return match.group(1)
+    return "unknown"
 
 
 def database_readiness_status(database_url: str | None) -> dict:

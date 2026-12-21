@@ -1,81 +1,115 @@
 {% extends "admin/base.html" %}
-{% block title %}Szablony maili{% endblock %}
+{% block title %}Szablony wiadomości — {{ form.name }}{% endblock %}
 {% block content %}
-<div class="admin-page-title">
+{% set mail_section = 'forms' %}{% include "admin/mail_settings/_mail_nav.html" %}
+{% set list_url = url_for('admin.mail_templates_list', form_id=form.id) %}
+{% set return_url = list_url ~ ('?' ~ request.query_string.decode() if request.query_string else '') %}
+<div class="mtm" data-noun="szablonów">
+  <header class="admin-page-title mtm-head">
     <div>
-        <p class="admin-eyebrow">{{ form.name }}</p>
-        <h1>Szablony maili</h1>
+      <p class="admin-eyebrow"><a href="{{ url_for('admin.mail_templates_index') }}">Szablony formularzy</a></p>
+      <h1>{{ form.name }}</h1>
+      <p>Wiadomości tego formularza. Wysyłane automatycznie na wybranym etapie procesu albo ręcznie ze zgłoszenia.</p>
     </div>
-    <div class="admin-actions mail-template-list__toolbar">
-        {% if not read_only %}
-        <a class="admin-button-secondary" href="{{ url_for('admin.mail_template_import_html', form_id=form.id) }}">Importuj HTML</a>
-        {% if g.admin_user.role == 'super_admin' %}<a class="admin-button-secondary" href="{{ url_for('admin.mail_template_import_zip', form_id=form.id) }}" title="Techniczny import kompletnej paczki HTML/TXT i zasobów">Import ZIP (zaawansowane)</a>{% endif %}
-        <a class="admin-button" href="{{ url_for('admin.mail_template_edit', form_id=form.id) }}">Dodaj szablon</a>
-        {% endif %}
+    {% if not read_only %}
+    <div class="mtm-head__actions">
+      <a class="admin-button" href="{{ url_for('admin.mail_template_edit', form_id=form.id) }}">Dodaj szablon</a>
+      <details class="mtm-menu">
+        <summary class="admin-button-secondary">Importuj</summary>
+        <ul>
+          <li><a href="{{ url_for('admin.mail_template_import_html', form_id=form.id) }}">Importuj HTML</a></li>
+          {% if g.admin_user.role == 'super_admin' %}<li><a href="{{ url_for('admin.mail_template_import_zip', form_id=form.id) }}">Import ZIP (zaawansowane)</a></li>{% endif %}
+        </ul>
+      </details>
+      <a class="admin-button-secondary" href="{{ url_for('admin.mail_footers_list', form_id=form.id) }}">Stopka</a>
     </div>
-</div>
-{% if read_only %}<div class="admin-alert admin-alert-info"><strong>Widok tylko do odczytu.</strong> Możesz przeglądać szablony, ale nie możesz ich zapisywać, importować ani usuwać.</div>{% endif %}
-<div class="admin-card admin-table-wrap mail-template-list" role="region" aria-label="Lista szablonów maili" tabindex="0">
-    <table class="admin-table mail-template-list__table">
-        <colgroup><col class="mail-template-list__col-template"><col class="mail-template-list__col-type"><col class="mail-template-list__col-subject"><col class="mail-template-list__col-trigger"><col class="mail-template-list__col-active"><col class="mail-template-list__col-actions"></colgroup>
-        <thead>
-            <tr>
-                <th scope="col">Szablon</th>
-                <th scope="col">Typ</th>
-                <th scope="col">Temat</th>
-                <th scope="col">Wyzwalanie</th>
-                <th scope="col">Aktywność</th>
-                <th scope="col">Akcje</th>
-            </tr>
-        </thead>
-        <tbody>
-        {% for template in templates %}
-            <tr>
-                <td><strong class="mail-template-list__name">{{ template.name }}</strong><span class="mail-template-list__title">Tytuł: {{ template.content_title or "—" }}</span></td>
-                <td>{{ template_labels.get(template.template_type, template.template_type or template.mail_type) }}</td>
-                <td class="mail-template-list__subject">{% if template.subject %}{{ template.subject }}{% else %}<span class="mail-template-list__empty">—</span>{% endif %}</td>
-                <td><div class="mail-template-list__triggers">
-                    <div><span>Zdarzenie</span>{% if template.trigger_event %}<strong title="{{ template.trigger_event }}">{{ trigger_labels.events.get(template.trigger_event, template.trigger_event|replace('_', ' ')|capitalize) }}</strong>{% else %}<span class="mail-template-list__empty">—</span>{% endif %}</div>
-                    <div><span>Status</span>{% if template.trigger_status %}<span class="admin-badge admin-badge-info" title="{{ template.trigger_status }}">{{ trigger_labels.statuses.get(template.trigger_status, template.trigger_status|replace('_', ' ')|capitalize) }}</span>{% else %}<span class="mail-template-list__empty">—</span>{% endif %}{% if template.is_default_for_status %}<span class="admin-badge admin-badge-info">Domyślny</span>{% endif %}</div>
-                    <div><span>Decyzja</span>{% if template.trigger_decision %}<strong title="{{ template.trigger_decision }}">{{ trigger_labels.decisions.get(template.trigger_decision, template.trigger_decision|replace('_', ' ')|capitalize) }}</strong>{% else %}<span class="mail-template-list__empty">—</span>{% endif %}</div>
-                </div></td>
-                <td><span class="admin-badge {% if template.is_active %}admin-badge-success{% else %}admin-badge-muted{% endif %}">{{ "Aktywny" if template.is_active else "Nieaktywny" }}</span></td>
-                <td>
-                    <div class="admin-actions mail-template-list__actions">
-                        {% if read_only %}<span>Tylko do odczytu</span>{% else %}
-                        <a class="admin-button-secondary" href="{{ url_for('admin.mail_template_edit', form_id=form.id, template_id=template.id) }}">Edytuj</a>
-                        <button class="admin-button-danger" type="button" data-admin-modal-target="delete-mail-template-{{ template.id }}">Usuń</button>
-                        <dialog class="admin-modal admin-modal-backdrop" id="delete-mail-template-{{ template.id }}" role="dialog" aria-modal="true" aria-labelledby="delete-mail-template-title-{{ template.id }}" data-admin-modal>
-                            <form method="dialog" class="admin-modal__surface">
-                                <header class="admin-modal__header"><h2 id="delete-mail-template-title-{{ template.id }}">Usunąć szablon maila?</h2></header>
-                                <div class="admin-modal__body"><p>Ta operacja usunie szablon oraz powiązane zasoby. Wysłane wcześniej maile i zgłoszenia pozostaną bez zmian.</p></div>
-                                <footer class="admin-modal__footer">
-                                    <button class="admin-button-secondary" value="cancel" type="submit" autofocus>Anuluj</button>
-                                    <button class="admin-button-danger" value="confirm" type="button" data-submit-delete="delete-mail-template-post-{{ template.id }}">Usuń</button>
-                                </footer>
-                            </form>
-                        </dialog>
-                        <form id="delete-mail-template-post-{{ template.id }}" method="post" action="{{ url_for('admin.mail_template_delete', form_id=form.id, template_id=template.id) }}" hidden>
-                            <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
-                        </form>
-                        {% endif %}
-                    </div>
-                </td>
-            </tr>
-        {% else %}
-            <tr><td colspan="6">Brak szablonów.</td></tr>
-        {% endfor %}
-        </tbody>
+    {% endif %}
+  </header>
+
+  {% if read_only %}<p class="admin-alert admin-alert-info"><strong>Widok tylko do odczytu.</strong> Możesz przeglądać szablony, ale nie możesz ich zapisywać, importować ani usuwać.</p>{% endif %}
+
+  {% if stats.total %}
+  <p class="mtm-summary">{{ stats.total }} {{ "szablon" if stats.total == 1 else "szablonów" if stats.total >= 5 else "szablony" }} · {{ stats.active }} włączonych · {{ stats.automatic }} wysyłanych automatycznie{% if stats.attention %} · <strong>{{ stats.attention }} wymaga konfiguracji</strong>{% endif %}</p>
+
+  <form class="mtm-filters mtm-filters--compact" method="get" data-mtm-filters role="search" aria-label="Wyszukiwanie i filtry">
+    <label class="mtm-filters__search"><span>Szukaj</span>
+      <input type="search" name="q" value="{{ applied.q }}" placeholder="Nazwa, temat, etap" data-mtm-search></label>
+    {% for name, label in (("state", "Stan"), ("sending", "Wysyłka")) %}
+    <label><span>{{ label }}</span>
+      <select name="{{ name }}">{% for value, text in filters[name].items() %}<option value="{{ value }}" {% if applied[name] == value %}selected{% endif %}>{{ text }}</option>{% endfor %}</select></label>
+    {% endfor %}
+    <label><span>Sortuj</span>
+      <select name="sort">{% for key, text in sorts.items() %}<option value="{{ key }}" {% if applied.sort == key %}selected{% endif %}>{{ text }}</option>{% endfor %}</select></label>
+    <div class="mtm-filters__actions">
+      <button type="submit" class="admin-button-secondary" data-mtm-apply>Filtruj</button>
+      {% if is_filtered %}<a class="mtm-link" href="{{ list_url }}">Wyczyść filtry</a>{% endif %}
+    </div>
+  </form>
+  <p class="mtm-count" role="status" aria-live="polite" data-mtm-count>Wyświetlono {{ items | length }} z {{ stats.total }} szablonów.</p>
+  {% endif %}
+
+  {% if not stats.total %}
+  <section class="admin-card mtm-empty">
+    <h2>Ten formularz nie ma jeszcze własnych wiadomości</h2>
+    <p>Bez nich formularz korzysta z <a href="{{ url_for('admin.system_mail_templates') if has_permission('can_manage_site') else '#' }}">wiadomości systemowych</a>. Dodaj szablon, jeśli uczestnicy tego formularza mają dostać inną treść albo wiadomość na wybranym etapie procesu.</p>
+    {% if not read_only %}<a class="admin-button" href="{{ url_for('admin.mail_template_edit', form_id=form.id) }}">Dodaj pierwszy szablon</a>{% endif %}
+  </section>
+  {% elif not items %}
+  <section class="admin-card mtm-empty">
+    <h2>Żaden szablon nie pasuje do filtrów</h2>
+    <a class="admin-button-secondary" href="{{ list_url }}">Pokaż wszystkie</a>
+  </section>
+  {% else %}
+  <div class="admin-card mtm-list">
+    <table class="admin-table mtm-table">
+      <caption class="visually-hidden">Szablony wiadomości formularza {{ form.name }}</caption>
+      <thead><tr>
+        <th scope="col">Szablon</th><th scope="col">Kiedy i do kogo</th><th scope="col">Stan</th><th scope="col"><span class="visually-hidden">Akcje</span></th>
+      </tr></thead>
+      <tbody>
+      {% for item in items %}
+        {% set edit_url = url_for('admin.mail_template_edit', form_id=form.id, template_id=item.id) %}
+        <tr data-mtm-row data-search="{{ [item.name, item.description, item.subject, item.trigger] | join(' ') | lower }}">
+          <th scope="row">
+            {% if read_only %}<span class="mtm-name">{{ item.name }}</span>{% else %}<a class="mtm-name" href="{{ edit_url }}">{{ item.name }}</a>{% endif %}
+            {% if item.description %}<span class="mtm-muted">{{ item.description }}</span>{% endif %}
+            {% if item.subject %}<span class="mtm-subject">Temat: {{ item.subject }}</span>{% endif %}
+          </th>
+          <td><span>{{ item.trigger }}</span><span class="mtm-muted">{{ item.recipient }}</span></td>
+          <td>
+            <span class="mtm-state" data-state="{{ {'active': 'ok', 'inactive': 'blocked', 'needs_setup': 'attention'}[item.state] }}">{{ item.state_label }}</span>
+            {% for problem in item.problems %}<span class="mtm-problem">{{ problem }}</span>{% endfor %}
+            {% if item.modified %}<span class="mtm-muted">Zmieniono {{ item.modified.strftime("%d.%m.%Y %H:%M") }}</span>{% endif %}
+          </td>
+          <td class="mtm-actions">
+            {% if not read_only %}
+            <a class="admin-button-secondary" href="{{ edit_url }}" aria-label="Edytuj: {{ item.name }}">Edytuj</a>
+            <details class="mtm-menu">
+              <summary class="admin-button-secondary" aria-label="Więcej akcji: {{ item.name }}">Więcej</summary>
+              <ul>
+                <li><a href="{{ edit_url }}#podglad">Podgląd</a></li>
+                <li><form method="post" action="{{ url_for('admin.mail_template_toggle', form_id=form.id, template_id=item.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+                  <input type="hidden" name="enable" value="{{ '0' if item.is_active else '1' }}">
+                  <input type="hidden" name="next" value="{{ return_url }}">
+                  <button type="submit">{{ "Wyłącz" if item.is_active else "Włącz" }}</button></form></li>
+                <li><form method="post" action="{{ url_for('admin.mail_template_duplicate', form_id=form.id, template_id=item.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}"><button type="submit">Duplikuj</button></form></li>
+                <li><a href="{{ url_for('admin.mail_template_export', form_id=form.id, template_id=item.id, format='json') }}">Eksportuj (JSON)</a></li>
+                <li><a href="{{ url_for('admin.mail_template_export', form_id=form.id, template_id=item.id, format='html') }}">Eksportuj (HTML)</a></li>
+                <li><form method="post" action="{{ url_for('admin.mail_template_delete', form_id=form.id, template_id=item.id) }}"
+                          data-admin-confirm-message="Usunąć szablon „{{ item.name }}”? Wysłane wcześniej wiadomości i zgłoszenia pozostaną bez zmian.">
+                  <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}"><button type="submit" class="mtm-danger">Usuń</button></form></li>
+              </ul>
+            </details>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
     </table>
+  </div>
+  {% endif %}
 </div>
-<script>
-document.querySelectorAll("[data-submit-delete]").forEach((button) => {
-    button.addEventListener("click", () => {
-        const form = document.getElementById(button.dataset.submitDelete);
-        if (form) {
-            form.submit();
-        }
-    });
-});
-</script>
+<script type="module" src="{{ url_for('static', filename='js/mail_template_editor/list.js') }}"></script>
 {% endblock %}

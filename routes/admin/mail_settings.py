@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from flask import current_app, flash, g, jsonify, redirect, render_template, request, url_for
@@ -12,24 +11,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from form_loader import EMAIL_REGEX
 from models import EmailLog, PlatformMailTemplate, SystemMailSettings
 from services.admin_login_rate_limit_service import LoginRateLimitPolicy
-from services.mail_layout_preview_service import sample_mail_context
 from services.mail_layout_spec import FONT_STACKS, editor_spec, layout_revision, normalize_layout, parse_layout_form
 from services.mail_settings_service import diagnose_smtp_error
+from services.platform_mail_versions import PlatformMailVersionService
 from services.mail_template_service import html_to_text, sanitize_content_html
-
-from flask import abort
-from services.system_mail_registry import (
-    SYSTEM_MAIL_TYPES,
-    SYSTEM_MAIL_BY_ID,
-    load_default_template,
-    SystemMailTemplateError,
-    system_mail_variables,
-)
-from services.mail_template_service import (
-    render_platform_mail_html,
-    render_platform_mail_text,
-    render_template_text,
-)
+from services.system_mail_registry import SYSTEM_MAIL_BY_ID, SYSTEM_MAIL_TYPES, SystemMailTemplateError
 
 from . import (
     bp,
@@ -54,19 +40,29 @@ def system_mail_settings():
         if request.method == "POST":
             settings = settings or service.get_or_create_system_settings(db)
             service.update_system(settings, request.form, updated_by_user_id=g.admin_user.id)
-            if template is None:
-                template = PlatformMailTemplate(
-                    template_type="submission_received",
-                    name="Potwierdzenie otrzymania zgłoszenia",
-                )
-                db.add(template)
-            template.subject = request.form.get("template_subject", "").strip()
-            template.html_body = sanitize_content_html(request.form.get("template_html_body", "").strip())
-            template.text_body = request.form.get("template_text_body", "").strip()
-            template.is_active = request.form.get("template_is_active") == "on"
-            template.updated_by_user_id = g.admin_user.id
+            subject = request.form.get("template_subject", "").strip()
+            html_body = sanitize_content_html(request.form.get("template_html_body", "").strip())
+            text_body = request.form.get("template_text_body", "").strip()
+            # The page no longer edits the confirmation (the system message editor does); older clients may
+            # still send these fields. Absent fields must not blank an existing message. Empty fields with
+            # no own template mean "keep the default from files": an empty row would stop every confirmation.
+            sends_template = "template_subject" in request.form or "template_html_body" in request.form
+            if sends_template and (template is not None or subject or html_to_text(html_body).strip() or text_body):
+                if template is None:
+                    template = PlatformMailTemplate(
+                        template_type="submission_received",
+                        name="Potwierdzenie otrzymania zgłoszenia",
+                    )
+                    db.add(template)
+                template.subject = subject
+                template.html_body = html_body
+                template.text_body = text_body
+                template.is_active = request.form.get("template_is_active") == "on"
+                template.updated_by_user_id = g.admin_user.id
+                db.flush()
+                PlatformMailVersionService().record_live_change(db, template, user_id=g.admin_user.id, source="smtp_page")
             db.commit()
-            flash("Domyślna poczta, szablon i layout zostały zapisane.", "success")
+            flash("Ustawienia wysyłki zostały zapisane.", "success")
             return redirect(url_for("admin.system_mail_settings"))
 
         settings = settings or SystemMailSettings(smtp_config={}, layout_config={})
@@ -92,150 +88,8 @@ def system_mail_settings():
 @login_required
 @permission_required("can_manage_site")
 def system_mail_mails():
-    return render_template("admin/mail_settings/mails.html")
-
-
-@bp.get("/mail-settings/system-templates")
-@login_required
-@permission_required("can_manage_site")
-def system_mail_templates():
-    with db_session_factory()() as db:
-        saved = db.execute(
-            select(PlatformMailTemplate)
-        ).scalars().all()
-
-        saved_by_type = {
-            template.template_type: template
-            for template in saved
-        }
-
-        items = []
-
-        for mail_type in SYSTEM_MAIL_TYPES:
-            error = None
-
-            try:
-                load_default_template(mail_type.id)
-            except SystemMailTemplateError as exc:
-                error = str(exc)
-
-            items.append({
-                "type": mail_type,
-                "saved": saved_by_type.get(mail_type.id),
-                "error": error,
-            })
-
-    return render_template(
-        "admin/mail_settings/system_templates.html",
-        items=items,
-    )
-
-@bp.route("/mail-settings/system-templates/<string:mail_type_id>", methods=["GET", "POST"])
-@login_required
-@permission_required("can_manage_site")
-def system_mail_template_detail(mail_type_id):
-    mail_type = SYSTEM_MAIL_BY_ID.get(mail_type_id)
-    if mail_type is None:
-        abort(404)
-
-    try:
-        template = load_default_template(mail_type_id)
-    except SystemMailTemplateError:
-        current_app.logger.exception(
-            "system_mail_template_load_failed type=%s",
-            mail_type_id,
-        )
-        abort(503, description="Nie można odczytać szablonu.")
-
-    variables = system_mail_variables(mail_type_id)
-    categories = dict.fromkeys(variable.category for variable in variables)
-    for category in categories:
-        categories[category] = tuple(variable for variable in variables if variable.category == category)
-    context = sample_mail_context(mail_type_id, template)
-    error = ""
-
-    with db_session_factory()() as db:
-        saved = db.execute(
-            select(PlatformMailTemplate).where(
-                PlatformMailTemplate.template_type == mail_type_id
-            )
-        ).scalar_one_or_none()
-
-        if request.method == "POST":
-            if request.form.get("action") == "restore":
-                if saved is not None:
-                    db.delete(saved)
-                    db.commit()
-                flash("Przywrócono domyślny szablon z plików.", "success")
-                return redirect(url_for("admin.system_mail_template_detail", mail_type_id=mail_type_id))
-            if request.form.get("action") != "save":
-                abort(400)
-            subject = request.form.get("subject", "").strip()
-            html_body = sanitize_content_html(request.form.get("html_body", "").strip())
-            text_body = request.form.get("text_body", "").strip()
-            if not subject or len(subject) > 500 or not html_to_text(html_body).strip() or not text_body:
-                error = "Wypełnij temat (maksymalnie 500 znaków) oraz treść HTML i TXT."
-            else:
-                try:
-                    render_template_text(subject, context)
-                    render_template_text(html_body, context, escape_html=True)
-                    render_template_text(text_body, context)
-                except TemplateError:
-                    error = "Szablon zawiera niepoprawną składnię zmiennych."
-            if not error:
-                if saved is None:
-                    saved = PlatformMailTemplate(template_type=mail_type_id,
-                                                 name=template.content_title or mail_type.name)
-                    db.add(saved)
-                saved.subject = subject
-                saved.html_body = html_body
-                saved.text_body = text_body
-                saved.is_active = True
-                saved.updated_by_user_id = g.admin_user.id
-                db.commit()
-                flash("Szablon wiadomości został zapisany.", "success")
-                return redirect(url_for("admin.system_mail_template_detail", mail_type_id=mail_type_id))
-
-        layout = current_app.extensions[
-            "services"
-        ].mail_settings_service.get_layout(db)
-
-    active_template = saved or template
-    fields = {key: request.form.get(key, "") for key in ("subject", "html_body", "text_body")} if error else {
-        "subject": active_template.subject,
-        "html_body": active_template.html_body,
-        "text_body": active_template.text_body,
-    }
-    preview_template = SimpleNamespace(
-        name=active_template.name, subject=fields["subject"],
-        html_body=fields["html_body"], text_body=fields["text_body"],
-        content_title=template.content_title if saved is None else "",
-        mail_action_text_template=template.mail_action_text_template,
-        mail_action_link_label_template=template.mail_action_link_label_template,
-    )
-    for key, attribute in (("mail_action_text", "mail_action_text_template"),
-                           ("mail_action_link_label", "mail_action_link_label_template")):
-        if getattr(preview_template, attribute, ""):
-            context[key] = render_template_text(getattr(preview_template, attribute), context)
-    try:
-        preview_html = render_platform_mail_html(preview_template, context, layout=layout)
-        render_platform_mail_text(preview_template, context)
-        preview_subject = render_template_text(preview_template.subject, context)
-    except TemplateError:
-        preview_html = "<p>Nie można wyświetlić podglądu tego szablonu.</p>"
-        preview_subject = ""
-
-    return render_template(
-        "admin/mail_settings/system_template_detail.html",
-        mail_type=mail_type,
-        template=template,
-        saved=saved,
-        fields=fields,
-        variable_categories=categories,
-        error=error,
-        preview_html=preview_html,
-        preview_subject=preview_subject,
-    ), (422 if error else 200)
+    # Former intermediate page with two cards; the module menu replaces it. Kept for bookmarks.
+    return redirect(url_for("admin.system_mail_templates"), 301)
 
 
 def _mail_logo_url(logo) -> str:
@@ -342,7 +196,7 @@ def system_mail_layout_preview():
             return _layout_json(422, error="Nie można wyświetlić tej wiadomości. Sprawdź treść jej szablonu.")
         finally:
             db.rollback()
-    return _layout_json(**preview)
+    return _layout_json(html=preview["html"], subject=preview["subject"])
 
 
 @bp.post("/mail-settings/test")

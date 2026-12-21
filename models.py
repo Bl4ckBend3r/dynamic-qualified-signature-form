@@ -1272,6 +1272,50 @@ class PlatformMailTemplate(Base):
     updated_by: Mapped[User | None] = relationship()
 
 
+class PlatformMailTemplateVersion(Base):
+    """History of a platform message. The sent content stays in ``PlatformMailTemplate``.
+
+    Status ``draft`` never reaches recipients; activation copies the version into the
+    live row in one transaction. At most one draft and one active version per type.
+    """
+
+    __tablename__ = "platform_mail_template_versions"
+    __table_args__ = (
+        UniqueConstraint("template_type", "number", name="uq_platform_mail_template_versions_number"),
+        Index("ix_platform_mail_template_versions_type_status", "template_type", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    template_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="draft", nullable=False)
+    subject: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    html_body: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    text_body: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    change_note: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    source: Mapped[str] = mapped_column(String(32), default="editor", nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    activated_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    created_by: Mapped[User | None] = relationship(foreign_keys=[created_by_user_id])
+    activated_by: Mapped[User | None] = relationship(foreign_keys=[activated_by_user_id])
+
+
 class FormField(Base):
     __tablename__ = "form_fields"
 

@@ -1,108 +1,142 @@
-
 {% extends "admin/base.html" %}
-{% block title %}{{ mail_type.name }}{% endblock %}
+{% from "admin/mail_editor/_side.html" import side_panel %}
+{% block title %}{{ mail_type.name }} — wiadomość systemowa{% endblock %}
 
 {% block content %}
-<div data-mail-variable-scope>
-
-<div class="admin-page-title">
-  <div>
-    <p class="admin-eyebrow">Maile systemowe</p>
-    <h1>{{ mail_type.name }}</h1>
-    <p>{{ mail_type.trigger }}</p>
-  </div>
-</div>
-
-<p>
-  <a href="{{ url_for('admin.system_mail_templates') }}"
-     class="admin-button-secondary">
-    Powrót do listy
-  </a>
-</p>
-
-<section class="admin-card">
-  <h2>Informacje o wiadomości</h2>
-
-  <p><strong>Identyfikator:</strong> {{ mail_type.id }}</p>
-  <p><strong>Odbiorca:</strong> {{ mail_type.recipient }}</p>
-  <p><strong>Polityka źródeł:</strong> {{ mail_type.source_policy }}</p>
-  <p><strong>Aktywny wpis w bazie:</strong>
-    {{ "Tak" if saved and saved.is_active else "Nie" }}
-  </p>
-</section>
-
-<section class="admin-card" style="margin-top:20px;">
-  <h2>Edytuj wiadomość</h2>
-  <p>Zmiany zostaną zapisane w konfiguracji platformowej. Przywrócenie odczyta treść z plików domyślnych.</p>
-  {% if error %}<p role="alert" class="admin-error">{{ error }}</p>{% endif %}
-  <form method="post">
+<div class="mle mte" data-mail-template data-kind="system" data-view="edit" data-variable-scope data-mail-variable-scope>
+  <form method="post" id="mte-form" data-required-note="false" data-mte-form novalidate>
     <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
-    <input type="hidden" name="action" value="save">
-    <p><label for="system-mail-subject"><strong>Temat wiadomości</strong></label></p>
-    <input id="system-mail-subject" name="subject" type="text" maxlength="500" required
-           data-variable-target value="{{ fields.subject }}" style="width:100%;">
-    <p><label for="system-mail-html"><strong>Treść HTML</strong></label></p>
-    <textarea id="system-mail-html" name="html_body" rows="12" required
-              data-variable-target data-variable-default-target style="width:100%;">{{ fields.html_body }}</textarea>
-    <p><label for="system-mail-text"><strong>Treść TXT</strong></label></p>
-    <textarea id="system-mail-text" name="text_body" rows="8" required
-              data-variable-target style="width:100%;">{{ fields.text_body }}</textarea>
-    <button type="submit" class="admin-button">Zapisz zmiany</button>
+
+    <header class="mle-bar mte-bar">
+      <div class="mle-bar__title mte-bar__identity">
+        <a class="mte-back" href="{{ list_url }}"><span aria-hidden="true">←</span> Wiadomości systemowe</a>
+        <h1>{{ mail_type.name }}</h1>
+        <span class="mle-pill">Wszystkie formularze</span>
+        <span class="mte-version" data-version-label>
+          {% if draft %}Wersja robocza {{ draft.number }}{% elif active %}Aktywna wersja {{ active.number }}{% elif info.source == "custom" %}Szablon własny{% else %}Szablon domyślny{% endif %}
+        </span>
+      </div>
+      <p class="mle-status mte-bar__state" data-status data-state="saved" role="status">{% if draft %}Wersja robocza zapisana{% else %}Brak niezapisanych zmian{% endif %}</p>
+      <div class="mle-bar__actions mte-bar__actions">
+        <button type="button" class="mle-button" data-open-test>Wyślij testowo</button>
+        <button type="button" class="mle-button" data-save-draft title="Zapisuje bez zmiany wysyłanej wiadomości (Ctrl+S)">Zapisz wersję roboczą</button>
+        <button type="submit" class="admin-button" name="action" value="save" data-activate title="Od tej chwili ta treść będzie wysyłana">Aktywuj</button>
+        <details class="mtm-menu mte-more-actions" data-more-actions>
+          <summary class="mle-button" aria-label="Więcej działań">Więcej</summary>
+          <ul>
+            <li><button type="button" data-open-side="history">Historia wersji</button></li>
+            <li><button type="button" data-import-open>Importuj z pliku…</button></li>
+            <li><a href="{{ url_for('admin.system_mail_template_export', mail_type_id=mail_type.id, format='json') }}" data-export="json">Eksportuj (JSON)</a></li>
+            <li><a href="{{ url_for('admin.system_mail_template_export', mail_type_id=mail_type.id, format='html') }}" data-export="html">Eksportuj (HTML)</a></li>
+            <li><a href="{{ url_for('admin.system_mail_template_export', mail_type_id=mail_type.id, format='zip') }}" data-export="zip">Eksportuj (ZIP)</a></li>
+            <li><button type="button" data-load-default {% if not default %}disabled title="Pliki domyślne są niedostępne"{% endif %}>Wczytaj treść domyślną</button></li>
+            <li><button type="button" data-discard-changes disabled>Odrzuć niezapisane zmiany</button></li>
+            <li class="mte-more-actions__density">{% set density_id = "mte-density" %}{% include "admin/mail_settings/_density.html" %}</li>
+            <li><button type="button" data-discard-draft {% if not draft %}hidden{% endif %}>Usuń wersję roboczą</button></li>
+            {% if live %}<li><button type="submit" form="mte-restore-form" class="mtm-danger" data-remove-override>Przywróć szablon domyślny…</button></li>{% endif %}
+          </ul>
+        </details>
+      </div>
+    </header>
+    <input type="file" accept=".json,.html,.htm,.zip,.txt" data-import-file hidden aria-label="Plik do importu">
+
+    <p class="mle-scope">
+      {% if draft %}Masz wersję roboczą — odbiorcy jej nie dostają.{% else %}Zapis tworzy wersję roboczą, której odbiorcy nie dostają.{% endif %}
+      Dopiero <strong>Aktywuj</strong> zmienia wiadomość wysyłaną {% if usage.using %}w {{ usage.using | length }} {{ "formularzu" if usage.using | length == 1 else "formularzach" }}{% else %}przez platformę{% endif %}.
+      <noscript>Bez skryptów przycisk „Aktywuj” od razu publikuje treść z pól HTML i TXT.</noscript>
+    </p>
+    {% for problem in info.problems %}<p class="mte-alert" role="alert">{{ problem }}</p>{% endfor %}
+    {% if not default %}<p class="mte-alert" role="alert">{{ info.default_error or "Pliki domyślne tej wiadomości są niedostępne." }}</p>{% endif %}
+    {% if error %}<p role="alert" class="mte-alert admin-error">{{ error }}</p>{% endif %}
+    <div class="mle-banner" data-conflict role="alert" hidden>
+      <p><strong>Ktoś inny zmienił wersję roboczą w międzyczasie.</strong> Twoje zmiany są nadal w edytorze.</p>
+      <button type="button" class="mle-button" data-conflict-reload>Wczytaj jego wersję</button>
+      <button type="button" class="mle-button" data-conflict-overwrite>Zapisz moją wersję</button>
+    </div>
+    <p class="mle-message" data-message data-visible="false" role="status" aria-live="polite"></p>
+    <div class="mte-import" data-import-result hidden role="region" aria-label="Wynik importu"></div>
+
+    {% include "admin/mail_editor/_workspace_open.html" %}
+      {% call side_panel(variable_groups, validation, "system-mail-variables-" ~ mail_type.id, history=true, history_count=history_count, variables_heading="Zmienne systemowe") %}
+        <section class="mte-settings" aria-labelledby="mte-set-basic">
+          <h3 id="mte-set-basic">Podstawowe</h3>
+          <dl class="mte-facts">
+            <dt>Kiedy jest wysyłana</dt><dd>{{ mail_type.trigger | capitalize }} ({{ usage.kind | lower }}).</dd>
+            <dt>Odbiorca</dt><dd>{{ mail_type.recipient | capitalize }}.</dd>
+            <dt>Kategoria</dt><dd>{{ category }}</dd>
+            <dt>Treść</dt><dd>{{ info.label }}{% for note in info.notes %}. {{ note }}{% endfor %}</dd>
+          </dl>
+          <p class="mle-help">Zdarzenia i odbiorcy wiadomości systemowych są stałe. Formularz może wyłączyć ich wysyłkę w swoich ustawieniach poczty.</p>
+        </section>
+        <section class="mte-settings" aria-labelledby="mte-set-look">
+          <h3 id="mte-set-look">Wygląd</h3>
+          <p>Logo, kolory, nagłówek, szerokość i stopka pochodzą z <a href="{{ url_for('admin.system_mail_layout') }}">Wyglądu wiadomości</a> — wspólnego dla wszystkich wiadomości. <a href="{{ url_for('admin.global_mail_footer_edit') }}">Stopka ogólna</a>.</p>
+        </section>
+        <section class="mte-settings" aria-labelledby="mte-set-send">
+          <h3 id="mte-set-send">Wysyłka</h3>
+          <p>{{ smtp_summary }} Formularz z własnym serwerem poczty wysyła przez swój serwer. <a href="{{ url_for('admin.system_mail_settings') }}">Ustawienia wysyłki</a></p>
+        </section>
+        <section class="mte-settings" id="uzycie" aria-labelledby="mte-set-usage">
+          <h3 id="mte-set-usage">Gdzie jest używana</h3>
+          <p>{% if usage.using %}Wysyłają ją {{ usage.using | length }} {{ "formularz" if usage.using | length == 1 else "formularze" }}:{% else %}Żaden aktywny formularz jej teraz nie wysyła.{% endif %}</p>
+          {% if usage.using %}<ul class="mte-forms">{% for form in usage.using %}<li>{{ form.name }}</li>{% endfor %}</ul>{% endif %}
+          {% if usage.replaced %}
+          <p>Mają własną treść (zmiana ich nie dotyczy):</p>
+          <ul class="mte-forms">{% for form in usage.replaced %}<li>{{ form.name }}: {{ form.templates | join(", ") }}</li>{% endfor %}</ul>
+          {% endif %}
+          {% if usage.disabled %}
+          <p>Wyłączyły wiadomości systemowe:</p>
+          <ul class="mte-forms">{% for form in usage.disabled %}<li>{{ form.name }}</li>{% endfor %}</ul>
+          {% endif %}
+          {% if usage.can_replace and usage.using %}
+          <div class="mte-inline-form">
+            <label for="mte-duplicate-form">Utwórz własną kopię dla formularza</label>
+            <select id="mte-duplicate-form" name="form_id" form="mte-duplicate">{% for form in usage.using %}<option value="{{ form.id }}">{{ form.name }}</option>{% endfor %}</select>
+            <button type="submit" class="mle-button" form="mte-duplicate">Utwórz wyłączoną kopię</button>
+          </div>
+          {% endif %}
+        </section>
+        <details class="mte-settings mte-diagnostics">
+          <summary>Zaawansowane</summary>
+          <dl class="mte-facts">
+            <dt>Identyfikator</dt><dd><code>{{ mail_type.id }}</code></dd>
+            <dt>Polityka źródeł</dt><dd><code>{{ mail_type.source_policy }}</code></dd>
+            <dt>Własny wpis w bazie</dt><dd>{{ "Tak, " ~ ("włączony" if live.is_active else "wyłączony") if live else "Nie" }}</dd>
+            <dt>Pliki domyślne</dt><dd>{{ "Dostępne" if default else "Niedostępne" }}</dd>
+          </dl>
+        </details>
+      {% endcall %}
+    {% include "admin/mail_editor/_workspace_close.html" %}
   </form>
-  <form method="post" style="margin-top:12px;">
+  {% if usage.can_replace and usage.using %}
+  <form method="post" id="mte-duplicate" action="{{ url_for('admin.system_mail_template_duplicate', mail_type_id=mail_type.id) }}" hidden>
+    <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+  </form>
+  {% endif %}
+  {% if live %}
+  <form method="post" id="mte-restore-form" hidden>
     <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
     <input type="hidden" name="action" value="restore">
-    <button type="submit" class="admin-button-secondary">Przywróć domyślny szablon</button>
   </form>
-</section>
+  {% endif %}
 
-<section class="admin-card" data-variable-panel data-variable-storage-key="system-mail-variables-{{ mail_type.id }}" style="margin-top:20px;">
-  <h2>Zmienne systemowe</h2>
-  <p>Zmienne wspólne pochodzą z kontekstu zgłoszenia; ich wartość zależy od danych i trybu odbiorcy. Pozostałe pochodzą ze zdarzenia „{{ mail_type.name }}”. Indywidualnych adresów nie pokazujemy w przykładach.</p>
-  <button type="button" class="admin-button-secondary" data-variable-collapse aria-expanded="true">Zwiń</button>
-  <button type="button" class="admin-button-secondary" data-variable-expand>Rozwiń</button>
-  <div class="mail-variable-panel-content">
-    <p><label for="system-mail-variable-filter">Szukaj zmiennej</label></p>
-    <input id="system-mail-variable-filter" type="search" data-variable-filter placeholder="Nazwa lub opis" style="width:100%;">
-    <div class="mail-variable-groups">
-      {% for category, variables in variable_categories.items() %}
-      <details class="mail-variable-group">
-        <summary>{{ category }} <span>{{ variables|length }}</span></summary>
-        <div class="mail-variable-list">
-          {% for variable in variables %}
-          <article class="mail-variable-row" data-variable-row data-variable-search="{{ variable.name }} {{ variable.syntax }} {{ variable.description }} {{ variable.example }}">
-            <div class="mail-variable-row__content">
-              <strong>{{ variable.name }}</strong>
-              <code>{{ variable.syntax }}</code>
-              <small>{{ variable.scope }}</small>
-              <small>{{ variable.description }}</small>
-              {% if variable.example %}<small>Przykład: {{ variable.example }}</small>{% endif %}
-            </div>
-            <button type="button" class="admin-button-secondary mail-variable-insert" data-insert-variable="{{ variable.syntax }}">Wstaw</button>
-            <button type="button" class="admin-button-secondary" data-copy-variable="{{ variable.syntax }}">Kopiuj</button>
-          </article>
-          {% endfor %}
-        </div>
-      </details>
-      {% endfor %}
-    </div>
-    <p data-variable-empty hidden>Nie znaleziono zmiennych.</p>
-    <p data-variable-feedback role="status" aria-live="polite"></p>
-  </div>
-</section>
+  {% set test_send_url = editor_state.urls.test_send %}
+  {% include "admin/mail_editor/_dialogs.html" %}
 
-<section class="admin-card" style="margin-top:20px;">
-  <h2>Podgląd aktualnej wiadomości</h2>
-  <p><strong>Temat:</strong> {{ preview_subject }}</p>
-
-  <iframe
-    title="Podgląd wiadomości"
-    sandbox
-    srcdoc="{{ preview_html }}"
-    style="width:100%;height:650px;border:0;background:white;">
-  </iframe>
-</section>
+  <dialog class="mte-dialog" data-activate-dialog aria-labelledby="mte-activate-title">
+    <form method="dialog">
+      <h2 id="mte-activate-title">Aktywować wersję?</h2>
+      <p data-activate-summary></p>
+      <label for="mte-activate-note">Opis zmian (opcjonalnie)</label>
+      <input id="mte-activate-note" data-activate-note maxlength="500">
+      <div class="mte-dialog__actions">
+        <button type="button" class="mle-button" data-dialog-close>Anuluj</button>
+        <button type="submit" class="admin-button" value="ok">Aktywuj</button>
+      </div>
+    </form>
+  </dialog>
 </div>
+<script type="application/json" id="mail-template-state">{{ editor_state | tojson }}</script>
 <script src="{{ url_for('static', filename='js/mail_variables_panel.js') }}" defer></script>
-
+<script type="module" src="{{ url_for('static', filename='js/mail_template_editor/main.js') }}"></script>
 {% endblock %}

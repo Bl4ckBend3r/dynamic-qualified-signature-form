@@ -1,247 +1,133 @@
 {% extends "admin/base.html" %}
-{% block title %}Szablon maila{% endblock %}
+{% from "admin/mail_editor/_side.html" import side_panel %}
+{% block title %}{{ template.name or "Nowy szablon" }} — szablon formularza{% endblock %}
+
 {% block content %}
-<div class="admin-page-title">
-    <div>
-        <p class="admin-eyebrow">{{ form.name }}</p>
-        <h1>Szablon maila</h1>
-        <p class="admin-page-lead">Skonfiguruj wyzwalanie, przygotuj treść i sprawdź efekt przed zapisaniem.</p>
-    </div>
-    <a class="admin-button-secondary" href="{{ url_for('admin.mail_templates_list', form_id=form.id) }}">Powrót</a>
-</div>
-
-<form method="post" enctype="multipart/form-data" class="admin-form mail-template-editor" data-mail-template-editor data-mail-variable-scope data-preview-url="{{ url_for('admin.mail_template_preview', form_id=form.id) }}" data-variable-url="{{ url_for('admin.form_mail_variables', form_id=form.id) }}">
+{% set sends_automatically = template.is_active and trigger_binding.automatic %}
+<div class="mle mte" data-mail-template data-kind="form" data-view="edit" data-variable-scope data-mail-variable-scope>
+  <form method="post" id="mte-form" data-required-note="false" data-mte-form data-mail-template-editor novalidate>
     <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
-    <p class="admin-required-note">Pola oznaczone <span class="required-marker" aria-hidden="true">*</span> są obowiązkowe.</p>
+    <input type="hidden" name="mail_type" value="{{ template.mail_type or 'html_text' }}">
+    <input type="hidden" name="use_platform_layout" value="on">
 
-    <div class="mail-template-editor__workspace">
-        <div class="mail-template-editor__fields">
-            <section class="admin-card mail-editor-section" aria-labelledby="mail-basic-heading">
-                <div class="admin-section-heading">
-                    <div><h2 id="mail-basic-heading">1. Podstawowe informacje</h2><p>Ułatw sobie późniejsze odnalezienie i rozpoznanie szablonu.</p></div>
-                </div>
-                <div class="admin-form-grid mail-editor-grid mail-editor-grid--basic">
-                    <label class="admin-field"><span>Nazwa szablonu&nbsp;<span class="required-marker" aria-hidden="true">*</span></span><input name="name" value="{{ template.name if template.name is not none else '' }}" required aria-required="true"><small class="admin-field-help">Nazwa jest widoczna tylko w panelu administracyjnym.</small></label>
-                    <label class="admin-field"><span>Typ maila</span><select name="mail_type"><option value="html_text" {% if template.mail_type == "html_text" %}selected{% endif %}>HTML + TXT</option></select><small class="admin-field-help">Wiadomość zawiera wersję wizualną i tekstową.</small></label>
-                    <label class="admin-field"><span>Typ szablonu</span><select name="template_type">{% for option in template_types %}<option value="{{ option }}" {% if template.template_type == option or (not template.template_type and option == "custom") %}selected{% endif %}>{{ template_labels.get(option, option) }}</option>{% endfor %}</select><small class="admin-field-help">Określa rolę wiadomości w procesie.</small></label>
-                    <div class="mail-editor-check-group" role="group" aria-label="Ustawienia wiadomości">
-                        <p class="mail-editor-check-group__label">Ustawienia wiadomości</p>
-                        <label class="admin-check mail-editor-check"><input type="checkbox" name="is_active" {% if template.is_active %}checked{% endif %}><span>Szablon aktywny</span></label>
-                        <label class="admin-check mail-editor-check"><input type="checkbox" name="show_process_status" {% if template.show_process_status %}checked{% endif %}><span>Pokazuj status procesu w wiadomości</span></label>
-                        <input type="hidden" name="include_submission_details" value="off">
-                        <label class="admin-check mail-editor-check"><input type="checkbox" name="include_submission_details" value="on" {% if template.include_submission_details is not sameas false %}checked{% endif %}><span>Uwzględnij sekcję w wiadomości</span></label>
-                        <small class="admin-field-help">Górna sekcja z numerem zgłoszenia, nazwą formularza i datą.</small>
-                    </div>
-                </div>
-            </section>
+    <header class="mle-bar mte-bar">
+      <div class="mle-bar__title mte-bar__identity">
+        <a class="mte-back" href="{{ list_url }}"><span aria-hidden="true">←</span> Szablony formularza</a>
+        <h1>{{ template.name or "Nowy szablon" }}</h1>
+        <span class="mle-pill">{{ form.name }}</span>
+        <span class="mte-version" data-version-label>{% if not template.id %}Nowy, jeszcze niezapisany{% elif template.is_active %}Włączony{% else %}Wyłączony{% endif %}</span>
+      </div>
+      <p class="mle-status mte-bar__state" data-status data-state="saved" role="status">Brak niezapisanych zmian</p>
+      <div class="mle-bar__actions mte-bar__actions">
+        <button type="button" class="mle-button" data-open-test>Wyślij testowo</button>
+        <button type="submit" class="admin-button" data-save-form title="Ctrl+S">Zapisz szablon</button>
+        <details class="mtm-menu mte-more-actions" data-more-actions>
+          <summary class="mle-button" aria-label="Więcej działań">Więcej</summary>
+          <ul>
+            <li><button type="button" data-import-open>Importuj z pliku…</button></li>
+            {% if template.id %}
+            <li><a href="{{ url_for('admin.mail_template_export', form_id=form.id, template_id=template.id, format='json') }}">Eksportuj (JSON)</a></li>
+            <li><a href="{{ url_for('admin.mail_template_export', form_id=form.id, template_id=template.id, format='html') }}">Eksportuj (HTML)</a></li>
+            <li><button type="submit" form="mte-duplicate-form">Duplikuj jako wyłączony</button></li>
+            {% endif %}
+            <li><button type="button" data-discard-changes disabled>Odrzuć niezapisane zmiany</button></li>
+            <li class="mte-more-actions__density">{% set density_id = "mte-density" %}{% include "admin/mail_settings/_density.html" %}</li>
+            {% if template.id %}<li><button type="submit" form="mte-delete-form" class="mtm-danger">Usuń szablon…</button></li>{% endif %}
+          </ul>
+        </details>
+      </div>
+    </header>
+    <input type="file" accept=".json,.html,.htm,.zip,.txt" data-import-file hidden aria-label="Plik do importu">
 
-            <section class="admin-card mail-editor-section" aria-labelledby="mail-trigger-heading">
-                <div class="admin-section-heading">
-                    <div><h2 id="mail-trigger-heading">2. Wyzwalanie</h2><p>Wskaż, kiedy system może automatycznie wybrać ten szablon.</p></div>
-                </div>
-                {% if trigger_catalog.message %}<div class="admin-alert admin-alert-info">{{ trigger_catalog.message }}</div>{% endif %}
-                {% if trigger_binding.warning %}<div class="admin-alert admin-alert-warning" role="alert">{{ trigger_binding.warning }}</div>{% endif %}
-                <div class="admin-form-grid mail-editor-grid mail-editor-grid--trigger" data-workflow-mail-trigger>
-                    <label class="admin-check mail-editor-check"><span>Czy wysyłać e-mail automatycznie?</span><input type="checkbox" name="automatic" value="on" {% if trigger_binding.automatic %}checked{% endif %}><span>Tak</span></label>
-                    <label class="admin-field" data-trigger-stage-field><span>Etap procesu</span><select name="trigger_stage"><option value="">Wybierz etap</option>{% for stage in trigger_stages %}<option value="{{ stage.value }}" {% if trigger_binding.stage == stage.value %}selected{% endif %}>{{ stage.label }}</option>{% endfor %}</select></label>
-                    <label class="admin-field" data-trigger-decision-field hidden><span>Decyzja</span><select name="trigger_decision"><option value="">Bez decyzji – po wejściu na etap</option></select></label>
-                </div>
-                <script type="application/json" data-trigger-stages>{{ trigger_stages|tojson }}</script>
-            </section>
+    <p class="mle-scope" data-save-scope>
+      {% if sends_automatically %}Szablon jest <strong>włączony i wysyłany automatycznie</strong> — zapis od razu zmienia wysyłaną wiadomość. Aby pracować bez wpływu na wysyłkę, zduplikuj go lub wyłącz.
+      {% elif template.is_active %}Szablon jest <strong>włączony</strong> — można go wybrać przy ręcznej wysyłce. Zapis zmienia go od razu.
+      {% else %}Szablon jest <strong>wyłączony</strong> — zapis nie zmienia żadnej wysyłanej wiadomości.{% endif %}
+    </p>
+    {% if trigger_binding.warning %}<p class="mte-alert" role="alert">{{ trigger_binding.warning }}</p>{% endif %}
+    <p class="mle-message" data-message data-visible="false" role="status" aria-live="polite"></p>
+    <div class="mte-import" data-import-result hidden role="region" aria-label="Wynik importu"></div>
 
-            <section class="admin-card mail-editor-section" aria-labelledby="mail-content-heading">
-                <div class="admin-section-heading">
-                    <div><h2 id="mail-content-heading">3. Treść wiadomości</h2><p>Możesz wkleić treść lub wczytać ją z pliku. Wgrany plik zastąpi zawartość odpowiedniego pola.</p></div>
-                </div>
-                <div class="admin-form-grid mail-editor-grid mail-editor-grid--content">
-                    <label class="admin-field"><span>Temat</span><input name="subject" value="{{ template.subject if template.subject is not none else '' }}" data-variable-target><small class="admin-field-help">Temat widoczny w skrzynce odbiorcy.</small></label>
-                    <label class="admin-field"><span>Tytuł wiadomości</span><input name="content_title" value="{{ template.content_title if template.content_title is not none else '' }}" data-variable-target><small class="admin-field-help">Nagłówek wyświetlany wewnątrz wiadomości.</small></label>
-                    <label class="admin-field"><span>Wgraj plik HTML</span><input type="file" name="html_file" accept=".html,text/html" data-load-file="body_html"><small class="admin-field-help">Alternatywnie użyj pola „Wklej HTML” poniżej.</small></label>
-                    <label class="admin-field"><span>Wgraj plik TXT</span><input type="file" name="txt_file" accept=".txt,text/plain" data-load-file="body_text"><small class="admin-field-help">Alternatywnie użyj pola „Treść TXT” poniżej.</small></label>
-                </div>
-                <div class="mail-editor-tabs" role="tablist" aria-label="Wersje wiadomości">
-                    <button type="button" class="mail-editor-tab is-active" id="mail-editor-tab-html" role="tab" aria-controls="mail-editor-panel-html" data-editor-tab="html" aria-selected="true" tabindex="0">HTML</button>
-                    <button type="button" class="mail-editor-tab" id="mail-editor-tab-text" role="tab" aria-controls="mail-editor-panel-text" data-editor-tab="text" aria-selected="false" tabindex="-1">TXT</button>
-                    <button type="button" class="mail-editor-tab" id="mail-editor-tab-extras" role="tab" aria-controls="mail-editor-panel-extras" data-editor-tab="extras" aria-selected="false" tabindex="-1">Dodatki</button>
-                    <button type="button" class="mail-editor-tab" id="mail-editor-tab-preview" role="tab" aria-controls="mail-editor-panel-preview" data-editor-tab="preview" aria-selected="false" tabindex="-1">Podgląd</button>
-                </div>
-                <div class="mail-editor-panel is-active" id="mail-editor-panel-html" role="tabpanel" aria-labelledby="mail-editor-tab-html" data-editor-panel="html">
-                    <label class="admin-field"><span>Wklej HTML</span><textarea name="body_html" rows="15" wrap="off" class="mail-editor-code" data-variable-target>{{ template.content_html or template.html_body or '' }}</textarea><small class="admin-field-help">Do formatowania użyj prostego HTML. Niedozwolone elementy zostaną usunięte podczas zapisu.</small></label>
-                </div>
-                <div class="mail-editor-panel" id="mail-editor-panel-text" role="tabpanel" aria-labelledby="mail-editor-tab-text" data-editor-panel="text" hidden>
-                    <label class="admin-field"><span>Treść TXT</span><textarea name="body_text" rows="12" wrap="off" class="mail-editor-code" data-variable-target>{{ template.content_text or template.text_body or '' }}</textarea><small class="admin-field-help">Czytelna wersja alternatywna dla klientów pocztowych bez HTML.</small></label>
-                </div>
-                <div class="mail-editor-panel" id="mail-editor-panel-extras" role="tabpanel" aria-labelledby="mail-editor-tab-extras" data-editor-panel="extras" hidden>
-                    <div class="admin-form-grid">
-                        <label class="admin-field admin-form-wide"><span>Instrukcja HTML</span><textarea name="instruction_html" rows="7" class="mail-editor-code" data-variable-target>{{ template.instruction_html if template.instruction_html is not none else '' }}</textarea></label>
-                        <label class="admin-field admin-form-wide"><span>Instrukcja TXT</span><textarea name="instruction_text" rows="6" data-variable-target>{{ template.instruction_text if template.instruction_text is not none else '' }}</textarea></label>
-                        <label class="admin-field admin-form-wide"><span>Notatka końcowa</span><textarea name="footer_note" rows="4" data-variable-target>{{ template.footer_note if template.footer_note is not none else '' }}</textarea></label>
-                    </div>
-                </div>
-                <div class="mail-editor-panel" id="mail-editor-panel-preview" role="tabpanel" aria-labelledby="mail-editor-tab-preview" data-editor-panel="preview" hidden>
-                    <p class="admin-field-help">Podgląd jest stale dostępny bezpośrednio pod edytorem treści.</p>
-                    <button type="button" class="admin-button-secondary" data-scroll-preview>Przejdź do podglądu</button>
-                </div>
-                <input type="hidden" name="use_platform_layout" value="on">
-            </section>
+    {# Jedyne pole obowiązkowe to nazwa: objaśnienie gwiazdki stoi przy nim, nie nad całym edytorem. #}
+    {% set required_note %}<p class="mte-required-note">Pola oznaczone <span class="required-marker" aria-hidden="true">*</span> są obowiązkowe.</p>{% endset %}
+    {% set template_name_field = true %}{% set subject_required = false %}{% set text_required = false %}
+    {# Historyczne nazwy pól: kontrakt zapisu szablonów formularza pozostaje bez zmian. #}
+    {% set html_field_name = "body_html" %}{% set text_field_name = "body_text" %}
+    {% include "admin/mail_editor/_workspace_open.html" %}
+      {% call side_panel(variable_groups, validation, "form-mail-variables-" ~ form.id, variables_heading="Zmienne formularza") %}
+        <section class="mte-settings" aria-labelledby="mte-set-basic">
+          <h3 id="mte-set-basic">Podstawowe</h3>
+          <label for="mte-template-type">Rodzaj wiadomości</label>
+          <select id="mte-template-type" name="template_type">
+            {% for option in template_types %}<option value="{{ option }}" {% if template.template_type == option or (not template.template_type and option == "custom") %}selected{% endif %}>{{ template_labels.get(option, option) }}</option>{% endfor %}
+          </select>
+          <label class="mte-check"><input type="checkbox" name="is_active" data-preview-field {% if template.is_active %}checked{% endif %}> Szablon włączony</label>
+          <p class="mle-help">Wyłączony szablon nie jest wysyłany ani proponowany przy ręcznej wysyłce.</p>
+        </section>
 
-            <section class="admin-card mail-editor-section mail-editor-preview" data-preview-section aria-labelledby="mail-preview-heading">
-                <div class="admin-section-heading">
-                    <div><h2 id="mail-preview-heading">4. Podgląd wiadomości</h2><p>Odświeża się automatycznie po zakończeniu edycji.</p></div>
-                    <span class="mail-preview-state" data-preview-state aria-live="polite">Gotowy</span>
-                </div>
-                {% if sample_submissions %}
-                <label class="admin-field"><span>Dane przykładowe</span><select name="preview_submission_id" data-preview-submission><option value="">Dane zastępcze</option>{% for submission in sample_submissions %}<option value="{{ submission.id }}" {% if preview_submission_id == submission.id %}selected{% endif %}>{{ submission.submission_id }} / {{ submission.email or "bez adresu e-mail" }}</option>{% endfor %}</select><small class="admin-field-help">Możesz użyć ostatniego zgłoszenia albo bezpiecznych danych zastępczych.</small></label>
-                {% else %}
-                <div class="mail-preview-fallback">Brak zgłoszeń dla formularza — podgląd korzysta z przykładowych danych.</div>
-                {% endif %}
-                <section class="admin-section" aria-labelledby="mail-preview-attachments-heading">
-                    <h3 id="mail-preview-attachments-heading">Załączniki zgłoszenia</h3>
-                    <p class="admin-field-help">Sprawdź pliki wybranego zgłoszenia. Załączniki do wysłania wybiera się przy wysyłce wiadomości.</p>
-                    <div data-preview-attachments>
-                        {% for file in attachment_candidates %}
-                        <label class="admin-check"><input type="checkbox" value="{{ file.id }}" data-preview-attachment {% if not file.available %}disabled{% endif %}><span>{{ file.filename }} · {{ file.document_type }} · {{ file.size_label }} · {{ 'Dostępny' if file.available else 'Niedostępny' }}</span></label>
-                        {% else %}<p class="admin-empty-state">Brak plików dla wybranego zgłoszenia.</p>{% endfor %}
-                    </div>
-                </section>
-                <div class="mail-preview-error" data-preview-error role="alert" hidden></div>
-                <dl class="mail-preview-meta"><dt>Temat</dt><dd data-preview-subject>{{ preview_subject or "Bez tematu" }}</dd><dt>Tytuł wiadomości</dt><dd data-preview-title>{{ template.content_title or "Bez tytułu" }}</dd></dl>
-                <iframe class="mail-preview-frame" data-preview-frame title="Podgląd wiadomości HTML" sandbox srcdoc="{{ (preview_html if preview_html is not none else '')|e }}"></iframe>
-                <details class="mail-preview-text"><summary>Wersja tekstowa</summary><pre data-preview-text>{{ preview_text if preview_text is not none else '' }}</pre></details>
-            </section>
-        </div>
+        <section class="mte-settings" aria-labelledby="mte-set-send" data-workflow-mail-trigger>
+          <h3 id="mte-set-send">Wysyłka</h3>
+          {% if trigger_catalog.message %}<p class="mle-help">{{ trigger_catalog.message }}</p>{% endif %}
+          <label class="mte-check"><input type="checkbox" name="automatic" value="on" data-preview-field {% if trigger_binding.automatic %}checked{% endif %}> Wysyłaj automatycznie</label>
+          <div data-trigger-stage-field>
+            <label for="mte-trigger-stage">Gdy zgłoszenie wejdzie na etap</label>
+            <select id="mte-trigger-stage" name="trigger_stage"><option value="">Wybierz etap</option>{% for stage in trigger_stages %}<option value="{{ stage.value }}" {% if trigger_binding.stage == stage.value %}selected{% endif %}>{{ stage.label }}</option>{% endfor %}</select>
+          </div>
+          <div data-trigger-decision-field hidden>
+            <label for="mte-trigger-decision">i zapadnie decyzja</label>
+            <select id="mte-trigger-decision" name="trigger_decision"><option value="">Bez decyzji — po wejściu na etap</option></select>
+          </div>
+          <p class="mle-help">Odbiorca: uczestnik (adres e-mail ze zgłoszenia). {{ smtp_summary }}</p>
+          <script type="application/json" data-trigger-stages>{{ {"stages": trigger_stages, "decision": trigger_binding.decision} | tojson }}</script>
+        </section>
 
-        {% set variable_storage_key = 'mail-template-variables-collapsed' %}
-        {% include "admin/mail_templates/_variable_panel.html" %}
-    </div>
+        <section class="mte-settings" aria-labelledby="mte-set-look">
+          <h3 id="mte-set-look">Wygląd</h3>
+          <label for="mte-content-title">Nagłówek w wiadomości</label>
+          <input id="mte-content-title" name="content_title" value="{{ template.content_title or '' }}" data-variable-target data-preview-field maxlength="255">
+          <p class="mle-help">Pusty — użyta zostanie nazwa szablonu.</p>
+          <label class="mte-check"><input type="checkbox" name="show_process_status" data-preview-field {% if template.show_process_status %}checked{% endif %}> Pokazuj etap zgłoszenia</label>
+          <input type="hidden" name="include_submission_details" value="off">
+          <label class="mte-check"><input type="checkbox" name="include_submission_details" value="on" data-preview-field {% if template.include_submission_details is not sameas false %}checked{% endif %}> Pokazuj dane zgłoszenia (numer, formularz, data)</label>
+          <p class="mle-help">Logo, kolory i szerokość pochodzą z {% if has_permission('can_manage_site') %}<a href="{{ url_for('admin.system_mail_layout') }}">Wyglądu wiadomości</a>{% else %}Wyglądu wiadomości platformy{% endif %}, a stopka — ze <a href="{{ url_for('admin.mail_footers_list', form_id=form.id) }}">stopki formularza</a>.</p>
+        </section>
 
-    <div class="admin-form-actions mail-editor-actions">
-        <a class="admin-button-secondary" href="{{ url_for('admin.mail_templates_list', form_id=form.id) }}">Anuluj</a>
-        <button class="admin-button" type="submit">Zapisz szablon</button>
-    </div>
-</form>
+        <details class="mte-settings" {% if template.instruction_html or template.instruction_text or template.footer_note %}open{% endif %}>
+          <summary>Dodatkowe sekcje</summary>
+          <label for="mte-instruction-html">Instrukcja (HTML)</label>
+          <textarea id="mte-instruction-html" name="instruction_html" rows="5" spellcheck="false" data-variable-target data-preview-field>{{ template.instruction_html or '' }}</textarea>
+          <label for="mte-instruction-text">Instrukcja (tekst)</label>
+          <textarea id="mte-instruction-text" name="instruction_text" rows="4" data-variable-target data-preview-field>{{ template.instruction_text or '' }}</textarea>
+          <label for="mte-footer-note">Notatka na końcu wiadomości</label>
+          <textarea id="mte-footer-note" name="footer_note" rows="3" data-variable-target data-preview-field>{{ template.footer_note or '' }}</textarea>
+        </details>
 
-<script>
-document.addEventListener("DOMContentLoaded", () => {
-    const editor = document.querySelector("[data-mail-template-editor]");
-    if (!editor) return;
-    const tabs = Array.from(editor.querySelectorAll("[data-editor-tab]"));
-    tabs.forEach((tab, index) => {
-        tab.addEventListener("click", () => {
-            tabs.forEach((item) => {
-                const active = item === tab;
-                item.classList.toggle("is-active", active);
-                item.setAttribute("aria-selected", String(active));
-                item.tabIndex = active ? 0 : -1;
-            });
-            editor.querySelectorAll("[data-editor-panel]").forEach((panel) => {
-                const active = panel.dataset.editorPanel === tab.dataset.editorTab;
-                panel.classList.toggle("is-active", active);
-                panel.hidden = !active;
-            });
-        });
-        tab.addEventListener("keydown", (event) => {
-            const next = event.key === "ArrowRight" ? (index + 1) % tabs.length
-                : event.key === "ArrowLeft" ? (index - 1 + tabs.length) % tabs.length
-                : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : null;
-            if (next === null) return;
-            event.preventDefault();
-            tabs[next].focus();
-            tabs[next].click();
-        });
-    });
-    editor.querySelector("[data-scroll-preview]")?.addEventListener("click", () => editor.querySelector("[data-preview-section]")?.scrollIntoView({behavior: "smooth"}));
+        <details class="mte-settings mte-diagnostics">
+          <summary>Zaawansowane</summary>
+          <dl class="mte-facts">
+            <dt>Identyfikator</dt><dd>{% if template.id %}<code>{{ template.id }}</code>{% else %}— (nowy){% endif %}</dd>
+            <dt>Format</dt><dd>HTML z wersją tekstową</dd>
+            <dt>Wersje</dt><dd>Szablony formularza nie mają historii wersji. Przed większą zmianą wyeksportuj lub zduplikuj szablon.</dd>
+          </dl>
+        </details>
+      {% endcall %}
+    {% include "admin/mail_editor/_workspace_close.html" %}
+  </form>
+  {% if template.id %}
+  <form method="post" id="mte-duplicate-form" action="{{ url_for('admin.mail_template_duplicate', form_id=form.id, template_id=template.id) }}" hidden>
+    <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+  </form>
+  <form method="post" id="mte-delete-form" action="{{ url_for('admin.mail_template_delete', form_id=form.id, template_id=template.id) }}" hidden
+        data-admin-confirm-message="Usunąć szablon „{{ template.name }}”? Tej operacji nie można cofnąć.">
+    <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+  </form>
+  {% endif %}
 
-    editor.querySelectorAll("[data-load-file]").forEach((input) => input.addEventListener("change", async () => {
-        const file = input.files?.[0];
-        const destination = editor.querySelector(`[name="${input.dataset.loadFile}"]`);
-        if (!file || !destination) return;
-        destination.value = await file.text();
-        destination.dispatchEvent(new Event("input", {bubbles: true}));
-    }));
-
-    const triggerBox = editor.querySelector('[data-workflow-mail-trigger]');
-    const triggerStages = JSON.parse(editor.querySelector('[data-trigger-stages]').textContent);
-    const autoInput = triggerBox.querySelector('[name="automatic"]');
-    const stageInput = triggerBox.querySelector('[name="trigger_stage"]');
-    const decisionInput = triggerBox.querySelector('[name="trigger_decision"]');
-    let initialDecision = {{ trigger_binding.decision|tojson }};
-    const updateTrigger = () => {
-        triggerBox.querySelector('[data-trigger-stage-field]').hidden = !autoInput.checked;
-        const stage = triggerStages.find((item) => item.value === stageInput.value);
-        const decisions = stage?.decisions || [];
-        const previous = decisionInput.value || initialDecision;
-        initialDecision = '';
-        decisionInput.replaceChildren(new Option('Bez decyzji – po wejściu na etap', ''));
-        decisions.forEach((item) => decisionInput.add(new Option(item.label, item.value)));
-        decisionInput.value = decisions.some((item) => item.value === previous) ? previous : '';
-        triggerBox.querySelector('[data-trigger-decision-field]').hidden = !autoInput.checked || decisions.length === 0;
-    };
-    autoInput.addEventListener('change', updateTrigger);
-    stageInput.addEventListener('change', () => { decisionInput.value = ''; updateTrigger(); });
-    updateTrigger();
-
-    const previewInputs = editor.querySelectorAll('input[name="name"], input[name="subject"], input[name="content_title"], input[type="checkbox"][name="include_submission_details"], select[name="template_type"], select[name="trigger_stage"], select[name="trigger_decision"], textarea, [data-preview-submission]');
-    const previewState = editor.querySelector("[data-preview-state]");
-    const previewError = editor.querySelector("[data-preview-error]");
-    let previewTimer;
-    let previewController;
-    const refreshPreview = async () => {
-        previewController?.abort();
-        const controller = new AbortController();
-        previewController = controller;
-        previewState.textContent = "Odświeżanie…";
-        previewState.classList.add("is-loading");
-        previewState.classList.remove("is-warning", "is-error");
-        const payload = new FormData();
-        payload.append("csrf_token", editor.querySelector('[name="csrf_token"]').value);
-        ["name", "subject", "content_title", "body_html", "body_text", "instruction_html", "instruction_text", "footer_note", "template_type", "trigger_stage", "trigger_decision", "preview_submission_id"].forEach((name) => {
-            payload.append(name, editor.querySelector(`[name="${name}"]`)?.value || "");
-        });
-        payload.append("include_submission_details", editor.querySelector('input[type="checkbox"][name="include_submission_details"]')?.checked ? "on" : "off");
-        try {
-            const response = await fetch(editor.dataset.previewUrl, {method: "POST", body: payload, signal: controller.signal, headers: {"X-Requested-With": "XMLHttpRequest"}});
-            const result = await response.json();
-            if (controller !== previewController) return;
-            if (!response.ok || !result.ok) throw new Error(result.error || "Nie udało się odświeżyć podglądu.");
-            editor.querySelector("[data-preview-subject]").textContent = result.subject || "Bez tematu";
-            editor.querySelector("[data-preview-title]").textContent = result.title || "Bez tytułu";
-            editor.querySelector("[data-preview-frame]").srcdoc = result.html;
-            editor.querySelector("[data-preview-text]").textContent = result.text || "Brak wersji tekstowej.";
-            if (result.warnings?.length) {
-                previewError.textContent = result.warnings.join(" ");
-                previewError.classList.add("is-warning");
-                previewError.hidden = false;
-                previewState.textContent = "Ostrzeżenie";
-                previewState.classList.add("is-warning");
-            } else {
-                previewError.hidden = true;
-                previewError.classList.remove("is-warning");
-                previewState.textContent = "Aktualny";
-            }
-        } catch (error) {
-            if (error.name === "AbortError" || controller !== previewController) return;
-            previewError.textContent = error.message;
-            previewError.classList.remove("is-warning");
-            previewError.hidden = false;
-            previewState.textContent = "Błąd";
-            previewState.classList.add("is-error");
-        } finally {
-            if (controller === previewController) previewState.classList.remove("is-loading");
-        }
-    };
-    const schedulePreview = () => {
-        clearTimeout(previewTimer);
-        previewController?.abort();
-        previewState.textContent = "Oczekuje…";
-        previewState.classList.remove("is-loading", "is-warning", "is-error");
-        previewTimer = setTimeout(refreshPreview, 400);
-    };
-    previewInputs.forEach((field) => {
-        field.addEventListener("input", schedulePreview);
-        field.addEventListener("change", schedulePreview);
-    });
-});
-</script>
-<script src="{{ url_for('static', filename='js/mail_variables_panel.js') }}"></script>
+  {% set test_send_url = editor_state.urls.test_send %}
+  {% include "admin/mail_editor/_dialogs.html" %}
+</div>
+<script type="application/json" id="mail-template-state">{{ editor_state | tojson }}</script>
+<script src="{{ url_for('static', filename='js/mail_variables_panel.js') }}" defer></script>
+<script type="module" src="{{ url_for('static', filename='js/mail_template_editor/form_settings.js') }}"></script>
+<script type="module" src="{{ url_for('static', filename='js/mail_template_editor/main.js') }}"></script>
 {% endblock %}

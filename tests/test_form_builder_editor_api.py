@@ -8,6 +8,7 @@ from urllib.parse import unquote
 import pytest
 
 from database import create_session_factory
+from form_loader import additional_fields_for_acceptance, form_definition_for_stage
 from models import Form, FormSubmission, FormVersion
 from services.form_builder_service import builder_revision, field_references_for_messages
 from services.form_version_service import FORM_VERSION_DRAFT, FORM_VERSION_PUBLISHED, FormVersionService
@@ -263,10 +264,9 @@ def test_field_references_map_messages_to_fields_by_name_or_quoted_label():
     assert [ref["field"] for ref in refs] == ["imie_2", "imie", None]
 
 
-def test_legacy_form_without_workflow_preview_falls_back_to_saved_draft(admin_app, admin_client):  # noqa: F811
-    """Stan zastany (również przed zmianą): pola bez jawnej dostępności mają etap "initial_submission",
-    którego walidator edytora nie zna w domyślnym przepływie, więc zapis jest odrzucany bez zmiany danych.
-    Podgląd nie jest wtedy pusty: pokazuje ostatnio zapisaną wersję roboczą i informuje o tym nagłówkiem."""
+def test_legacy_form_without_workflow_saves_its_own_state_and_previews_it(admin_app, admin_client):  # noqa: F811
+    """Pola bez jawnej dostępności mają historyczny etap "initial_submission". Edytor odsyła go w stanie pól,
+    a zapis przyjmuje go i zachowuje zamiast odrzucać (wcześniej 422)."""
     create_user(admin_app)
     legacy = {"title": "Legacy", "fields": [{"name": "imie", "label": "Imię", "type": "text", "required": True}]}
     factory = create_session_factory(admin_app.config["DATABASE_URL"])
@@ -280,22 +280,45 @@ def test_legacy_form_without_workflow_preview_falls_back_to_saved_draft(admin_ap
         published = service.create_initial_version(db, form, actor_id=None, status=FORM_VERSION_PUBLISHED)
         draft = service.clone_to_draft(db, form, published, actor_id=None, bump="minor")
         db.commit()
-        form_id, draft_id = form.id, draft.id
+        form_id, draft_id, published_id = form.id, draft.id, published.id
     login(admin_client)
     token, config, html = editor_page(admin_client, form_id, draft_id)
     state = builder_state(html)
+    assert state[0]["availability"][0]["step"] == "initial_submission"
     state[0]["label"] = "Imię (zmienione)"
     before = versions(admin_app, form_id)
-
-    saved = post_state(admin_client, form_id, token, state, revision=config["revision"], draft_id=draft_id)
-    assert saved.status_code == 422
-    assert "initial_submission" in saved.get_json()["errors"][0]
 
     preview = post_state(admin_client, form_id, token, state, draft_id=draft_id,
                          url=f"/admin/forms/{form_id}/fields/preview")
     assert preview.status_code == 200
-    assert "initial_submission" in unquote(preview.headers["X-Builder-Preview-Fallback"])
+    assert "X-Builder-Preview-Fallback" not in preview.headers
     body = preview.get_data(as_text=True)
-    assert 'name="imie"' in body and "Imię (zmienione)" not in body
-    assert "data-builder-preview-notice" in body
+    assert 'name="imie"' in body and "Imię (zmienione)" in body
     assert versions(admin_app, form_id) == before
+
+    saved = post_state(admin_client, form_id, token, state, revision=config["revision"], draft_id=draft_id)
+    assert saved.status_code == 200, saved.get_data(as_text=True)
+    after = versions(admin_app, form_id)
+    assert after[published_id] == before[published_id]
+    assert after[draft_id][0] == FORM_VERSION_DRAFT
+    field = next(item for item in after[draft_id][1]["fields"] if item.get("name") == "imie")
+    assert field["label"] == "Imię (zmienione)"
+    assert field["required"] is True
+    # Formularz publiczny bez workflow czyta etap "initial_submission", więc zapis go zachowuje.
+    assert field["availability"] == [{"step": "initial_submission", "visible": True, "editable": True, "required": True}]
+
+    reopened_token, reopened_config, reopened_html = editor_page(admin_client, form_id, draft_id)
+    steps = json.loads(reopened_html.split("data-builder-workflow-steps>", 1)[1].split("</script>", 1)[0])
+    assert [step["id"] for step in steps] == ["initial_submission", "after_officer_acceptance"]
+    moved = builder_state(reopened_html)
+    moved[0]["required"] = False
+    moved[0]["availability"] = [
+        {"step": "initial_submission", "visible": False, "editable": False, "required": False},
+        {"step": "after_officer_acceptance", "visible": True, "editable": True, "required": False},
+    ]
+    resaved = post_state(admin_client, form_id, reopened_token, moved,
+                         revision=reopened_config["revision"], draft_id=draft_id)
+    assert resaved.status_code == 200, resaved.get_data(as_text=True)
+    definition = versions(admin_app, form_id)[draft_id][1]
+    assert [item["name"] for item in additional_fields_for_acceptance(definition)] == ["imie"]
+    assert form_definition_for_stage(definition, "initial_submission")["fields"] == []

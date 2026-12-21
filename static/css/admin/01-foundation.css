@@ -5,6 +5,36 @@
   --admin-space-4: 16px;
   --admin-space-5: 24px;
   --admin-space-6: 32px;
+  --admin-space-7: 48px;
+  --admin-space-8: 64px;
+  /* Gęstość modułu wiadomości (ustawienie „Gęstość widoku”, preferencja ui-density). Nie wpływa na wysyłane wiadomości. */
+  --mail-control-gap: var(--admin-space-2);
+  --mail-group-gap: var(--admin-space-3);
+  --mail-pane-pad: var(--admin-space-5);
+  --mail-pane-gap: var(--admin-space-5);
+  --mail-section-gap: var(--admin-space-6);
+}
+:root[data-density="compact"] {
+  --mail-control-gap: var(--admin-space-1);
+  --mail-group-gap: var(--admin-space-2);
+  --mail-pane-pad: var(--admin-space-4);
+  --mail-pane-gap: var(--admin-space-4);
+  --mail-section-gap: var(--admin-space-5);
+}
+:root[data-density="comfortable"] {
+  --mail-control-gap: var(--admin-space-3);
+  --mail-group-gap: var(--admin-space-4);
+  --mail-pane-pad: var(--admin-space-6);
+  --mail-pane-gap: var(--admin-space-6);
+  --mail-section-gap: var(--admin-space-7);
+}
+@media (min-width: 1440px) {
+  :root:not([data-density="compact"]) { --mail-pane-gap: var(--admin-space-6); }
+}
+@media (max-width: 760px) {
+  :root { --mail-pane-pad: var(--admin-space-4); --mail-pane-gap: var(--admin-space-4); --mail-section-gap: var(--admin-space-5); }
+}
+:root {
   --admin-primary: var(--color-heading);
   --admin-accent: var(--color-primary);
   --admin-surface: var(--color-surface);

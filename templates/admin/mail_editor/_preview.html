@@ -1,0 +1,42 @@
+{# Wspólny podgląd: scenariusze, szerokości, wyniki. Wymaga: scenarios, preview_html, preview_subject, preview_text. #}
+<section class="mte-preview" data-preview-pane id="podglad" aria-labelledby="mte-preview-title">
+  <div class="mte-preview__head">
+    <h2 id="mte-preview-title">Podgląd</h2>
+    <p class="mle-preview__state" data-preview-state data-state="current" role="status">Podgląd aktualny</p>
+  </div>
+  <div class="mte-preview__bar">
+    <label class="visually-hidden" for="mte-scenario">Dane przykładowe</label>
+    <select id="mte-scenario" data-scenario title="Dane przykładowe">
+      {% for key, label in scenarios.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+    </select>
+    <div class="mle-devices" role="group" aria-label="Widok podglądu">
+      <button type="button" data-view-mode="desktop" aria-pressed="true">Komputer</button>
+      <button type="button" data-view-mode="phone" aria-pressed="false">Telefon</button>
+      <button type="button" data-view-mode="text" aria-pressed="false">Tekst</button>
+      <button type="button" data-view-mode="html" aria-pressed="false">Kod HTML</button>
+    </div>
+    <label class="visually-hidden" for="mte-preview-scale">Skala podglądu</label>
+    <select id="mte-preview-scale" data-preview-scale title="Skala podglądu">
+      <option value="fit" selected>Dopasuj do panelu</option>
+      <option value="75">75%</option>
+      <option value="100">100%</option>
+      <option value="125">125%</option>
+    </select>
+    <button type="button" class="mle-button" data-zoom aria-pressed="false" title="Podgląd na całym ekranie (Esc zamyka)">Pełny ekran</button>
+  </div>
+  <p class="mte-preview__subject"><span>Temat:</span> <strong data-subject>{{ preview_subject }}</strong></p>
+  <div class="mte-stage" data-stage tabindex="0" role="region" aria-label="Podgląd wiadomości – przewijany obszar">
+    <div class="mte-canvas" data-canvas data-output-pane="mail">
+      <iframe title="Podgląd wiadomości" sandbox srcdoc="{{ preview_html }}" data-frame></iframe>
+    </div>
+    <pre class="mte-text-out" data-output-pane="text" hidden tabindex="0" aria-label="Podgląd wersji tekstowej" data-text-out>{{ preview_text }}</pre>
+    <pre class="mte-text-out" data-output-pane="html" hidden tabindex="0" aria-label="Wynikowy kod HTML" data-html-out></pre>
+  </div>
+  <p class="mle-help">Przybliżenie z przeglądarki — Gmail czy Outlook mogą pokazać wiadomość nieco inaczej. Linki w podglądzie nie działają.</p>
+  <details class="mte-preview__more" data-samples>
+    <summary>Więcej opcji podglądu</summary>
+    <label class="mte-check"><input type="checkbox" data-dark> Ciemny motyw skrzynki (symulacja)</label>
+    <p class="mle-help">Własne dane przykładowe zmieniają tylko podgląd i wiadomość testową. Linki zawsze prowadzą do adresu przykładowego.</p>
+    <div class="mte-samples" data-sample-fields></div>
+  </details>
+</section>

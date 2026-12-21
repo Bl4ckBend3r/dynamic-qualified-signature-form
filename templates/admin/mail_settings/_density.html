@@ -1,0 +1,9 @@
+{# Gęstość widoku modułu wiadomości (static/js/theme.js, preferencja ui-density). Zmienia odstępy panelu, nie wiadomość. #}
+<span class="mail-density">
+  <label for="{{ density_id | default('mail-density') }}">Gęstość widoku</label>
+  <select id="{{ density_id | default('mail-density') }}" data-density-select title="Odstępy w panelu administracyjnym; nie zmienia wysyłanej wiadomości">
+    <option value="compact">Kompaktowa</option>
+    <option value="standard" selected>Standardowa</option>
+    <option value="comfortable">Przestronna</option>
+  </select>
+</span>

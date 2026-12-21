@@ -8,6 +8,7 @@
     </div>
     <a class="admin-button-secondary" href="{{ url_for('admin.mail_templates_list', form_id=form.id) }}">Powrot</a>
 </div>
+<p class="admin-alert admin-alert-info">Zaimportowany szablon powstaje jako <strong>wyłączony</strong> — nie zmienia żadnej wysyłanej wiadomości. Po imporcie otworzy się edytor z podglądem.</p>
 <form method="post" enctype="multipart/form-data" class="admin-card admin-form">
     <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
     <div class="admin-form-grid">

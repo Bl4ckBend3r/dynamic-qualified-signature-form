@@ -3,7 +3,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from database import create_engine, create_session_factory
-from form_loader import normalize_form_definition
+from form_loader import form_definition_for_stage, normalize_form_definition
 from models import Base, Form, FormField
 from services.form_builder_service import (
     FormBuilderError,
@@ -300,3 +300,65 @@ def test_builder_rejects_name_change_for_existing_field(tmp_path):
 def test_numeric_legacy_widths_normalize_to_supported_grid_values():
     definition = normalize_form_definition({"title": "Test", "fields": [{"name": "a", "type": "text", "width": 8}, {"name": "b", "type": "text", "width": 9}]})
     assert [field["width"] for field in definition["fields"]] == ["two-thirds", "three-quarters"]
+
+
+def legacy_form_without_workflow(tmp_path):
+    database_url = f"sqlite:///{tmp_path / 'form_builder_legacy.db'}"
+    Base.metadata.create_all(create_engine(database_url))
+    session_factory = create_session_factory(database_url)
+    with session_factory() as db:
+        form = Form(
+            slug="legacy",
+            name="Legacy",
+            title="Legacy",
+            definition_json={"title": "Legacy", "fields": [{"name": "imie", "label": "Imię", "type": "text"}, {"name": "uwagi", "label": "Uwagi", "type": "text"}]},
+        )
+        db.add(form)
+        db.flush()
+        db.add_all([
+            FormField(
+                form_id=form.id, name="imie", label="Imię", type="text", required=True, sort_order=0,
+                availability_json=[{"step": "initial_submission", "visible": True, "editable": True, "required": True}],
+            ),
+            FormField(
+                form_id=form.id, name="uwagi", label="Uwagi", type="text", required=False, sort_order=1,
+                stage="after_officer_acceptance",
+                availability_json=[{"step": "after_officer_acceptance", "visible": True, "editable": True, "required": False}],
+            ),
+        ])
+        db.commit()
+        return session_factory, form.id
+
+
+def test_form_without_workflow_round_trips_its_own_builder_state(tmp_path):
+    factory, form_id = legacy_form_without_workflow(tmp_path)
+    with factory() as db:
+        form = db.get(Form, form_id)
+        state = serialize_builder_fields(form, sorted(form.fields, key=lambda item: item.sort_order))
+        state[0]["required"] = False
+        state[0]["label"] = "Imię uczestnika"
+        state.append({"name": "telefon", "label": "Telefon", "type": "tel", "required": True, "availability": []})
+        apply_builder_state(db, form, state, field_types=FIELD_TYPES, availability_definition=form.definition_json)
+        db.commit()
+
+    with factory() as db:
+        form = db.get(Form, form_id)
+        fields = {field.name: field for field in form.fields}
+        assert fields["imie"].label == "Imię uczestnika"
+        assert fields["imie"].required is False
+        assert fields["imie"].availability_json == [{"step": "initial_submission", "visible": True, "editable": True, "required": False}]
+        assert fields["uwagi"].stage == "after_officer_acceptance"
+        assert fields["uwagi"].availability_json[0]["step"] == "after_officer_acceptance"
+        assert fields["telefon"].availability_json == [{"step": "initial_submission", "visible": True, "editable": True, "required": True}]
+        public_fields = form_definition_for_stage(form.definition_json, "initial_submission")["fields"]
+        assert {field["name"] for field in public_fields} == {"imie", "telefon"}
+
+
+def test_form_without_workflow_still_rejects_unknown_stage(tmp_path):
+    factory, form_id = legacy_form_without_workflow(tmp_path)
+    with factory() as db:
+        form = db.get(Form, form_id)
+        state = serialize_builder_fields(form, sorted(form.fields, key=lambda item: item.sort_order))
+        state[0]["availability"] = [{"step": "nie_ma_takiego", "visible": True, "editable": True, "required": False}]
+        with pytest.raises(FormBuilderError, match="nieistniejącego etapu"):
+            apply_builder_state(db, form, state, field_types=FIELD_TYPES, availability_definition=form.definition_json)

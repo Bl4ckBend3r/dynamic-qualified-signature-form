@@ -605,6 +605,9 @@ def register_observability(app: Flask) -> None:
     def observability_unhandled_error(exc: Exception):
         if isinstance(exc, HTTPException):
             return exc
+        schema_response = _schema_outdated_response(exc)
+        if schema_response is not None:
+            return schema_response
         current_app.logger.exception(
             "http_request_failed",
             extra={
@@ -619,6 +622,52 @@ def register_observability(app: Flask) -> None:
             f"<body><h1>Wystąpił błąd serwera</h1><p>Identyfikator błędu: {request_id}</p></body></html>"
         )
         return Response(body, status=500, content_type="text/html; charset=utf-8")
+
+    def _schema_outdated_response(exc: Exception) -> Response | tuple | None:
+        """A table the code needs is missing: the deployment skipped ``alembic upgrade head``.
+
+        Logged once per table and process (one traceback is enough to diagnose it); later
+        requests log a single line. Administrators get the procedure, the public only a 503.
+        """
+        from services.database_schema_service import MIGRATION_HINT, missing_table_from_error
+
+        table = missing_table_from_error(exc)
+        if table is None:
+            return None
+        reported = app.extensions.setdefault("schema_missing_tables_reported", set())
+        details = {
+            "event": "schema_mismatch",
+            "operation": "http_request",
+            "endpoint": request.endpoint or "unmatched",
+            "table": table,
+        }
+        if table in reported:
+            current_app.logger.error("%s table=%s", MIGRATION_HINT, table, extra=details)
+        else:
+            reported.add(table)
+            current_app.logger.exception("%s table=%s", MIGRATION_HINT, table, extra=details)
+        if request.blueprint == "admin":
+            try:
+                from flask import render_template
+
+                return render_template(
+                    "admin/error.html",
+                    error_title="Moduł chwilowo niedostępny",
+                    error_message=(
+                        "Baza danych nie została zaktualizowana do bieżącej wersji aplikacji "
+                        f"(brak tabeli „{table}”). Osoba administrująca serwerem powinna wykonać "
+                        "kopię zapasową bazy i uruchomić: python -m alembic upgrade head, "
+                        "a następnie ponownie uruchomić aplikację."
+                    ),
+                ), 503
+            except Exception:  # noqa: BLE001 - the plain page below must still be served
+                current_app.logger.warning("schema_error_page_failed", extra={"event": "schema_mismatch"})
+        request_id = getattr(g, "request_id", "unknown")
+        body = (
+            "<!doctype html><html lang=\"pl\"><head><meta charset=\"utf-8\"><title>Serwis chwilowo niedostępny</title></head>"
+            f"<body><h1>Serwis chwilowo niedostępny</h1><p>Spróbuj ponownie później. Identyfikator błędu: {request_id}</p></body></html>"
+        )
+        return Response(body, status=503, content_type="text/html; charset=utf-8")
 
     @app.get("/metrics")
     def prometheus_metrics() -> Response:

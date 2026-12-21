@@ -1,10 +1,11 @@
 {% extends "admin/base.html" %}
-{% block title %}Szablony maili{% endblock %}
+{% block title %}Szablony formularzy{% endblock %}
 {% block content %}
+{% set mail_section = 'forms' %}{% include "admin/mail_settings/_mail_nav.html" %}
 <div class="admin-page-title">
     <div>
-        <p class="admin-eyebrow">Komunikacja</p>
-        <h1>Szablony maili</h1>
+        <h1>Szablony formularzy</h1>
+        <p>Wiadomości przypisane do jednego formularza. Mają pierwszeństwo przed wiadomościami systemowymi tam, gdzie formularz je zastępuje.</p>
     </div>
 </div>
 <div class="admin-card admin-table-wrap mail-templates-index" role="region" aria-label="Formularze i szablony maili" tabindex="0">

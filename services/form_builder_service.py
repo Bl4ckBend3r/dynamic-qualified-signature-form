@@ -10,7 +10,13 @@ from typing import Any, Iterable
 from sqlalchemy import select
 
 from models import Form, FormField
-from services.field_availability_service import FieldAvailabilityService
+from services.field_availability_service import (
+    LEGACY_AFTER_ACCEPTANCE_STAGE,
+    LEGACY_INITIAL_STAGE,
+    FieldAvailabilityService,
+)
+
+LEGACY_FIELD_STAGES = frozenset({LEGACY_INITIAL_STAGE, LEGACY_AFTER_ACCEPTANCE_STAGE})
 
 
 LAYOUT_WIDTHS = {
@@ -416,19 +422,29 @@ def apply_builder_state(
         field.options = _normalize_options(field_type, item.get("options"))
 
         raw_availability = item.get("availability")
+        supplied_availability = None
         if isinstance(raw_availability, list):
+            # Historyczne nazwy etapów (initial_submission, after_officer_acceptance) wskazują
+            # etapy workflow tak samo jak przy odczycie dostępności pola.
             supplied_steps = {
-                str(entry.get("step") or "").strip()
+                availability_service.resolve_step(availability_definition, str(entry.get("step") or "").strip())
                 for entry in raw_availability
                 if isinstance(entry, dict)
             }
-            unknown_steps = supplied_steps - set(workflow_step_ids)
+            # Bez workflow formularz zna tylko dwa etapy historyczne; edytor odsyła je w stanie pól.
+            known_steps = set(workflow_step_ids) or LEGACY_FIELD_STAGES
+            unknown_steps = supplied_steps - known_steps
             if unknown_steps:
                 raise FormBuilderError(
                     "Dostępność pola odwołuje się do nieistniejącego etapu: "
                     + ", ".join(sorted(unknown_steps))
                     + "."
                 )
+            if not workflow_step_ids:
+                supplied_availability = availability_service.normalize_field(
+                    {"availability": raw_availability}, availability_definition
+                )["availability"]
+        if isinstance(raw_availability, list) and workflow_step_ids:
             normalized_by_step = {
                 str(entry.get("step")): entry
                 for entry in availability_service.normalize_field(
@@ -445,7 +461,9 @@ def apply_builder_state(
                 for step_id in workflow_step_ids
             ]
         else:
-            availability = deepcopy(field.availability_json or [])
+            availability = deepcopy(
+                supplied_availability if supplied_availability is not None else field.availability_json or []
+            )
             if not availability:
                 availability = [
                     {"step": initial_step, "visible": True, "editable": True, "required": bool(item.get("required"))}
@@ -454,6 +472,9 @@ def apply_builder_state(
                 (entry for entry in availability if entry.get("step") == initial_step),
                 None,
             )
+            if initial_permission is None and not workflow_step_ids:
+                # Pole historyczne z etapu po akceptacji pozostaje w swoim etapie.
+                initial_permission = availability[0]
             if initial_permission is None:
                 initial_permission = {
                     "step": initial_step,
@@ -476,7 +497,7 @@ def apply_builder_state(
             raise FormBuilderError(" ".join(availability_errors))
         initial_permission = next(
             (entry for entry in availability if entry.get("step") == initial_step),
-            {"required": False},
+            availability[0] if not workflow_step_ids and availability else {"required": False},
         )
         field.availability_json = availability
         field.required = bool(initial_permission["required"])

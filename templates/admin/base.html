@@ -72,10 +72,11 @@
               >Zgłoszenia</a
             >
 
+            {% set mail_endpoint = request.endpoint and (request.endpoint.startswith('admin.mail_template') or request.endpoint.startswith('admin.system_mail') or request.endpoint.startswith('admin.mail_footer') or request.endpoint == 'admin.global_mail_footer_edit') %}
             <a
-              class="{% if request.endpoint and request.endpoint.startswith('admin.mail_template') %}is-active{% endif %}"
-              href="{{ url_for('admin.mail_templates_index') }}"
-              >Szablony maili</a
+              class="{% if mail_endpoint %}is-active{% endif %}"
+              href="{{ url_for('admin.system_mail_templates') if has_permission('can_manage_site') else url_for('admin.mail_templates_index') }}"
+              >Wiadomości e-mail</a
             >
 
             {% if has_permission('can_manage_site') or
@@ -84,7 +85,7 @@
             <div class="admin-nav-dropdown">
               <button
                 type="button"
-                class="admin-nav-dropdown-toggle {% if request.endpoint in [ 'admin.site_administration', 'admin.system_mail_settings', 'admin.global_mail_footer_edit', 'admin.logos_list', 'admin.logo_edit', 'admin.site_footer_edit', 'admin.contact_page_edit', 'admin.service_documents_edit', 'admin.service_document_admin_file', 'admin.users_list', 'admin.user_create', 'admin.user_edit' ] %}is-active{% endif %}"
+                class="admin-nav-dropdown-toggle {% if request.endpoint in [ 'admin.site_administration', 'admin.logos_list', 'admin.logo_edit', 'admin.site_footer_edit', 'admin.contact_page_edit', 'admin.service_documents_edit', 'admin.service_document_admin_file', 'admin.users_list', 'admin.user_create', 'admin.user_edit' ] %}is-active{% endif %}"
                 aria-haspopup="true"
                 aria-expanded="false"
               >
@@ -92,19 +93,7 @@
               </button>
 
               <div class="admin-nav-dropdown-menu" hidden>
-                {% if has_permission('can_manage_site') %}
-                <details class="admin-mail-submenu">
-                  <summary>Poczta systemowa</summary>
-                  <div class="admin-mail-submenu-items">
-                    <a href="{{ url_for('admin.system_mail_mails') }}">
-                      Maile
-                    </a>
-                    <a href="{{ url_for('admin.system_mail_settings') }}">
-                      Ustawienia SMTP
-                    </a>
-                  </div>
-                </details>
-                {% endif %} {% if g.admin_user.role == 'super_admin' %}<a
+                {% if g.admin_user.role == 'super_admin' %}<a
                   href="{{ url_for('admin.decision_types') }}"
                   >Typy decyzji</a
                 >{% endif %} {% if has_permission('can_manage_users') %}<a

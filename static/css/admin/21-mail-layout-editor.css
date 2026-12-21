@@ -1,7 +1,7 @@
 /* Edytor układu wiadomości e-mail (templates/admin/mail_settings/layout.html). */
 .mle {
   display: grid;
-  gap: 0.75rem;
+  gap: var(--admin-space-3);
   color: var(--color-text);
 }
 .mle [hidden],
@@ -21,7 +21,7 @@
   font-size: 1rem;
 }
 .mle h3 {
-  margin-top: 0.5rem;
+  margin-top: var(--admin-space-2);
   color: var(--color-heading);
   font-size: 0.95rem;
 }
@@ -34,8 +34,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem 1rem;
-  padding: 0.6rem 0.9rem;
+  gap: var(--admin-space-2) var(--admin-space-4);
+  padding: var(--admin-space-2) var(--admin-space-4);
   border: 1px solid var(--color-border);
   border-radius: 10px;
   background: var(--color-surface);
@@ -44,17 +44,17 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem 0.75rem;
+  gap: var(--admin-space-2) var(--admin-space-3);
 }
 .mle-bar__actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem;
+  gap: var(--admin-space-2);
 }
 .mle-pill,
 .mle-flag {
-  padding: 0.15rem 0.6rem;
+  padding: var(--admin-space-1) var(--admin-space-2);
   border: 1px solid var(--color-info);
   border-radius: 999px;
   background: var(--color-info-bg);
@@ -94,7 +94,7 @@
   bottom: 1rem;
   z-index: 40;
   max-width: min(26rem, calc(100vw - 2rem));
-  padding: 0.65rem 0.9rem;
+  padding: var(--admin-space-3) var(--admin-space-4);
   border: 1px solid var(--color-border-strong);
   border-radius: 8px;
   background: var(--color-surface-raised);
@@ -105,14 +105,14 @@
   visibility: hidden;
 }
 .mle-banner {
-  padding: 0.6rem 0.9rem;
+  padding: var(--admin-space-2) var(--admin-space-4);
   border: 1px solid;
   border-radius: 8px;
   font-size: 0.9rem;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--admin-space-2);
   border-color: var(--color-danger);
   background: var(--color-danger-bg);
 }
@@ -123,7 +123,7 @@
 /* ---------- Przyciski ---------- */
 .mle :is(.mle-button, .mle-tabs button, .mle-devices button, .mle-elements button) {
   min-height: 36px;
-  padding: 0.35rem 0.75rem;
+  padding: var(--admin-space-1) var(--admin-space-3);
   border: 1px solid var(--color-border-strong);
   border-radius: 7px;
   background: var(--color-surface-raised);
@@ -135,7 +135,7 @@
 }
 .mle :is(.mle-button--small, .mle-elements button) {
   min-height: 30px;
-  padding: 0.2rem 0.55rem;
+  padding: var(--admin-space-1) var(--admin-space-2);
   font-size: 0.8rem;
 }
 .mle :is(.mle-button, .mle-tabs button, .mle-devices button, .mle-elements button, .mle-palette):hover:not(:disabled) {
@@ -170,7 +170,7 @@
 }
 .mle-menu > summary::after {
   content: "▾";
-  margin-left: 0.35rem;
+  margin-left: var(--admin-space-1);
 }
 .mle-menu__list {
   position: absolute;
@@ -179,7 +179,7 @@
   z-index: 20;
   display: grid;
   width: min(20rem, calc(100vw - 2rem));
-  padding: 0.35rem;
+  padding: var(--admin-space-1);
   border: 1px solid var(--color-border-strong);
   border-radius: 8px;
   background: var(--color-surface-raised);
@@ -187,8 +187,8 @@
 }
 .mle-menu__list button {
   display: grid;
-  gap: 0.15rem;
-  padding: 0.55rem 0.65rem;
+  gap: var(--admin-space-1);
+  padding: var(--admin-space-2) var(--admin-space-3);
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -212,7 +212,7 @@
 /* ---------- Obszar roboczy ---------- */
 .mle-tabs {
   display: none;
-  gap: 0.4rem;
+  gap: var(--admin-space-2);
 }
 .mle-tabs button {
   flex: 1;
@@ -221,7 +221,7 @@
   display: grid;
   grid-template-columns: minmax(20rem, 26rem) minmax(0, 1fr);
   align-items: start;
-  gap: 1rem;
+  gap: var(--admin-space-4);
 }
 .mle.is-expanded .mle-workspace {
   grid-template-columns: minmax(0, 1fr);
@@ -231,7 +231,7 @@
 }
 .mle-settings {
   display: grid;
-  gap: 0.6rem;
+  gap: var(--admin-space-2);
   min-width: 0;
 }
 .mle-section {
@@ -243,8 +243,8 @@
 .mle-section > summary {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
-  padding: 0.75rem 0.9rem;
+  gap: var(--admin-space-2);
+  padding: var(--admin-space-3) var(--admin-space-4);
   border-radius: 10px;
   list-style: none;
   cursor: pointer;
@@ -266,14 +266,14 @@
 }
 .mle-section__body {
   display: grid;
-  gap: 1.1rem;
-  padding: 0.25rem 0.9rem 1rem;
+  gap: var(--admin-space-4);
+  padding: var(--admin-space-1) var(--admin-space-4) var(--admin-space-4);
   font-size: 0.92rem;
 }
 .mle-section__body > div[data-when],
 .mle-section__body > div[data-when] > div[data-when] {
   display: grid;
-  gap: 1.1rem;
+  gap: var(--admin-space-4);
 }
 
 /* ---------- Pola ---------- */
@@ -303,8 +303,8 @@
 .mle :is(input[type="text"], input[type="search"], input[type="number"], select) {
   width: 100%;
   min-height: 36px;
-  margin-top: 0.35rem;
-  padding: 0.35rem 0.6rem;
+  margin-top: var(--admin-space-1);
+  padding: var(--admin-space-1) var(--admin-space-2);
   border: 1px solid var(--color-border-strong);
   border-radius: 7px;
   background: var(--color-input-bg);
@@ -320,8 +320,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem;
-  margin-top: 0.35rem;
+  gap: var(--admin-space-2);
+  margin-top: var(--admin-space-1);
 }
 .mle :is(.mle-color__row, .mle-number__row) input {
   margin-top: 0;
@@ -331,7 +331,7 @@
   width: 44px;
   height: 36px;
   min-height: 0;
-  padding: 3px;
+  padding: var(--admin-space-1);
   border: 1px solid var(--color-border-strong);
   border-radius: 7px;
   background: var(--color-input-bg);
@@ -371,11 +371,11 @@
 }
 .mle-more dl {
   display: grid;
-  gap: 0.15rem;
-  margin-top: 0.5rem;
+  gap: var(--admin-space-1);
+  margin-top: var(--admin-space-2);
 }
 .mle-more dt {
-  margin-top: 0.4rem;
+  margin-top: var(--admin-space-2);
   font-weight: 700;
 }
 .mle-more dd {
@@ -386,8 +386,8 @@
 .mle-choice__list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr));
-  gap: 0.5rem;
-  margin-top: 0.4rem;
+  gap: var(--admin-space-2);
+  margin-top: var(--admin-space-2);
 }
 .mle-choice--position .mle-choice__list {
   grid-template-columns: repeat(2, 1fr);
@@ -395,10 +395,10 @@
 .mle-logos {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
-  gap: 0.5rem;
+  gap: var(--admin-space-2);
   max-height: 19rem;
-  margin: 0.4rem 0;
-  padding: 3px;
+  margin: var(--admin-space-2) 0;
+  padding: var(--admin-space-1);
   overflow-y: auto;
 }
 .mle-option {
@@ -406,9 +406,9 @@
   display: grid;
   justify-items: center;
   align-content: center;
-  gap: 0.35rem;
+  gap: var(--admin-space-1);
   min-height: 40px;
-  padding: 0.5rem;
+  padding: var(--admin-space-2);
   border: 1px solid var(--color-border-strong);
   border-radius: 8px;
   background: var(--color-surface-raised);
@@ -453,9 +453,9 @@
 }
 .mle-schema {
   display: grid;
-  gap: 3px;
+  gap: var(--admin-space-1);
   width: 44px;
-  padding: 5px;
+  padding: var(--admin-space-1);
   border: 1px solid var(--color-border-strong);
   border-radius: 4px;
 }
@@ -492,7 +492,7 @@
 }
 .mle-align {
   display: grid;
-  gap: 3px;
+  gap: var(--admin-space-1);
   width: 36px;
 }
 .mle-align i {
@@ -514,13 +514,13 @@
 .mle-palettes {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
-  gap: 0.5rem;
-  margin-top: 0.4rem;
+  gap: var(--admin-space-2);
+  margin-top: var(--admin-space-2);
 }
 .mle-palette {
   display: grid;
-  gap: 0.4rem;
-  padding: 0.5rem;
+  gap: var(--admin-space-2);
+  padding: var(--admin-space-2);
   border: 1px solid var(--color-border-strong);
   border-radius: 8px;
   background: var(--color-surface-raised);
@@ -547,8 +547,8 @@
 }
 .mle-contrast ul {
   display: grid;
-  gap: 0.5rem;
-  margin-top: 0.6rem;
+  gap: var(--admin-space-2);
+  margin-top: var(--admin-space-2);
   padding: 0;
   list-style: none;
 }
@@ -556,11 +556,11 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.35rem 0.6rem;
+  gap: var(--admin-space-1) var(--admin-space-2);
 }
 .mle-contrast__sample {
   flex: none;
-  padding: 0.25rem 0.45rem;
+  padding: var(--admin-space-1) var(--admin-space-2);
   border: 1px solid var(--color-border-strong);
   border-radius: 5px;
   font-weight: 700;
@@ -587,7 +587,7 @@
   display: inline-block;
   width: 0.8rem;
   height: 0.8rem;
-  margin-right: 0.35rem;
+  margin-right: var(--admin-space-1);
   border: 1px solid var(--color-border-strong);
   border-radius: 50%;
   vertical-align: -1px;
@@ -595,7 +595,7 @@
 
 /* ---------- Schemat odstępów i stopka ---------- */
 .mle-diagram div {
-  padding: 0.2rem 1rem 0.7rem;
+  padding: var(--admin-space-1) var(--admin-space-4) var(--admin-space-3);
   border: 1px dashed var(--color-border-strong);
   border-radius: 6px;
   font-size: 0.76rem;
@@ -611,15 +611,15 @@
 }
 .mle-diagram b {
   display: block;
-  margin-top: 0.2rem;
-  padding: 0.25rem;
+  margin-top: var(--admin-space-1);
+  padding: var(--admin-space-1);
   border: 1px solid var(--color-border-strong);
   border-radius: 4px;
   background: var(--color-surface);
   text-align: center;
 }
 .mle-diagram figcaption {
-  margin-top: 0.35rem;
+  margin-top: var(--admin-space-1);
   color: var(--color-text-muted);
   font-size: 0.83rem;
 }
@@ -632,8 +632,8 @@
 }
 .mle-rules {
   display: grid;
-  gap: 0.3rem;
-  padding-left: 1.1rem;
+  gap: var(--admin-space-1);
+  padding-left: var(--admin-space-4);
   color: var(--color-text-muted);
 }
 
@@ -643,11 +643,11 @@
   top: 4.6rem;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: var(--admin-space-2);
   min-width: 0;
   height: calc(100vh - 5.6rem);
   min-height: 24rem;
-  padding: 0.75rem;
+  padding: var(--admin-space-3);
   border: 1px solid var(--color-border);
   border-radius: 10px;
   background: var(--color-surface);
@@ -656,7 +656,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: end;
-  gap: 0.5rem;
+  gap: var(--admin-space-2);
 }
 .mle-preview__type {
   flex: 1 1 13rem;
@@ -665,7 +665,7 @@
   font-weight: 600;
 }
 .mle .mle-preview__type select {
-  margin-top: 0.15rem;
+  margin-top: var(--admin-space-1);
 }
 .mle-devices {
   display: flex;
@@ -686,7 +686,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.2rem 1rem;
+  gap: var(--admin-space-1) var(--admin-space-4);
   font-size: 0.85rem;
 }
 .mle-subject {
@@ -711,7 +711,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.3rem;
+  gap: var(--admin-space-1);
   font-size: 0.83rem;
 }
 .mle-stage {
@@ -774,7 +774,7 @@
 @media (max-width: 640px) {
   .mle-bar {
     position: static;
-    padding: 0.6rem;
+    padding: var(--admin-space-2);
   }
   .mle-status {
     flex-basis: 100%;

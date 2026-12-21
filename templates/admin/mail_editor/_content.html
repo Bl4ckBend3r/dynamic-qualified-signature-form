@@ -1,0 +1,125 @@
+{# Wspólny obszar treści edytora wiadomości (systemowej i formularza). Wymaga: fields (subject, html_body, text_body). #}
+{% if template_name_field|default(false) %}
+<div class="mte-field">
+  {{ required_note | default("") }}
+  <label for="mte-name"><span>Nazwa szablonu <span class="required-marker" aria-hidden="true">*</span></span></label>
+  <input id="mte-name" name="name" type="text" maxlength="255" required aria-required="true" value="{{ template.name or '' }}"
+         data-preview-field aria-describedby="mte-name-help">
+  <p class="mle-help" id="mte-name-help">Widoczna tylko w panelu — pomaga odnaleźć szablon na liście.</p>
+</div>
+{% endif %}
+<div class="mte-field">
+  <label for="mte-subject">Temat wiadomości</label>
+  <input id="mte-subject" name="subject" type="text" maxlength="500" {% if subject_required|default(true) %}required{% endif %}
+         data-variable-target data-field="subject" value="{{ fields.subject }}" aria-describedby="mte-subject-help">
+  <p class="mle-help" id="mte-subject-help">Tak odbiorca zobaczy wiadomość w skrzynce. Zmienne wstawisz z panelu „Zmienne”.</p>
+</div>
+
+<div class="mte-editorbar">
+  <div class="mte-modes" role="tablist" aria-label="Tryb edycji treści">
+    <button type="button" role="tab" id="mte-tab-visual" aria-controls="mte-visual-panel" aria-selected="false" data-mode="visual" hidden>Edytor wizualny</button>
+    <button type="button" role="tab" id="mte-tab-html" aria-controls="mte-html-panel" aria-selected="true" data-mode="html">Kod HTML</button>
+    <button type="button" role="tab" id="mte-tab-text" aria-controls="mte-text-panel" aria-selected="false" data-mode="text">Wersja tekstowa</button>
+  </div>
+  <div class="mte-editorbar__tools">
+    <div class="mte-tool-group" role="group" aria-label="Historia edycji">
+      <button type="button" class="mte-tool" data-undo disabled title="Cofnij (Ctrl+Z)" aria-label="Cofnij"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4 2.5 7.5 6 11"/><path d="M3 7.5h8a4 4 0 0 1 0 8H8"/></svg></button>
+      <button type="button" class="mte-tool" data-redo disabled title="Ponów (Ctrl+Shift+Z)" aria-label="Ponów"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 4 3.5 3.5L12 11"/><path d="M15 7.5H7a4 4 0 0 0 0 8h3"/></svg></button>
+    </div>
+    <div class="mte-tool-group" role="group" aria-label="Widok">
+      <button type="button" class="mte-tool" data-side-toggle aria-expanded="true" aria-controls="mte-side" title="Ukryj panel boczny" aria-label="Ukryj panel boczny"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="14" height="12" rx="2"/><path d="M7 3v12"/></svg></button>
+      <button type="button" class="mte-tool" data-focus-mode aria-pressed="false" title="Tryb pełnoekranowy: edytor i podgląd na całym ekranie (Esc wraca)" aria-label="Tryb pełnoekranowy"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5v-4h4"/><path d="M15.5 6.5v-4h-4"/><path d="M2.5 11.5v4h4"/><path d="M15.5 11.5v4h-4"/></svg></button>
+    </div>
+  </div>
+</div>
+<p class="mte-lossy" data-lossy hidden role="status"></p>
+
+<section id="mte-visual-panel" role="tabpanel" aria-labelledby="mte-tab-visual" data-panel="visual" hidden>
+  <div class="mte-toolbar" role="toolbar" aria-label="Formatowanie treści" data-toolbar data-expanded="false">
+    <div class="mte-tool-group" role="group" aria-label="Typografia">
+      <label class="visually-hidden" for="mte-block-style">Styl akapitu</label>
+      <select id="mte-block-style" data-block-style title="Styl akapitu">
+        <option value="p">Akapit</option>
+        <option value="h2">Nagłówek</option>
+        <option value="h3">Podtytuł</option>
+        <option value="blockquote">Cytat</option>
+      </select>
+    </div>
+    <div class="mte-tool-group" role="group" aria-label="Formatowanie tekstu">
+      <button type="button" class="mte-tool" data-command="bold" aria-pressed="false" title="Pogrubienie (Ctrl+B)" aria-label="Pogrubienie"><b aria-hidden="true">B</b></button>
+      <button type="button" class="mte-tool" data-command="italic" aria-pressed="false" title="Kursywa (Ctrl+I)" aria-label="Kursywa"><i aria-hidden="true">I</i></button>
+      <button type="button" class="mte-tool" data-command="underline" aria-pressed="false" title="Podkreślenie (Ctrl+U)" aria-label="Podkreślenie"><u aria-hidden="true">U</u></button>
+      <button type="button" class="mte-tool" data-command="strikeThrough" aria-pressed="false" title="Przekreślenie" aria-label="Przekreślenie"><s aria-hidden="true">S</s></button>
+      <button type="button" class="mte-tool" data-command="removeFormat" title="Wyczyść formatowanie zaznaczenia" aria-label="Wyczyść formatowanie"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h10"/><path d="M9 4 7 14"/><path d="m11.5 11.5 4 4"/><path d="m15.5 11.5-4 4"/></svg></button>
+    </div>
+    <div class="mte-tool-group" role="group" aria-label="Wyrównanie" data-secondary>
+      <button type="button" class="mte-tool" data-command="justifyLeft" aria-pressed="false" title="Wyrównaj do lewej" aria-label="Wyrównaj do lewej"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h14"/><path d="M2 9h9"/><path d="M2 14h12"/></svg></button>
+      <button type="button" class="mte-tool" data-command="justifyCenter" aria-pressed="false" title="Wyśrodkuj" aria-label="Wyśrodkuj"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h14"/><path d="M4.5 9h9"/><path d="M3 14h12"/></svg></button>
+      <button type="button" class="mte-tool" data-command="justifyRight" aria-pressed="false" title="Wyrównaj do prawej" aria-label="Wyrównaj do prawej"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h14"/><path d="M7 9h9"/><path d="M4 14h12"/></svg></button>
+    </div>
+    <div class="mte-tool-group" role="group" aria-label="Listy" data-secondary>
+      <button type="button" class="mte-tool" data-command="insertUnorderedList" aria-pressed="false" title="Lista punktowana" aria-label="Lista punktowana"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="3.5" cy="5" r=".8" fill="currentColor"/><circle cx="3.5" cy="9" r=".8" fill="currentColor"/><circle cx="3.5" cy="13" r=".8" fill="currentColor"/><path d="M7 5h8"/><path d="M7 9h8"/><path d="M7 13h8"/></svg></button>
+      <button type="button" class="mte-tool" data-command="insertOrderedList" aria-pressed="false" title="Lista numerowana" aria-label="Lista numerowana"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h1v3"/><path d="M2.5 10.5h2l-2 2.5h2"/><path d="M7 5h8"/><path d="M7 12h8"/></svg></button>
+    </div>
+    <div class="mte-tool-group" role="group" aria-label="Kolory" data-secondary>
+      <label class="mte-color" title="Kolor tekstu (najpierw zaznacz tekst)"><span class="visually-hidden">Kolor tekstu</span><span aria-hidden="true">A</span><input type="color" data-text-color value="#1d2e5b"></label>
+      <label class="mte-color mte-color--bg" title="Kolor tła tekstu (najpierw zaznacz tekst)"><span class="visually-hidden">Kolor tła tekstu</span><span aria-hidden="true">▇</span><input type="color" data-back-color value="#fff3c4"></label>
+    </div>
+    <div class="mte-tool-group" role="group" aria-label="Wstawianie">
+      <button type="button" class="mte-tool mte-tool--text" data-link title="Wstaw link (Ctrl+K)">Link</button>
+      <button type="button" class="mte-tool mte-tool--text" data-block-shortcut="button" title="Wstaw przycisk z linkiem">Przycisk</button>
+      <details class="mte-more mte-insert" data-insert-menu>
+        <summary class="mte-tool mte-tool--text" title="Biblioteka bloków">+ Wstaw</summary>
+        <div class="mte-more__list" data-block-list></div>
+      </details>
+    </div>
+    <div class="mte-tool-group" role="group" aria-label="Odstępy i układ" data-spacing-tools>
+      <label class="visually-hidden" for="mte-line-height">Interlinia akapitu</label>
+      <select id="mte-line-height" data-line-height title="Interlinia akapitu z kursorem">
+        <option value="">Interlinia</option>
+        <option value="1.2">1,2</option>
+        <option value="1.4">1,4</option>
+        <option value="1.6">1,6</option>
+        <option value="1.8">1,8</option>
+        <option value="2">2,0</option>
+      </select>
+      <details class="mte-more mte-spacer-menu" data-spacer-menu>
+        <summary class="mte-tool mte-tool--text" title="Wstaw pustą przestrzeń o wybranej wysokości">Odstęp</summary>
+        <div class="mte-more__list">
+          {% for height in [8, 16, 24, 32, 48, 64] %}<button type="button" data-insert-spacer="{{ height }}">{{ height }} px</button>{% endfor %}
+          <div class="mte-spacer-custom">
+            <label for="mte-spacer-custom">Inna wysokość (px)</label>
+            <input id="mte-spacer-custom" type="number" min="4" max="200" step="4" value="40" data-spacer-custom>
+            <button type="button" class="mle-button" data-insert-spacer-custom>Wstaw</button>
+          </div>
+        </div>
+      </details>
+      <button type="button" class="mte-tool" data-insert-paragraph title="Nowy akapit pod bieżącym blokiem (Enter)" aria-label="Nowy akapit"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 15V3h6"/><path d="M11 3v12"/><path d="M8 3a3.5 3.5 0 0 0 0 7"/></svg></button>
+      <button type="button" class="mte-tool" data-insert-break title="Podział wiersza w tym samym akapicie (Shift+Enter)" aria-label="Podział wiersza"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3v6a3 3 0 0 1-3 3H3"/><path d="m6 9-3 3 3 3"/></svg></button>
+      <button type="button" class="mte-tool" data-insert-divider title="Separator poziomy" aria-label="Separator poziomy"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9h14"/><path d="M5 4h8" opacity=".45"/><path d="M5 14h8" opacity=".45"/></svg></button>
+      <button type="button" class="mte-tool" data-insert-section title="Sekcja treści z marginesem wewnętrznym i tłem" aria-label="Sekcja treści"><svg class="mte-ico" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="13" height="11" rx="1.5"/><path d="M5.5 7h7"/><path d="M5.5 10.5h5"/></svg></button>
+      <button type="button" class="mte-tool mte-tool--text" data-open-properties title="Odstępy, rozmiar, obramowanie i kolory zaznaczonego elementu">Właściwości</button>
+    </div>
+    <button type="button" class="mte-tool mte-tool--text mte-toolbar__more" data-toolbar-more aria-expanded="false" title="Pokaż pozostałe narzędzia">Więcej narzędzi</button>
+  </div>
+  <div class="mte-visual" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Treść wiadomości" data-visual spellcheck="true" lang="pl"></div>
+  <details class="mte-structure" data-structure-panel>
+    <summary>Bloki wiadomości</summary>
+    <p class="mle-help">Zmień kolejność przeciągając blok albo przyciskami. Na zaznaczonym bloku: Alt+↑ i Alt+↓.</p>
+    <ol data-structure></ol>
+  </details>
+</section>
+
+<section id="mte-html-panel" role="tabpanel" aria-labelledby="mte-tab-html" data-panel="html">
+  <p class="mle-help">Dla zaawansowanych. Zmiany są od razu widoczne w edytorze wizualnym i w podglądzie.</p>
+  <label for="mte-html" class="visually-hidden">Kod HTML treści</label>
+  <textarea id="mte-html" name="{{ html_field_name | default('html_body') }}" rows="18" spellcheck="false"
+            data-variable-target data-variable-default-target data-field="html_body">{{ fields.html_body }}</textarea>
+</section>
+
+<section id="mte-text-panel" role="tabpanel" aria-labelledby="mte-tab-text" data-panel="text" hidden>
+  <p class="mle-help">Dla programów pocztowych, które nie wyświetlają HTML. Wysyłana razem z treścią.{% if not text_required|default(true) %} Pusta — zostanie utworzona automatycznie z treści.{% endif %}</p>
+  <button type="button" class="mle-button" data-text-from-html>Utwórz z treści</button>
+  <label for="mte-text" class="visually-hidden">Wersja tekstowa</label>
+  <textarea id="mte-text" name="{{ text_field_name | default('text_body') }}" rows="14" {% if text_required|default(true) %}required{% endif %} data-variable-target data-field="text_body">{{ fields.text_body }}</textarea>
+</section>

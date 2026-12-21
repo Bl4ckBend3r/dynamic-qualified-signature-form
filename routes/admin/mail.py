@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -7,11 +8,10 @@ from types import SimpleNamespace
 from flask import abort, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import or_, select
 
-from models import Form, FormSubmission, MailFooter, MailTemplate, MailTemplateAsset
+from models import Form, FormSubmission, MailFooter, MailTemplate, MailTemplateAsset, User
 from services.audit_log_service import AuditPendingError
 from services.instruction_html_service import sanitize_instruction_html
 from services.mail_template_service import (
-    MAIL_LAYOUT,
     MailImportError,
     generate_text_from_html,
     import_mail_template_zip,
@@ -24,6 +24,7 @@ from services.mail_template_service import (
 from services.mail_template_editor_service import (
     build_variable_catalog,
 )
+from services import form_mail_catalog
 from services.mail_dispatch_service import MailDispatchResult
 from services.system_mail_registry import FORM_MAIL_TEMPLATE_LABELS
 from services.workflow_mail_trigger_service import WorkflowMailTriggerService
@@ -198,19 +199,18 @@ def submissions_mail_selected(form_id: int):
 def mail_templates_list(form_id: int):
     with db_session_factory()() as db:
         form = ensure_form_access(db, form_id)
-        templates = db.execute(select(MailTemplate).where(MailTemplate.form_id == form.id).order_by(MailTemplate.name)).scalars().all()
-        trigger_catalog = WorkflowMailTriggerService().options_for_form(form)
-        trigger_labels = {
-            kind: {option["value"]: option["label"] for option in trigger_catalog[kind]}
-            for kind in ("events", "statuses", "decisions")
-        }
+        items = form_mail_catalog.catalog(db, form)
+        shown, applied = form_mail_catalog.filter_items(items, request.args)
         return render_template(
             "admin/mail_templates/list.html",
             form=form,
-            templates=templates,
+            items=shown,
+            stats=form_mail_catalog.stats(items),
+            applied=applied,
+            filters=form_mail_catalog.FILTERS,
+            sorts=form_mail_catalog.SORTS,
+            is_filtered=bool(applied["q"] or applied["state"] or applied["sending"]),
             read_only=not can_manage_form(db, g.admin_user, form.id),
-            template_labels=MAIL_TEMPLATE_LABELS,
-            trigger_labels=trigger_labels,
         )
 
 
@@ -293,46 +293,10 @@ def mail_template_edit(form_id: int, template_id: int | None = None):
             template.is_active = request.form.get("is_active") == "on"
             db.add(template)
             db.commit()
-            flash("Szablon maila zostal zapisany.", "success")
+            _log_template_change("saved", form.id, template.id)
+            flash(f"Zapisano szablon „{template.name}”.", "success")
             return redirect(url_for("admin.mail_templates_list", form_id=form.id))
-        sample_submissions = db.execute(
-            select(FormSubmission).where(FormSubmission.form_slug == form.slug).order_by(FormSubmission.created_at.desc())
-        ).scalars().all()
-        preview_submission_id = parse_optional_int(request.args.get("preview_submission_id"))
-        sample_submission = next((item for item in sample_submissions if item.id == preview_submission_id), None)
-        if not sample_submission and sample_submissions:
-            sample_submission = sample_submissions[0]
-        preview_context = _safe_preview_context(db, form, sample_submission)
-        preview_html = render_platform_mail_html(template, preview_context)
-        variable_catalog = _mail_variable_catalog(db, form, sample_submission, preview_context)
-        trigger_catalog = WorkflowMailTriggerService().options_for_form(form)
-        trigger_stages = WorkflowMailTriggerService().stage_options(form)
-        trigger_binding = WorkflowMailTriggerService().binding_for_template(
-            template, trigger_stages
-        )
-        return render_template(
-            "admin/mail_templates/edit.html",
-            form=form,
-            template=template,
-            preview_html=preview_html,
-            template_types=MAIL_TEMPLATE_TYPES,
-            sample_submissions=sample_submissions,
-            preview_submission_id=sample_submission.id if sample_submission else "",
-            mail_layout=MAIL_LAYOUT,
-            template_labels=MAIL_TEMPLATE_LABELS,
-            variable_catalog=variable_catalog,
-            trigger_catalog=trigger_catalog,
-            trigger_stages=trigger_stages,
-            trigger_binding=trigger_binding,
-            trigger_events=trigger_catalog["events"],
-            trigger_statuses=trigger_catalog["statuses"],
-            trigger_decisions=trigger_catalog["decisions"],
-            preview_subject=render_template_text(template.subject or "", preview_context),
-            preview_text=render_platform_mail_text(template, preview_context),
-            attachment_candidates=(current_app.extensions["services"].submission_document_service.mail_attachment_candidates(
-                sample_submission, include_sensitive=True) if sample_submission and current_app.extensions["services"].permission_service.has_permission(
-                    db, g.admin_user, "can_view_sensitive_data", form=form) else []),
-        )
+        return _render_form_editor(db, form, template)
 
 
 @bp.post("/forms/<int:form_id>/mail-templates/preview")
@@ -464,10 +428,98 @@ def mail_template_delete(form_id: int, template_id: int):
         template = db.get(MailTemplate, template_id) or abort(404)
         if template.form_id != form.id:
             abort(404)
+        name = template.name
         db.delete(template)
         db.commit()
-        flash("Szablon maila zostal usuniety.", "success")
+        _log_template_change("deleted", form_id, template_id)
+        flash(f"Usunięto szablon „{name}”.", "success")
     return redirect(url_for("admin.mail_templates_list", form_id=form_id))
+
+
+def _log_template_change(action: str, form_id: int, template_id: int, **details) -> None:
+    current_app.logger.info(
+        "form_mail_template_%s form_id=%s template_id=%s", action, form_id, template_id,
+        extra={"event": f"form_mail_template_{action}", "operation": "form_mail_template", "form_id": form_id,
+               "template_id": template_id, "actor_user_id": g.admin_user.id, **details},
+    )
+
+
+def _owned_template(db, form, template_id: int) -> MailTemplate:
+    template = db.get(MailTemplate, template_id)
+    if template is None or template.form_id != form.id:
+        abort(404)
+    return template
+
+
+_COPIED_FIELDS = ("template_type", "mail_type", "subject", "content_title", "content_intro", "content_html", "content_text",
+                  "html_body", "text_body", "instruction_html", "instruction_text", "footer_note", "use_platform_layout",
+                  "show_process_status", "include_submission_details")
+
+
+@bp.post("/forms/<int:form_id>/mail-templates/<int:template_id>/duplicate")
+@login_required
+def mail_template_duplicate(form_id: int, template_id: int):
+    """Copy content and settings; the copy is switched off and not sent automatically until reviewed."""
+    with db_session_factory()() as db:
+        form = ensure_form_access(db, form_id, manage=True)
+        source = _owned_template(db, form, template_id)
+        copy = MailTemplate(form_id=form.id, name=f"{source.name} (kopia)"[:255], is_active=False,
+                            trigger_event=WorkflowMailTriggerService.MARKER, trigger_status="", trigger_decision="",
+                            is_default_for_status=False,
+                            **{field: getattr(source, field) for field in _COPIED_FIELDS})
+        db.add(copy)
+        db.commit()
+        _log_template_change("duplicated", form_id, copy.id, source_template_id=template_id)
+        flash(f"Utworzono kopię „{copy.name}”. Jest wyłączona — sprawdź ją i włącz, gdy będzie gotowa.", "success")
+        return redirect(url_for("admin.mail_template_edit", form_id=form_id, template_id=copy.id))
+
+
+@bp.post("/forms/<int:form_id>/mail-templates/<int:template_id>/toggle")
+@login_required
+def mail_template_toggle(form_id: int, template_id: int):
+    with db_session_factory()() as db:
+        form = ensure_form_access(db, form_id, manage=True)
+        template = _owned_template(db, form, template_id)
+        enable = request.form.get("enable") == "1"
+        if enable and template.is_default_for_status and not (template.subject or "").strip():
+            flash("Uzupełnij temat wiadomości, zanim włączysz wysyłkę automatyczną.", "error")
+            return redirect(url_for("admin.mail_template_edit", form_id=form_id, template_id=template_id))
+        template.is_active = enable
+        db.commit()
+        _log_template_change("enabled" if enable else "disabled", form_id, template_id)
+        flash(f"Szablon „{template.name}” jest teraz {'włączony' if enable else 'wyłączony'}.", "success")
+    return redirect(request.form.get("next") if _safe_list_return(request.form.get("next"), form_id)
+                    else url_for("admin.mail_templates_list", form_id=form_id))
+
+
+def _safe_list_return(target: str | None, form_id: int) -> bool:
+    prefix = url_for("admin.mail_templates_list", form_id=form_id)
+    return bool(target) and (target == prefix or target.startswith(prefix + "?"))
+
+
+@bp.get("/forms/<int:form_id>/mail-templates/<int:template_id>/export")
+@login_required
+def mail_template_export(form_id: int, template_id: int):
+    """Content and settings only: no SMTP data, recipients, submissions or attachments."""
+    with db_session_factory()() as db:
+        form = ensure_form_access(db, form_id, manage=True)
+        template = _owned_template(db, form, template_id)
+        kind = request.args.get("format", "json")
+        stem = re.sub(r"[^A-Za-z0-9_-]+", "-", template.name or "szablon").strip("-")[:60] or "szablon"
+        if kind == "html":
+            body, mimetype, extension = template.content_html or template.html_body or "", "text/html", "html"
+        elif kind == "txt":
+            body, mimetype, extension = template.content_text or template.text_body or "", "text/plain", "txt"
+        else:
+            body = json.dumps({
+                "format": "form-mail-template", "version": 1, "name": template.name,
+                **{field: getattr(template, field) for field in _COPIED_FIELDS},
+            }, ensure_ascii=False, indent=2)
+            mimetype, extension = "application/json", "json"
+        response = current_app.response_class(body, mimetype=f"{mimetype}; charset=utf-8")
+        response.headers["Content-Disposition"] = f'attachment; filename="{stem}.{extension}"'
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
 
 @bp.route("/forms/<int:form_id>/mail-templates/import-html", methods=["GET", "POST"])
@@ -517,21 +569,14 @@ def mail_template_import_html(form_id: int):
             trigger_status=request.form.get("trigger_status", "").strip(),
             trigger_decision=request.form.get("trigger_decision", "").strip(),
             is_default_for_status=request.form.get("is_default_for_status") == "on",
-            is_active=True,
+            # Import nigdy nie zmienia wysyłki: szablon powstaje wyłączony, a włącza go administrator po sprawdzeniu.
+            is_active=False,
         )
         db.add(template)
         db.flush()
-        if template.is_default_for_status and template.trigger_status:
-            for item in db.execute(
-                select(MailTemplate).where(
-                    MailTemplate.form_id == form.id,
-                    MailTemplate.trigger_status == template.trigger_status,
-                    MailTemplate.id != template.id,
-                )
-            ).scalars().all():
-                item.is_default_for_status = False
         db.commit()
-        flash("Szablon maila zostal zaimportowany z HTML.", "success")
+        _log_template_change("imported", form.id, template.id, source="html")
+        flash("Zaimportowano szablon jako wyłączony. Sprawdź podgląd i włącz go w ustawieniach, gdy będzie gotowy.", "success")
         return redirect(url_for("admin.mail_template_edit", form_id=form.id, template_id=template.id))
 
 
@@ -580,21 +625,13 @@ def mail_template_import_zip(form_id: int):
                 trigger_status=request.form.get("trigger_status", "").strip(),
                 trigger_decision=request.form.get("trigger_decision", "").strip(),
                 is_default_for_status=request.form.get("is_default_for_status") == "on",
-                is_active=True,
+                # Import nigdy nie zmienia wysyłki: szablon powstaje wyłączony, a włącza go administrator po sprawdzeniu.
+                is_active=False,
             )
             db.add(template)
             db.flush()
             for asset in parsed.assets:
                 db.add(MailTemplateAsset(template_id=template.id, **asset))
-            if template.is_default_for_status and template.trigger_status:
-                for item in db.execute(
-                    select(MailTemplate).where(
-                        MailTemplate.form_id == form.id,
-                        MailTemplate.trigger_status == template.trigger_status,
-                        MailTemplate.id != template.id,
-                    )
-                ).scalars().all():
-                    item.is_default_for_status = False
             db.commit()
         except MailImportError as exc:
             flash(str(exc), "error")
@@ -605,7 +642,8 @@ def mail_template_import_zip(form_id: int):
                 **_mail_trigger_template_context(form),
             ), 400
 
-        flash("Szablon maila zostal zaimportowany z ZIP.", "success")
+        _log_template_change("imported", form.id, template.id, source="zip")
+        flash("Zaimportowano szablon jako wyłączony. Sprawdź podgląd i włącz go w ustawieniach, gdy będzie gotowy.", "success")
         return redirect(url_for("admin.mail_template_edit", form_id=form.id, template_id=template.id))
 
 
@@ -1050,3 +1088,240 @@ def mail_flash(result):
     if result.status == "skipped":
         return f"Mail nie zostal wyslany: {reason}", "error"
     return f"Nie udalo sie wyslac maila: {reason}", "error"
+
+
+# ---------- wspólny edytor wiadomości: szablony formularza ----------
+# Edytor formularza korzysta z tych samych komponentów co edytor wiadomości systemowych
+# (static/js/mail_template_editor, templates/admin/mail_editor). Zapis pozostaje klasycznym
+# POST-em formularza, więc kontrakt pól i dotychczasowe szablony się nie zmieniają.
+
+FORM_PREVIEW_SCENARIOS = {"standard": "Dane przykładowe"}
+_URL_HINTS = ("_url", "_link", "url", "link")
+_PREVIEW_FIELDS = ("name", "content_title", "instruction_html", "instruction_text", "footer_note")
+
+
+def _form_variables(db, form, context) -> list[dict]:
+    """Variable catalog in the shape the shared editor uses: name, label, kind, example, category."""
+    items = []
+    for group in _mail_variable_catalog(db, form, None, context):
+        for variable in group["variables"]:
+            name = variable["name"]
+            items.append({
+                "name": name, "label": variable["label"], "category": group["category"],
+                "kind": "url" if name.endswith(_URL_HINTS) else "text",
+                "example": variable["example"] if len(variable["example"]) <= 120 and "<" not in variable["example"] else "",
+                "syntax": "{{ " + name + " }}",
+            })
+    return items
+
+
+def _form_content() -> dict[str, str]:
+    """Editor fields; both the shared editor names and the historical ones are accepted."""
+    return {
+        "subject": str(request.form.get("subject") or ""),
+        "html_body": str(request.form.get("html_body", request.form.get("body_html", "")) or ""),
+        "text_body": str(request.form.get("text_body", request.form.get("body_text", "")) or ""),
+    }
+
+
+def _form_validation(form, content: dict[str, str], variables: list[dict], context: dict, *, sending: bool,
+                     extra: str | None = None) -> dict:
+    """The shared checks with what this form offers; ``extra`` are the remaining template texts (title, notes)."""
+    from services.mail_template_validation import check_content, summary
+
+    if extra is None:
+        extra = " ".join(str(request.form.get(name) or "") for name in ("content_title", "instruction_html", "instruction_text", "footer_note"))
+    allowed = {item["name"] for item in variables} | set(context)
+    issues = check_content(
+        subject=content["subject"], html_body=content["html_body"] + extra, text_body=content["text_body"], allowed=allowed,
+        url_names={item["name"] for item in variables if item["kind"] == "url"} | {"mail_action_url"},
+        contexts=(context,), text_required=False, subject_level="error" if sending else "warning",
+    )
+    return summary(issues)
+
+
+def _form_template_object(content: dict[str, str], values=None):
+    """Editor content shaped like a saved template; ``values`` (a template) replaces the posted settings."""
+    def value(name: str) -> str:
+        return str((getattr(values, name, "") if values is not None else request.form.get(name)) or "")
+
+    body_html = sanitize_content_html(content["html_body"])
+    text = content["text_body"] or generate_text_from_html(body_html)
+    return SimpleNamespace(
+        name=value("name").strip() or "Wiadomość", subject=content["subject"], content_title=value("content_title").strip(),
+        content_html=body_html, html_body=body_html, content_text=text, text_body=text,
+        instruction_html=sanitize_content_html(value("instruction_html")), instruction_text=value("instruction_text"),
+        footer_note=value("footer_note"),
+        include_submission_details=(values.include_submission_details is not False if values is not None
+                                    else _include_submission_details_from_form()),
+    )
+
+
+def _form_preview_context(db, form, scenario: str) -> dict:
+    """Synthetic data by default. A real submission only on explicit choice, masked by permissions."""
+    submission = None
+    if scenario.startswith("submission:"):
+        submission_id = parse_optional_int(scenario.split(":", 1)[1])
+        candidate = db.get(FormSubmission, submission_id) if submission_id else None
+        if not candidate or candidate.form_slug != form.slug:
+            abort(404)
+        submission = candidate
+    context = _safe_preview_context(db, form, submission)
+    if request.form.get("show_process_status") == "off":
+        context.update(process_status="", process_status_label="", current_stage="", current_stage_label="", status_label="")
+    return context
+
+
+def _render_form_preview(db, form, template, context: dict) -> dict:
+    from .mail_settings import _mail_logo_url
+
+    services = current_app.extensions["services"]
+    return services.mail_layout_preview_service.render_form(
+        db, form=form, template=template, context=context,
+        layout=services.mail_settings_service.get_layout(db), logo_url_builder=_mail_logo_url)
+
+
+def _sending() -> bool:
+    """The edited template would be sent automatically once saved: then a missing subject is an error."""
+    return request.form.get("is_active") == "on" and request.form.get("automatic") == "on"
+
+
+@bp.post("/forms/<int:form_id>/mail-templates/editor-preview")
+@login_required
+def mail_template_editor_preview(form_id: int):
+    """Unsaved form template through the platform layout and footer, isolated for the preview frame."""
+    with db_session_factory()() as db:
+        form = ensure_form_access(db, form_id, manage=True)
+        content = _form_content()
+        context = _form_preview_context(db, form, str(request.form.get("scenario") or "standard"))
+        validation = _form_validation(form, content, _form_variables(db, form, context), context, sending=_sending())
+        if any(item["code"] in {"syntax", "call", "tag", "filter", "test"} for item in validation["issues"]):
+            return jsonify({"ok": False, "error": "Podgląd jest niedostępny, dopóki szablon zawiera błędy składni.",
+                            "validation": validation}), 422
+        try:
+            preview = _render_form_preview(db, form, _form_template_object(content), context)
+        except Exception:  # noqa: BLE001 - template errors of many kinds; the editor shows the last good preview
+            current_app.logger.warning("mail_template_preview_failed form_id=%s", form_id, exc_info=True)
+            return jsonify({"ok": False, "error": "Nie udało się przygotować podglądu.", "validation": validation}), 422
+        finally:
+            db.rollback()
+    return jsonify({"ok": True, **preview, "validation": validation})
+
+
+@bp.post("/forms/<int:form_id>/mail-templates/editor-import")
+@login_required
+def mail_template_editor_import(form_id: int):
+    """Analyse an uploaded file for the editor. Nothing is saved or activated."""
+    from .system_mail_templates import MAX_IMPORT_BYTES, analyse_mail_file
+
+    with db_session_factory()() as db:
+        form = ensure_form_access(db, form_id, manage=True)
+        upload = request.files.get("file")
+        if upload is None or not upload.filename:
+            return jsonify({"ok": False, "error": "Wybierz plik."}), 422
+        raw = upload.read(MAX_IMPORT_BYTES + 1)
+        if len(raw) > MAX_IMPORT_BYTES:
+            return jsonify({"ok": False, "error": "Plik jest większy niż 2 MB."}), 422
+        try:
+            content, warnings = analyse_mail_file(upload.filename, raw)
+        except MailImportError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 422
+        context = _safe_preview_context(db, form, None)
+        validation = _form_validation(form, content, _form_variables(db, form, context), context, sending=False)
+    return jsonify({"ok": True, "content": content, "warnings": warnings, "validation": validation})
+
+
+@bp.post("/forms/<int:form_id>/mail-templates/editor-test-send")
+@login_required
+def mail_template_editor_test_send(form_id: int):
+    """One [TEST] message with synthetic data to a panel account. No workflow, no submission history."""
+    from .system_mail_templates import allowed_test_recipients, consume_test_quota, deliver_test_message
+
+    recipient = str(request.form.get("recipient") or "").strip().lower()
+    with db_session_factory()() as db:
+        form = ensure_form_access(db, form_id, manage=True)
+        content = _form_content()
+        context = _form_preview_context(db, form, "standard")
+        validation = _form_validation(form, content, _form_variables(db, form, context), context, sending=False)
+        if not validation["ok"]:
+            return jsonify({"ok": False, "error": "Popraw błędy w wiadomości przed wysyłką testową.", "validation": validation}), 422
+        if recipient not in allowed_test_recipients(db):
+            return jsonify({"ok": False, "error": "Wiadomość testową można wysłać tylko na adres konta w panelu."}), 422
+        if not consume_test_quota(db, f"form_mail_test:{form.id}"):
+            return jsonify({"ok": False, "error": "Wysłano zbyt wiele wiadomości testowych. Odczekaj chwilę."}), 429
+        try:
+            preview = _render_form_preview(db, form, _form_template_object(content), context)
+        except Exception:  # noqa: BLE001
+            return jsonify({"ok": False, "error": "Nie można przygotować wiadomości dla danych przykładowych."}), 422
+        config = current_app.extensions["services"].mail_settings_service.resolve_smtp(db, form, current_app.config)
+        error = deliver_test_message(db, config=config, recipient=recipient, preview=preview, form=form, label=f"form:{form.id}")
+        if error:
+            return jsonify({"ok": False, "error": error}), 502
+    return jsonify({"ok": True, "message": f"Wysłano wiadomość testową na adres {recipient}."})
+
+
+def editor_fields(template) -> dict[str, str]:
+    """Saved content for the editor; empty values stay empty, literal texts such as "None" stay as written."""
+    return {
+        "subject": template.subject or "",
+        "html_body": template.content_html or template.html_body or "",
+        "text_body": template.content_text or template.text_body or "",
+    }
+
+
+def _render_form_editor(db, form, template):
+    """The shared message editor for one form template. Opening it never writes to the database."""
+    from .system_mail_templates import smtp_status
+
+    services = current_app.extensions["services"]
+    # Podgląd domyślnie na danych przykładowych; prawdziwe zgłoszenie tylko po świadomym wyborze.
+    recent = db.execute(
+        select(FormSubmission.id, FormSubmission.submission_id).where(FormSubmission.form_slug == form.slug)
+        .order_by(FormSubmission.created_at.desc()).limit(10)
+    ).all()
+    scenarios = dict(FORM_PREVIEW_SCENARIOS)
+    scenarios.update({f"submission:{row.id}": f"Zgłoszenie {row.submission_id or row.id}" for row in recent})
+    fields = editor_fields(template)
+    context = _safe_preview_context(db, form, None)
+    variables = _form_variables(db, form, context)
+    trigger_service = WorkflowMailTriggerService()
+    trigger_catalog = trigger_service.options_for_form(form)
+    trigger_stages = trigger_service.stage_options(form)
+    trigger_binding = trigger_service.binding_for_template(template, trigger_stages)
+    validation = _form_validation(
+        form, fields, variables, context, sending=bool(template.is_active and trigger_binding["automatic"]),
+        extra=" ".join(str(getattr(template, name) or "") for name in ("content_title", "instruction_html", "instruction_text", "footer_note")))
+    try:
+        preview = _render_form_preview(db, form, _form_template_object(fields, template), context)
+    except Exception:  # noqa: BLE001 - a broken saved template still opens, with the error in the checks
+        current_app.logger.warning("mail_template_editor_preview_failed form_id=%s", form.id, exc_info=True)
+        preview = {"html": "", "text": "", "subject": "", "source_html": ""}
+    finally:
+        db.rollback()
+    groups: dict[str, list] = {}
+    for item in variables:
+        groups.setdefault(item["category"], []).append(item)
+    smtp_ready, smtp_summary = smtp_status(db, form)
+    recipients = [email for (email,) in db.execute(select(User.email).where(User.is_active.is_(True)).order_by(User.email))]
+    logos = [{"id": logo.id, "name": logo.name, "insert_url": url_for(
+        "public_forms.logo_asset", logo_id=logo.id, filename=logo.filename, _external=True)} for logo in list_active_logos(db)]
+    urls = {"preview": url_for("admin.mail_template_editor_preview", form_id=form.id),
+            "import": url_for("admin.mail_template_editor_import", form_id=form.id),
+            "test_send": url_for("admin.mail_template_editor_test_send", form_id=form.id)}
+    if template.id:
+        urls["export"] = url_for("admin.mail_template_export", form_id=form.id, template_id=template.id, format="json")
+    editor_state = {
+        "kind": "form", "type": f"form-{form.id}-{template.id or 'new'}", "name": template.name or "",
+        "content": fields, "draft": None, "active_number": None, "variables": variables, "required_links": [],
+        "scenarios": scenarios, "logos": logos, "validation": validation,
+        "layout_color": services.mail_settings_service.get_layout(db)["primary_color"], "urls": urls,
+    }
+    return render_template(
+        "admin/mail_templates/edit.html",
+        form=form, template=template, fields=fields, validation=validation, variable_groups=list(groups.items()),
+        scenarios=scenarios, test_scenarios=FORM_PREVIEW_SCENARIOS, preview_html=preview["html"], preview_subject=preview["subject"], preview_text=preview["text"],
+        template_types=MAIL_TEMPLATE_TYPES, template_labels=MAIL_TEMPLATE_LABELS,
+        trigger_catalog=trigger_catalog, trigger_stages=trigger_stages, trigger_binding=trigger_binding,
+        smtp_ready=smtp_ready, smtp_summary=smtp_summary, recipients=recipients, admin_email=g.admin_user.email,
+        editor_state=editor_state, list_url=url_for("admin.mail_templates_list", form_id=form.id),
+    )

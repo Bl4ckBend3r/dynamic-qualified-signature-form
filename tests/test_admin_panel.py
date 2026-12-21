@@ -6498,11 +6498,15 @@ def test_mail_template_edit_does_not_expose_style_controls(admin_app, admin_clie
 
     html = admin_client.get(f"/admin/forms/{form_id}/mail-templates/new").get_data(as_text=True)
 
-    assert "Wgraj plik HTML" in html
-    assert "Wklej HTML" in html
-    assert "Treść TXT" in html
+    # Wspólny edytor: import pliku, kod HTML i wersja tekstowa; formatowanie tekstu (także kolor) jest w treści,
+    # ale szablon nadal nie ma własnych ustawień stylu — wygląd pochodzi z globalnego układu wiadomości.
+    assert "Importuj z pliku" in html
+    assert "Kod HTML" in html
+    assert "Wersja tekstowa" in html
     assert "Instrukcja" in html
-    assert "Kolor" not in html
+    document = lxml_html.fromstring(html)
+    assert document.xpath('//input[@type="color" and @name]') == []
+    assert [name for name in document.xpath("//@name") if "color" in name or "colour" in name] == []
     assert 'name="label_color"' not in html
     assert 'name="label_background"' not in html
     assert "Margines" not in html
@@ -6530,24 +6534,31 @@ def test_mail_template_editor_preserves_empty_and_literal_values(admin_app, valu
         show_process_status=False,
         is_default_for_status=False,
     )
+    from routes.admin.mail import editor_fields
+
     with admin_app.test_request_context("/admin/forms/1/mail-templates/new"):
         g.admin_user = None
         html = render_template(
             "admin/mail_templates/edit.html",
             form=SimpleNamespace(id=1, name="Formularz"),
             template=template,
+            fields=editor_fields(template),
+            validation={"ok": True, "errors": 0, "warnings": 0, "issues": []},
+            variable_groups=[],
+            scenarios={"standard": "Dane przykładowe"},
             template_types=["custom"],
             template_labels={"custom": "Własny"},
             trigger_catalog={"message": ""},
             trigger_stages=[],
             trigger_binding={"automatic": False, "stage": "", "decision": "", "warning": ""},
-            trigger_events=[],
-            trigger_statuses=[],
-            trigger_decisions=[],
-            sample_submissions=[],
-            variable_catalog=[],
-            preview_html=None,
-            preview_text=None,
+            smtp_ready=False,
+            smtp_summary="",
+            recipients=[],
+            admin_email="",
+            editor_state={"urls": {"test_send": "/test"}},
+            list_url="/lista",
+            preview_html="",
+            preview_text="",
             preview_subject="",
         )
     document = lxml_html.fromstring(html)
@@ -6559,8 +6570,8 @@ def test_mail_template_editor_preserves_empty_and_literal_values(admin_app, valu
         field = document.xpath('//*[@name=$name]', name=name)[0]
         actual = field.get("value") if field.tag == "input" else field.text_content()
         assert actual == expected, name
-    assert document.xpath('//iframe[@data-preview-frame]')[0].get("srcdoc") == ""
-    assert document.xpath('//pre[@data-preview-text]')[0].text_content() == ""
+    assert document.xpath('//iframe[@data-frame]')[0].get("srcdoc") == ""
+    assert document.xpath('//pre[@data-text-out]')[0].text_content() == ""
 
 
 def test_mail_template_editor_keeps_saved_content(admin_app, admin_client):
@@ -6655,7 +6666,7 @@ def test_mail_template_submission_details_toggle_persists_and_updates_preview(ad
     editor = lxml_html.fromstring(editor_html)
     checkbox = editor.xpath('//input[@type="checkbox" and @name="include_submission_details"]')[0]
     assert checkbox.get("checked") is not None
-    assert "Uwzględnij sekcję w wiadomości" in editor_html
+    assert "Pokazuj dane zgłoszenia (numer, formularz, data)" in editor_html
 
     saved = admin_client.post(editor_url, data={
         "csrf_token": token, "name": "Bez danych zgłoszenia", "subject": "Temat",
@@ -6738,7 +6749,7 @@ def test_mail_template_editor_uses_catalog_dropdowns_and_all_form_variables(admi
 
     assert response.status_code == 200
     assert 'name="automatic"' in html
-    assert '<select name="trigger_stage">' in html
+    assert lxml_html.fromstring(html).xpath('//select[@name="trigger_stage"]')
     assert 'value="submission"' in html
     assert ">Złożenie wniosku</option>" in html
     assert '<select name="trigger_event">' not in html
@@ -6753,12 +6764,12 @@ def test_mail_template_editor_uses_catalog_dropdowns_and_all_form_variables(admi
     assert "{{ available_trainings_list }}" in html
     assert "{{ available_trainings_text }}" in html
     assert 'data-insert-variable="{{ pesel }}"' in html
-    assert 'class="admin-card mail-variable-sidebar"' in html
-    assert '<details class="mail-variable-group" open>' not in html
-    assert 'data-variable-collapse' in html
-    assert 'data-variable-expand' in html
-    assert html.index("4. Podgląd wiadomości") < html.index('class="admin-card mail-variable-sidebar"')
+    # Panel zmiennych jest kartą panelu bocznego, który można ukryć; podgląd jest obok edytora.
+    assert 'data-variable-panel' in html
+    assert 'data-side-toggle' in html
+    assert 'data-preview-pane' in html
     assert "js/mail_variables_panel.js" in html
+    assert "js/mail_template_editor/main.js" in html
 
 
 def test_mail_template_live_preview_endpoint_uses_fallback_context_without_submissions(admin_app, admin_client):
@@ -6794,10 +6805,10 @@ def test_mail_template_live_preview_endpoint_uses_fallback_context_without_submi
     assert "Jan" in payload["html"]
     assert "<script" not in payload["html"]
     assert "6ef64b28-530b" in payload["text"]
-    assert "Brak zgłoszeń dla formularza" in editor_html
-    assert 'setTimeout(refreshPreview, 400)' in editor_html
-    assert "data-preview-frame" in editor_html
-    assert " sandbox " in editor_html
+    editor_document = lxml_html.fromstring(editor_html)
+    assert [option.text for option in editor_document.xpath('//select[@data-scenario]/option')] == ["Dane przykładowe"]
+    assert editor_document.xpath('//iframe[@data-frame]')[0].get("sandbox") == ""
+    assert "js/mail_template_editor/main.js" in editor_html
 
 
 @pytest.mark.parametrize(
@@ -8822,9 +8833,11 @@ def test_system_mail_settings_are_superadmin_only_and_password_is_hidden(admin_a
     create_user(admin_app)
     login(admin_client)
     html = admin_client.get("/admin/mail-settings").get_data(as_text=True)
-    assert "Położenie logo w mailu" in html
-    assert "Wyrównanie logo" in html
-    assert "Wysokość logo" in html
+    # Strona wysyłki zawiera tylko SMTP; logo i treść potwierdzenia edytuje się w Wyglądzie wiadomości
+    # i w edytorze wiadomości systemowej, do których prowadzą linki (zapis starych pól nadal działa — niżej).
+    assert 'href="/admin/mail-settings/layout"' in html
+    assert 'href="/admin/mail-settings/system-templates/submission_received"' in html
+    assert "Położenie logo w mailu" not in html
     token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
 
     response = admin_client.post(

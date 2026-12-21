@@ -1,66 +1,131 @@
-
 {% extends "admin/base.html" %}
-{% block title %}Maile systemowe{% endblock %}
+{% block title %}Wiadomości systemowe{% endblock %}
 
 {% block content %}
+{% set mail_section = 'system' %}{% include "admin/mail_settings/_mail_nav.html" %}
+<div class="mtm">
+  <header class="admin-page-title mtm-head">
+    <div>
+      <h1>Wiadomości systemowe</h1>
+      <p>Wiadomości, które platforma wysyła sama przy zdarzeniach w zgłoszeniach, dokumentach i szkoleniach. Zmiana dotyczy wszystkich formularzy, które nie mają własnej treści.</p>
+    </div>
+  </header>
 
-<div class="admin-page-title">
-  <div>
-    <h1>Maile systemowe</h1>
-    <p>Szablony wiadomości generowanych przez platformę.</p>
-  </div>
-</div>
+  <p class="mtm-summary">{{ stats.total }} wiadomości · {{ stats.default }} z treścią domyślną · {{ stats.custom }} z własną treścią{% if stats.drafts %} · {{ stats.drafts }} z wersją roboczą{% endif %}{% if stats.attention %} · <strong>{{ stats.attention }} wymaga uwagi</strong>{% endif %}</p>
 
-<div class="admin-card">
-  <div class="admin-table-wrap">
-    <table class="admin-table">
+  <form class="mtm-filters" method="get" data-mtm-filters role="search" aria-label="Wyszukiwanie i filtry">
+    <label class="mtm-filters__search">
+      <span>Szukaj</span>
+      <input type="search" name="q" value="{{ applied.q }}" placeholder="Nazwa, temat, zdarzenie, kategoria" data-mtm-search>
+    </label>
+    {% macro select(name, label, options) %}
+    <label><span>{{ label }}</span>
+      <select name="{{ name }}">
+        <option value="">Wszystkie</option>
+        {% for value, text in options %}<option value="{{ value }}" {% if applied[name] == value %}selected{% endif %}>{{ text }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endmacro %}
+    <label><span>Kategoria</span>
+      <select name="category">
+        <option value="">Wszystkie</option>
+        {% for name in categories %}<option value="{{ name }}" {% if applied.category == name %}selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select>
+    </label>
+    {{ select("state", "Stan", [("ok", "Gotowa do wysyłki"), ("attention", "Wymaga uwagi"), ("blocked", "Nie jest wysyłana")]) }}
+    {{ select("recipient", "Odbiorca", [("participant", "Uczestnik"), ("admin", "Administrator")]) }}
+    {{ select("trigger", "Wysyłka", [("automatic", "Automatycznie"), ("admin", "Akcja administratora")]) }}
+    <label><span>Sortuj</span>
+      <select name="sort">
+        {% for key, text in (("category", "Kategoria"), ("name", "Nazwa"), ("state", "Najpierw wymagające uwagi"), ("modified", "Ostatnia zmiana")) %}
+        <option value="{{ key }}" {% if applied.sort == key %}selected{% endif %}>{{ text }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="mtm-filters__actions">
+      <button type="submit" class="admin-button-secondary" data-mtm-apply>Filtruj</button>
+      {% if is_filtered %}<a class="mtm-link" href="{{ url_for('admin.system_mail_templates') }}">Wyczyść filtry</a>{% endif %}
+    </div>
+    <details class="mtm-more-filters" {% if applied.source or applied.policy or applied.validation or applied.draft %}open{% endif %}>
+      <summary>Więcej filtrów</summary>
+      <div class="mtm-more-filters__grid">
+        {{ select("source", "Źródło treści", [("default", "Szablon domyślny"), ("custom", "Szablon własny"), ("none", "Wymaga konfiguracji")]) }}
+        {{ select("policy", "Treść formularza", [("form", "Formularz może mieć własną"), ("platform", "Zawsze treść platformy")]) }}
+        {{ select("validation", "Sprawdzenie treści", [("ok", "Bez uwag"), ("warnings", "Ostrzeżenia"), ("errors", "Błędy")]) }}
+        {{ select("draft", "Wersja robocza", [("yes", "Jest"), ("no", "Brak")]) }}
+      </div>
+    </details>
+  </form>
+
+  <p class="mtm-count" role="status" aria-live="polite" data-mtm-count>Wyświetlono {{ items | length }} z {{ all_items | length }} wiadomości.</p>
+
+  {% if not items %}
+  <section class="admin-card mtm-empty">
+    <h2>Żadna wiadomość nie pasuje do filtrów</h2>
+    <p>Platforma ma {{ all_items | length }} wiadomości systemowych. Zmień wyszukiwanie albo wyczyść filtry.</p>
+    <a class="admin-button-secondary" href="{{ url_for('admin.system_mail_templates') }}">Pokaż wszystkie</a>
+  </section>
+  {% else %}
+  <div class="admin-card mtm-list">
+    <table class="admin-table mtm-table">
+      <caption class="visually-hidden">Wiadomości systemowe</caption>
       <thead>
         <tr>
-          <th>Nazwa wiadomości</th>
-          <th>Zdarzenie</th>
-          <th>Źródło</th>
-          <th>Pliki</th>
-          <th>Akcja</th>
+          <th scope="col">Wiadomość</th>
+          <th scope="col">Kiedy i do kogo</th>
+          <th scope="col">Źródło treści</th>
+          <th scope="col">Stan</th>
+          <th scope="col"><span class="visually-hidden">Akcje</span></th>
         </tr>
       </thead>
       <tbody>
         {% for item in items %}
-        <tr>
+        {% set edit_url = url_for('admin.system_mail_template_detail', mail_type_id=item.id, **list_query) %}
+        <tr data-mtm-row data-search="{{ [item.name, item.subject, item.id, item.trigger, item.category, item.recipient] | join(' ') | lower }}">
+          <th scope="row">
+            <a class="mtm-name" href="{{ edit_url }}">{{ item.name }}</a>
+            <span class="mtm-category">{{ item.category }}</span>
+            {% if item.subject %}<span class="mtm-subject">Temat: {{ item.subject }}</span>{% endif %}
+          </th>
           <td>
-            <strong>{{ item.type.name }}</strong>
-            <div>
-              <small>{{ item.type.id }}</small>
-            </div>
-          </td>
-          <td>{{ item.type.trigger }}</td>
-          <td>
-            {% if item.saved and item.saved.is_active %}
-              Aktywny wpis w bazie
-            {% else %}
-              Brak aktywnego wpisu w bazie
-            {% endif %}
+            <span>{{ item.trigger | capitalize }}</span>
+            <span class="mtm-muted">{{ item.trigger_label }} · {{ item.recipient_label }}</span>
           </td>
           <td>
-            {% if item.error %}
-              <span style="color:#dc7070;">Błąd odczytu</span>
-            {% else %}
-              Kompletne
-            {% endif %}
+            <span class="mtm-source" data-source="{{ item.source }}">{{ item.source_label }}{% if item.active_number %} · wersja {{ item.active_number }}{% endif %}</span>
+            {% if item.form_overrides %}<span class="mtm-muted">{{ item.form_overrides }} {{ "formularz ma" if item.form_overrides == 1 else "formularze mają" }} własną treść</span>{% endif %}
+            {% if item.modified %}<span class="mtm-muted">Zmieniono {{ item.modified.strftime("%d.%m.%Y %H:%M") }}</span>{% endif %}
           </td>
           <td>
-            <a class="admin-button-secondary"
-               href="{{ url_for(
-                 'admin.system_mail_template_detail',
-                 mail_type_id=item.type.id
-               ) }}">
-              Szczegóły
-            </a>
+            <span class="mtm-state" data-state="{{ item.state }}">{{ item.state_label }}</span>
+            {% if item.has_draft %}<span class="mtm-flag">Wersja robocza</span>{% endif %}
+            {% if item.validation.errors %}<span class="mtm-muted">{{ item.validation.errors }} {{ "błąd" if item.validation.errors == 1 else "błędy" }}</span>
+            {% elif item.validation.warnings %}<span class="mtm-muted">{{ item.validation.warnings }} {{ "ostrzeżenie" if item.validation.warnings == 1 else "ostrzeżenia" }}</span>{% endif %}
+            {% for problem in item.problems %}<span class="mtm-problem">{{ problem }}</span>{% endfor %}
+          </td>
+          <td class="mtm-actions">
+            <a class="admin-button-secondary" href="{{ edit_url }}" aria-label="Edytuj: {{ item.name }}">Edytuj</a>
+            <details class="mtm-menu">
+              <summary class="admin-button-secondary" aria-label="Więcej akcji: {{ item.name }}">Więcej</summary>
+              <ul>
+                <li><a href="{{ edit_url }}#podglad">Podgląd</a></li>
+                <li><a href="{{ edit_url }}#historia">Historia wersji</a></li>
+                <li><a href="{{ edit_url }}#test">Wyślij testowo</a></li>
+                {% if item.source != "none" %}
+                <li><a href="{{ url_for('admin.system_mail_template_export', mail_type_id=item.id, format='json') }}">Eksportuj (JSON)</a></li>
+                <li><a href="{{ url_for('admin.system_mail_template_export', mail_type_id=item.id, format='html') }}">Eksportuj (HTML)</a></li>
+                {% endif %}
+                {% if item.source == "custom" %}<li><a href="{{ edit_url }}#przywroc">Przywróć domyślny</a></li>{% endif %}
+              </ul>
+            </details>
           </td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+  {% endif %}
+  <p class="mtm-note">Wiadomości systemowych nie można usunąć ani wyłączyć tutaj: są częścią procesów platformy. Formularz może wyłączyć ich wysyłkę w swoich ustawieniach poczty.</p>
 </div>
-
+<script type="module" src="{{ url_for('static', filename='js/mail_template_editor/list.js') }}"></script>
 {% endblock %}

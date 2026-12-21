@@ -63,15 +63,61 @@
         });
     };
 
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", bindToggles, {once: true});
-    } else {
+    /* Gęstość widoku modułu wiadomości: ten sam mechanizm preferencji co motyw (localStorage, przed pierwszym rysowaniem). */
+    const DENSITY_KEY = "ui-density";
+    const DENSITIES = new Set(["compact", "standard", "comfortable"]);
+    const storedDensity = () => {
+        try {
+            const value = window.localStorage.getItem(DENSITY_KEY);
+            return DENSITIES.has(value) ? value : "standard";
+        } catch (_error) {
+            return "standard";
+        }
+    };
+    const applyDensity = (density) => {
+        const safeDensity = DENSITIES.has(density) ? density : "standard";
+        root.dataset.density = safeDensity;
+        document.querySelectorAll("[data-density-select]").forEach((select) => {
+            select.value = safeDensity;
+        });
+        return safeDensity;
+    };
+    applyDensity(storedDensity());
+
+    const bindDensity = () => {
+        applyDensity(root.dataset.density);
+        document.querySelectorAll("[data-density-select]").forEach((select) => {
+            if (select.dataset.densityBound === "true") return;
+            select.dataset.densityBound = "true";
+            select.addEventListener("change", () => {
+                const density = applyDensity(select.value);
+                try {
+                    window.localStorage.setItem(DENSITY_KEY, density);
+                } catch (_error) {
+                    // Bez pamięci przeglądarki ustawienie działa do końca wizyty na stronie.
+                }
+                window.dispatchEvent(new CustomEvent("ui-density-change", {detail: {density}}));
+            });
+        });
+    };
+
+    const bindAll = () => {
         bindToggles();
+        bindDensity();
+    };
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", bindAll, {once: true});
+    } else {
+        bindAll();
     }
 
     window.addEventListener("storage", (event) => {
         if (event.key === STORAGE_KEY || event.key === null) {
             applyTheme(storedTheme() || preferredTheme());
+        }
+        if (event.key === DENSITY_KEY || event.key === null) {
+            applyDensity(storedDensity());
         }
     });
 })();

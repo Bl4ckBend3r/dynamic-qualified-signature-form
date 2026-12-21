@@ -1,0 +1,82 @@
+{# Panel boczny edytora: zmienne, sprawdzenie, ustawienia (treść od wywołującego), opcjonalnie historia.
+   variable_groups: [(kategoria, [{name, label, syntax, example, scope}])], validation: wynik summary(). #}
+{% macro side_panel(variable_groups, validation, storage_key, history=false, history_count=0, variables_heading="Zmienne") %}
+<aside class="mte-side" id="mte-side" data-side aria-label="Panel boczny">
+  <div class="mte-side__tabs" role="tablist" aria-label="Panel boczny">
+    <button type="button" role="tab" id="mte-side-tab-vars" aria-controls="mte-side-vars" aria-selected="true" data-side-tab="vars">Zmienne</button>
+    <button type="button" role="tab" id="mte-side-tab-check" aria-controls="mte-side-check" aria-selected="false" tabindex="-1" data-side-tab="check">Sprawdzenie <span class="mte-count" data-validation-count></span></button>
+    <button type="button" role="tab" id="mte-side-tab-element" aria-controls="mte-side-element" aria-selected="false" tabindex="-1" data-side-tab="element">Element</button>
+    <button type="button" role="tab" id="mte-side-tab-settings" aria-controls="mte-side-settings" aria-selected="false" tabindex="-1" data-side-tab="settings">Ustawienia</button>
+    {% if history %}<button type="button" role="tab" id="mte-side-tab-history" aria-controls="mte-side-history" aria-selected="false" tabindex="-1" data-side-tab="history" data-history-tab>Historia <span class="mte-count">{{ history_count }}</span></button>{% endif %}
+  </div>
+
+  <section class="mte-side__panel" id="mte-side-element" role="tabpanel" aria-labelledby="mte-side-tab-element" data-side-panel="element" hidden>
+    <h2 class="mte-side__heading">Odstępy i wygląd elementu</h2>
+    <div class="mte-props" data-element-panel aria-live="polite"></div>
+  </section>
+
+  <section class="mte-side__panel" id="mte-side-vars" role="tabpanel" aria-labelledby="mte-side-tab-vars" data-side-panel="vars"
+           data-variable-panel data-variable-storage-key="{{ storage_key }}">
+    <h2 class="mte-side__heading">{{ variables_heading }}</h2>
+    <p class="mle-help">Wstawiana w miejscu kursora — w temacie, treści albo wersji tekstowej. W edytorze wizualnym zmienna wygląda jak etykieta z nazwą.</p>
+    <div class="mail-variable-panel-content">
+      <label for="mte-variable-filter" class="visually-hidden">Szukaj zmiennej</label>
+      <input id="mte-variable-filter" type="search" data-variable-filter placeholder="Szukaj zmiennej, np. imię, link" aria-label="Szukaj zmiennej">
+      <div class="mail-variable-groups">
+        {% for category, variables in variable_groups %}
+        <details class="mail-variable-group" {% if loop.first %}open{% endif %}>
+          <summary>{{ category }} <span>{{ variables | length }}</span></summary>
+          <div class="mail-variable-list">
+            {% for variable in variables %}
+            <article class="mail-variable-row" data-variable-row data-variable-search="{{ variable.name }} {{ variable.label }} {{ variable.example }}">
+              <div class="mail-variable-row__content">
+                <strong>{{ variable.label }}</strong>
+                {% if variable.example %}<small>np. {{ variable.example | truncate(60) }}</small>{% endif %}
+                {% if variable.scope %}<small>{{ variable.scope }}</small>{% endif %}
+                <details class="mte-tech"><summary>Kod</summary><code>{{ variable.syntax }}</code></details>
+              </div>
+              <button type="button" class="mle-button mail-variable-insert" data-insert-variable="{{ variable.syntax }}" data-variable-name="{{ variable.name }}"
+                      aria-label="Wstaw: {{ variable.label }}">Wstaw</button>
+              <button type="button" class="mle-button mte-copy" data-copy-variable="{{ variable.syntax }}" aria-label="Kopiuj kod: {{ variable.label }}" title="Kopiuj kod zmiennej">Kopiuj</button>
+            </article>
+            {% endfor %}
+          </div>
+        </details>
+        {% endfor %}
+      </div>
+      <p data-variable-empty hidden>Nie znaleziono zmiennych.</p>
+      <p class="mte-feedback" data-variable-feedback role="status" aria-live="polite"></p>
+    </div>
+  </section>
+
+  <section class="mte-side__panel" id="mte-side-check" role="tabpanel" aria-labelledby="mte-side-tab-check" data-side-panel="check" hidden data-validation-panel>
+    <p class="mle-help">Sprawdzane na bieżąco podczas pisania. Błędy blokują {{ "aktywację" if history else "zapis włączonego szablonu" }}, ostrzeżenia — nie.</p>
+    <ul class="mte-issues" data-issues>
+      {% for issue in validation.issues %}
+      <li data-level="{{ issue.level }}"><strong>{{ "Błąd" if issue.level == "error" else "Ostrzeżenie" }}</strong> · {{ issue.field_label }}: {{ issue.message }}</li>
+      {% else %}
+      <li data-level="ok">Nie znaleziono problemów.</li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <section class="mte-side__panel" id="mte-side-settings" role="tabpanel" aria-labelledby="mte-side-tab-settings" data-side-panel="settings" hidden>
+    {{ caller() }}
+  </section>
+
+  {% if history %}
+  <section class="mte-side__panel" id="mte-side-history" role="tabpanel" aria-labelledby="mte-side-tab-history" data-side-panel="history" hidden data-history-panel>
+    <p class="mle-help">Przywrócenie tworzy wersję roboczą. Nic nie jest aktywowane automatycznie.</p>
+    <ol class="mte-history" data-history><li>Wczytywanie historii…</li></ol>
+    <div class="mte-compare" data-compare hidden>
+      <h3 data-compare-title></h3>
+      <p><strong>Temat:</strong> <span data-diff="subject"></span></p>
+      <details><summary>Zmiany w treści</summary><div class="mte-diff" data-diff="html_body"></div></details>
+      <details><summary>Zmiany w wersji tekstowej</summary><div class="mte-diff" data-diff="text_body"></div></details>
+      <iframe title="Podgląd wybranej wersji" sandbox class="mte-compare__frame" data-compare-frame></iframe>
+      <button type="button" class="mle-button" data-restore-version>Przywróć jako wersję roboczą</button>
+    </div>
+  </section>
+  {% endif %}
+</aside>
+{% endmacro %}

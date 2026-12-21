@@ -5,6 +5,8 @@ import logging
 import mimetypes
 import re
 import zipfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from io import BytesIO
@@ -48,8 +50,11 @@ MAIL_LAYOUT = {
     "logo_height_px": 64,
 }
 
-ALLOWED_ZIP_EXTENSIONS = {".html", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"}
+ALLOWED_ZIP_EXTENSIONS = {".html", ".txt", ".json", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"}
 ALLOWED_ASSET_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"}
+ZIP_MAX_ENTRIES = 50
+ZIP_MAX_FILE_BYTES = 5 * 1024 * 1024
+ZIP_MAX_TOTAL_BYTES = 20 * 1024 * 1024
 ALLOWED_CONTENT_TAGS = {
     "p",
     "br",
@@ -74,9 +79,17 @@ ALLOWED_CONTENT_TAGS = {
     "a",
     "span",
     "div",
+    "s",
+    "hr",
+    "blockquote",
+    "img",
 }
 ALLOWED_CONTENT_ATTRS = {"title", "colspan", "rowspan"}
 ALLOWED_LINK_ATTRS = {"href", "target", "title"}
+ALLOWED_IMAGE_ATTRS = {"src", "alt", "width", "height", "title"}
+SAFE_LINK_SCHEMES = ("http:", "https:", "mailto:", "tel:")
+# Images only from the platform logo library: no tracking pixels and no private storage addresses.
+LOGO_IMAGE_SOURCE = re.compile(r"^(?:https?://[A-Za-z0-9.\-:\[\]]+)?/assets/logos/\d+/[\w.\-]+$")
 ALLOWED_STYLE_PROPERTIES = {
     "background",
     "background-color",
@@ -109,6 +122,7 @@ ALLOWED_STYLE_PROPERTIES = {
     "padding-top",
     "text-align",
     "text-decoration",
+    "text-indent",
     "vertical-align",
     "width",
 }
@@ -190,6 +204,8 @@ class _ContentSanitizer(HTMLParser):
         if self._blocked_depth or tag not in ALLOWED_CONTENT_TAGS:
             return
         attrs_html = self._attrs_html(tag, attrs)
+        if tag == "img" and ' src="' not in attrs_html:
+            return
         self.parts.append(f"<{tag}{attrs_html}>")
 
     def handle_endtag(self, tag: str) -> None:
@@ -198,13 +214,14 @@ class _ContentSanitizer(HTMLParser):
             if self._blocked_depth:
                 self._blocked_depth -= 1
             return
-        if self._blocked_depth or tag not in ALLOWED_CONTENT_TAGS or tag == "br":
+        if self._blocked_depth or tag not in ALLOWED_CONTENT_TAGS or tag in {"br", "hr", "img"}:
             return
         self.parts.append(f"</{tag}>")
 
     def handle_data(self, data: str) -> None:
         if not self._blocked_depth:
-            self.parts.append(html.escape(data))
+            # Quotes need no escaping in text; keeping them leaves Jinja conditions readable.
+            self.parts.append(html.escape(data, quote=False))
 
     def handle_entityref(self, name: str) -> None:
         if not self._blocked_depth:
@@ -218,7 +235,7 @@ class _ContentSanitizer(HTMLParser):
         return "".join(self.parts).strip()
 
     def _attrs_html(self, tag: str, attrs) -> str:
-        allowed = ALLOWED_LINK_ATTRS if tag == "a" else ALLOWED_CONTENT_ATTRS
+        allowed = ALLOWED_LINK_ATTRS if tag == "a" else ALLOWED_IMAGE_ATTRS if tag == "img" else ALLOWED_CONTENT_ATTRS
         rendered = []
         for raw_name, raw_value in attrs:
             name = (raw_name or "").lower()
@@ -230,12 +247,28 @@ class _ContentSanitizer(HTMLParser):
                 if style:
                     rendered.append(f' style="{html.escape(style, quote=True)}"')
                 continue
+            if tag == "table" and (name == "role" and value == "presentation"
+                                   or name == "width" and re.fullmatch(r"\d{1,3}%?", value.strip())):
+                # Tabele układu (odstęp, sekcja treści): Outlook potrzebuje atrybutu width, czytniki ekranu — role.
+                rendered.append(f' {name}="{html.escape(value.strip(), quote=True)}"')
+                continue
             if name not in allowed:
                 continue
-            if tag == "a" and name == "href" and value.strip().lower().startswith("javascript:"):
+            if tag == "a" and name == "href" and not _safe_link(value):
+                continue
+            if tag == "img" and name == "src" and not LOGO_IMAGE_SOURCE.match(value.strip()):
                 continue
             rendered.append(f' {name}="{html.escape(value, quote=True)}"')
         return "".join(rendered)
+
+
+def _safe_link(value: str) -> bool:
+    """Web, mail and phone addresses, page anchors, relative paths and template variables."""
+    compact = re.sub(r"[\x00-\x20]", "", html.unescape(value)).lower()
+    if not compact or compact.startswith(("{{", "#", "/")) and not compact.startswith("//"):
+        return True
+    scheme = re.match(r"^[a-z][a-z0-9+.\-]*:", compact)
+    return scheme is None or compact.startswith(SAFE_LINK_SCHEMES)
 
 
 class _InlineStyleApplier(HTMLParser):
@@ -483,6 +516,11 @@ def import_mail_template_zip(content: bytes) -> ImportedMailTemplate:
 
     with archive:
         entries = [entry for entry in archive.infolist() if not entry.is_dir()]
+        if len(archive.infolist()) > ZIP_MAX_ENTRIES:
+            raise MailImportError(f"ZIP zawiera zbyt wiele plików (najwyżej {ZIP_MAX_ENTRIES}).")
+        # Declared sizes bound what zipfile will decompress, so they stop decompression bombs early.
+        if any(entry.file_size > ZIP_MAX_FILE_BYTES for entry in entries) or sum(entry.file_size for entry in entries) > ZIP_MAX_TOTAL_BYTES:
+            raise MailImportError("Pliki w ZIP są po rozpakowaniu zbyt duże.")
         for entry in entries:
             validate_zip_entry(entry.filename)
         names = [entry.filename.replace("\\", "/") for entry in entries]
@@ -513,7 +551,7 @@ def import_mail_template_zip(content: bytes) -> ImportedMailTemplate:
 def validate_zip_entry(filename: str) -> None:
     normalized = filename.replace("\\", "/")
     path = PurePosixPath(normalized)
-    if path.is_absolute() or ".." in path.parts:
+    if path.is_absolute() or ".." in path.parts or re.match(r"^[A-Za-z]:", normalized):
         raise MailImportError("ZIP zawiera niedozwolona sciezke pliku.")
     if path.suffix.lower() not in ALLOWED_ZIP_EXTENSIONS:
         raise MailImportError("ZIP zawiera niedozwolony typ pliku.")
@@ -570,12 +608,28 @@ class _MailUndefined(ChainableUndefined):
         return type(self)(name=f'{self._undefined_name}.{key}')
 
     def __str__(self):
+        if _QUIET_UNDEFINED.get():
+            return ''
         name = str(self._undefined_name or 'unknown')
         # A dynamic index can contain personal data: log only variable identifiers.
         name = name if re.fullmatch(r'[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*', name) else 'unknown'
         label = 'missing_special_link' if name in SPECIAL_LINK_VARIABLES else 'missing_template_variable'
         logger.warning('%s=%s', label, name)
         return ''
+
+
+# Validation and editor previews render with synthetic or deliberately missing values;
+# only real dispatch should report missing variables in the application log.
+_QUIET_UNDEFINED: ContextVar[bool] = ContextVar('mail_quiet_undefined', default=False)
+
+
+@contextmanager
+def quiet_missing_variables():
+    token = _QUIET_UNDEFINED.set(True)
+    try:
+        yield
+    finally:
+        _QUIET_UNDEFINED.reset(token)
 
 
 def _jinja_env(*, escape_html: bool = False) -> SandboxedEnvironment:

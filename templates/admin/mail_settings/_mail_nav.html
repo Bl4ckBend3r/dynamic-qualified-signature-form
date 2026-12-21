@@ -1,0 +1,15 @@
+{# Wspólne menu modułu „Wiadomości e-mail”. Ustaw mail_section przed include. #}
+{% set mail_section = mail_section|default('') %}
+<nav class="mail-nav" aria-label="Wiadomości e-mail">
+  <ul>
+    {% if has_permission('can_manage_site') %}
+    <li><a href="{{ url_for('admin.system_mail_templates') }}" {% if mail_section == 'system' %}aria-current="page"{% endif %}>Wiadomości systemowe</a></li>
+    {% endif %}
+    <li><a href="{{ url_for('admin.mail_templates_index') }}" {% if mail_section == 'forms' %}aria-current="page"{% endif %}>Szablony formularzy</a></li>
+    {% if has_permission('can_manage_site') %}
+    <li><a href="{{ url_for('admin.system_mail_layout') }}" {% if mail_section == 'layout' %}aria-current="page"{% endif %}>Wygląd wiadomości</a></li>
+    <li><a href="{{ url_for('admin.system_mail_settings') }}" {% if mail_section == 'smtp' %}aria-current="page"{% endif %}>Wysyłka (SMTP)</a></li>
+    {% endif %}
+  </ul>
+  {% include "admin/mail_settings/_density.html" %}
+</nav>

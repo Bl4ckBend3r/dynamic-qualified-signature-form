@@ -192,8 +192,14 @@ LOGO_ALIGNMENTS = {"left", "center", "right"}
 
 
 def _field_workflow_context(form: Form) -> tuple[dict, list[dict]]:
+    service = FieldAvailabilityService()
     definition = normalize_admin_form_definition(form.definition_json or {})
-    return definition, FieldAvailabilityService().workflow_steps(definition)
+    if not service.workflow_steps(form.definition_json or {}):
+        # Formularz publiczny nie dostaje domyślnego przepływu panelu, więc pola formularza bez
+        # własnego workflow muszą zachować historyczne etapy (initial_submission, after_officer_acceptance).
+        definition = {key: value for key, value in definition.items() if key != "workflow"}
+        return definition, [{"id": step_id, "admin_label": label} for step_id, label in FIELD_STAGES]
+    return definition, service.workflow_steps(definition)
 
 
 def _availability_from_form(form_data, prefix: str, definition: dict, workflow_steps: list[dict], *, fallback_field=None) -> list[dict]:

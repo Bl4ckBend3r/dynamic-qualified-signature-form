@@ -362,3 +362,22 @@ def test_form_without_workflow_still_rejects_unknown_stage(tmp_path):
         state[0]["availability"] = [{"step": "nie_ma_takiego", "visible": True, "editable": True, "required": False}]
         with pytest.raises(FormBuilderError, match="nieistniejącego etapu"):
             apply_builder_state(db, form, state, field_types=FIELD_TYPES, availability_definition=form.definition_json)
+
+
+def test_radio_and_select_options_keep_labels_that_differ_from_values(tmp_path):
+    factory, form_id = builder_form(tmp_path)
+    with factory() as db:
+        form = db.get(Form, form_id)
+        state = serialize_builder_fields(form, sorted(form.fields, key=lambda item: item.sort_order))
+        state.append({"name": "termin", "label": "Termin", "type": "radio",
+                      "options": [{"value": "a", "label": "Długa odpowiedź A"}, {"value": "b", "label": "b"}]})
+        state.append({"name": "miasto", "label": "Miasto", "type": "select", "options": ["Gorzów", "Zielona Góra"]})
+        apply_builder_state(db, form, state, field_types=FIELD_TYPES, availability_definition=form.definition_json)
+        db.commit()
+    with factory() as db:
+        form = db.get(Form, form_id)
+        fields = {field.name: field for field in form.fields}
+        assert fields["termin"].options == [{"value": "a", "label": "Długa odpowiedź A"}, "b"]
+        assert fields["miasto"].options == ["Gorzów", "Zielona Góra"]
+        reopened = {item["name"]: item for item in serialize_builder_fields(form, list(form.fields))}
+        assert reopened["termin"]["options"][0] == {"value": "a", "label": "Długa odpowiedź A"}

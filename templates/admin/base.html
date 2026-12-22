@@ -124,6 +124,16 @@
             </div>
             {% endif %}
 
+            {# Konta z uprawnieniem do zarządzania użytkownikami zmieniają hasło na liście użytkowników. #}
+            {% if not has_permission('can_manage_users') %}
+            <a
+              class="{% if admin_is_active('admin.account_password') %}is-active{% endif %}"
+              href="{{ url_for('admin.account_password') }}"
+              {% if admin_is_active('admin.account_password') %}aria-current="page"{% endif %}
+              >Zmień hasło</a
+            >
+            {% endif %}
+
             <form
               method="post"
               action="{{ url_for('admin.logout') }}"

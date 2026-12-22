@@ -924,6 +924,7 @@ def mail_template_type_score(template: MailTemplate, submission: FormSubmission)
     return MailDispatchService().mail_template_type_score(template, submission)
 
 
+from . import account  # noqa: E402,F401
 from . import dashboard  # noqa: E402,F401
 from . import forms  # noqa: E402,F401
 from . import form_import  # noqa: E402,F401

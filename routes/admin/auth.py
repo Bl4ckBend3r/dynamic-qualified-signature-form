@@ -71,14 +71,28 @@ def permission_required(permission: str, *, message: str | None = None):
     return decorator
 
 
+SESSION_VERSION_KEY = "admin_session_version"
+
+
+def start_admin_session(user_id: int, session_version: int) -> None:
+    """Nowa sesja (nowy token CSRF) związana z bieżącą wersją sesji konta."""
+    session.clear()
+    session["admin_user_id"] = user_id
+    session[SESSION_VERSION_KEY] = int(session_version or 0)
+    csrf_token()
+
+
 def get_current_user() -> User | None:
     user_id = session.get("admin_user_id")
     if not user_id:
         return None
     with db_session_factory()() as db:
         user = db.get(User, int(user_id))
-        if not user or user.is_blocked or not user.is_active:
+        # Sesja sprzed wprowadzenia wersji nie ma klucza i odpowiada wersji 0.
+        stale = user is not None and int(session.get(SESSION_VERSION_KEY, 0) or 0) != int(user.session_version or 0)
+        if not user or user.is_blocked or not user.is_active or stale:
             session.pop("admin_user_id", None)
+            session.pop(SESSION_VERSION_KEY, None)
             return None
         return user
 
@@ -159,10 +173,8 @@ def login():
             return render_template("admin/login.html", email=email), status_code
         limiter.clear_failures(db, client_address=client_address, email=email)
         db.commit()
-        user_id = user.id
-    session.clear()
-    session["admin_user_id"] = user_id
-    csrf_token()
+        user_id, session_version = user.id, user.session_version
+    start_admin_session(user_id, session_version)
     return redirect(safe_local_redirect_target(request.args.get("next")) or url_for("admin.dashboard"))
 
 

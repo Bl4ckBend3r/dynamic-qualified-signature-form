@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from flask import abort, current_app, flash, g, redirect, render_template, request, url_for
 from sqlalchemy import func, or_, select
-from werkzeug.security import generate_password_hash
 
 from models import (
     AccessRole, AccessRolePermission, EmailLog, Form, FormPermission, FormSubmission, FormUserRole, Logo,
@@ -10,9 +9,11 @@ from models import (
     SubmissionAssignmentHistory, SubmissionInternalNote, SubmissionInternalNoteRevision,
     User, UserGlobalRole,
 )
+from services.account_password_service import AccountPasswordService
 from services.permission_service import PermissionService
 
 from . import ROLE_FORM_MANAGER, ROLE_SUPER_ADMIN, ROLES, bp, db_session_factory, login_required, permission_required
+from .auth import start_admin_session
 
 
 def _actor_is_super_admin() -> bool:
@@ -126,8 +127,11 @@ def user_change_password(user_id: int):
             if not policy_result.valid:
                 flash(policy_result.errors[0], "error")
                 return render_template("admin/users/password.html", user=user), 400
-            user.password_hash = generate_password_hash(password)
+            AccountPasswordService.assign_password(user, password)
             db.commit()
+            if user.id == g.admin_user.id:
+                # Zmiana unieważnia sesje konta; bieżąca sesja administratora zostaje odnowiona.
+                start_admin_session(user.id, user.session_version)
             flash("Haslo zostalo zmienione.", "success")
             return redirect(url_for("admin.users_list"))
         return render_template("admin/users/password.html", user=user)
@@ -178,7 +182,7 @@ def user_edit(user_id: int | None = None):
                         assigned_role_ids={},
                         assigned_global_role_ids=set(),
                     ), 400
-                user.password_hash = generate_password_hash(password)
+                AccountPasswordService.assign_password(user, password)
             if not user.password_hash:
                 flash("Haslo jest wymagane dla nowego uzytkownika.", "error")
                 return render_template(
@@ -207,6 +211,8 @@ def user_edit(user_id: int | None = None):
                 db, target=user, role_ids=global_role_ids, actor=g.admin_user
             )
             db.commit()
+            if password and user.id == g.admin_user.id:
+                start_admin_session(user.id, user.session_version)
             flash("Uzytkownik zostal zapisany.", "success")
             return redirect(url_for("admin.users_list"))
         assigned_role_ids: dict[int, set[int]] = {}

@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 REQUIRED_SCHEMA_COLUMNS: dict[str, frozenset[str]] = {
     "admin_login_attempts": frozenset({"key_hash", "attempted_at"}),
+    "users": frozenset({"session_version"}),
     "forms": frozenset({"user_instruction", "user_instruction_config", "is_listed", "share_token_hash"}),
     "form_versions": frozenset(
         {

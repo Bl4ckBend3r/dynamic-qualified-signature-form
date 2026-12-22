@@ -665,5 +665,7 @@ def _normalize_options(field_type: str, value: Any) -> list:
                 option_value = label = raw_option
         if not option_value:
             continue
-        result.append({"value": option_value, "label": label} if field_type == "checkbox" else option_value)
+        # Etykieta różna od wartości musi przetrwać zapis (wcześniej radio/select zachowywały tylko wartość).
+        keep_pair = field_type == "checkbox" or label != option_value
+        result.append({"value": option_value, "label": label} if keep_pair else option_value)
     return result

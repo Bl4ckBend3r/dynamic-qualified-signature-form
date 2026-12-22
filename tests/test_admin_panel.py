@@ -4073,7 +4073,7 @@ def test_admin_login_clears_anonymous_session_state(admin_app, admin_client):
 
     assert response.status_code == 302
     with admin_client.session_transaction() as session:
-        assert set(session) == {"admin_user_id", "admin_csrf_token"}
+        assert set(session) == {"admin_user_id", "admin_csrf_token", "admin_session_version"}
 
 
 def test_admin_login_rate_limit_is_database_backed(admin_app, admin_client):

@@ -35,6 +35,7 @@ from services.notification_service import NotificationService
 from services.office_signed_agreement_service import OfficeSignedAgreementService
 from services.permission_service import PermissionService
 from services.password_policy_service import PasswordPolicyService
+from services.account_password_service import AccountPasswordService
 from services.qualification_condition_service import QualificationConditionService
 from services.rules_service import RulesService
 from services.strict_mode_stabilization_service import StrictModeStabilizationService
@@ -107,6 +108,7 @@ class ServiceContainer:
     decision_definition_service: DecisionDefinitionService
     admin_login_rate_limit_service: AdminLoginRateLimitService
     password_policy_service: PasswordPolicyService
+    account_password_service: AccountPasswordService | None = None
     form_import_service: FormImportService | None = None
 
 
@@ -319,6 +321,9 @@ def create_services(app, storage_override=None) -> ServiceContainer:
         form_email_settings_service=FormEmailSettingsService(mail_settings_service),
         admin_login_rate_limit_service=admin_login_rate_limit_service,
         password_policy_service=password_policy_service,
+        account_password_service=AccountPasswordService(
+            password_policy_service, admin_login_rate_limit_service, audit_log_service=audit_log_service,
+        ),
         form_import_service=FormImportService(
             form_config_service=form_config_service,
             mail_settings_service=mail_settings_service,

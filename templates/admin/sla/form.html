@@ -3,7 +3,7 @@
 {% block content %}
 <div class="admin-page-title"><div><p class="admin-eyebrow">{{ form.name }}</p><h1>Terminy, przypomnienia i SLA</h1><p>Zmiany dotyczą roboczej konfiguracji. Po publikacji wersji nowe wejścia użyją nowej reguły; istniejące terminy zachowają snapshot.</p></div><a class="admin-button-secondary" href="{{ url_for('admin.submissions_list', form_id=form.id) }}">Wróć do zgłoszeń</a></div>
 {% if not can_edit_workflow %}<div class="admin-alert admin-alert-info">Konfiguracja jest dostępna tylko do odczytu. Edycja wymaga uprawnienia do workflow.</div>{% endif %}
-<form method="post" class="admin-form"><input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+<form method="post" class="admin-form"><input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}"><input type="hidden" name="base_revision" value="{{ revision }}">
 <fieldset {% if not can_edit_workflow %}disabled{% endif %}>
 {% for step in workflow.steps %}{% set sla = step.sla if step.sla is mapping else {} %}{% set deadline = sla.deadline if sla.deadline is mapping else {} %}
 <section class="admin-card admin-section"><h2>{{ step.admin_label }}</h2><p><code>{{ step.id }}</code></p><div class="admin-form-grid">

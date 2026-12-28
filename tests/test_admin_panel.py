@@ -7942,9 +7942,11 @@ def test_training_settings_stay_in_form_editor_and_catalog_is_managed_standalone
     )
     lower_limit_html = lower_limit_response.get_data(as_text=True)
     assert lower_limit_response.status_code == 200
-    assert "Limit miejsc jest niższy od liczby istniejących rezerwacji" in lower_limit_html
-    assert "Istniejący uczestnicy pozostali bez zmian" in lower_limit_html
+    assert "Nie można ustawić limitu 0 dla szkolenia „Excel zaawansowany”: zajęte miejsca: 1." in lower_limit_html
+    assert "Zapisano szczegóły szkolenia." not in lower_limit_html
     with create_session_factory(admin_app.config["DATABASE_URL"])() as db:
+        catalog = TrainingCatalogService.get_training_field(db.get(Form, form_id))["catalog"]
+        assert next(item for item in catalog if item["id"] == "s1")["capacity"] != 0
         selected = db.query(SubmissionTraining).order_by(SubmissionTraining.training_id).all()
         assert [item.training_id for item in selected] == ["s1", "s2"]
         assert all(item.is_locked for item in selected)
@@ -8299,6 +8301,45 @@ def test_single_and_bulk_archive_restore_keep_documents_and_other_forms(admin_ap
         assert db.get(FormSubmission, second_id) is None
         assert db.get(FormSubmission, other_id) is not None
         assert db.query(SubmissionFile).count() == 3
+
+
+def test_archive_restore_requires_a_free_training_seat(admin_app, admin_client):
+    create_user(admin_app)
+    form_id = create_form(admin_app, slug="archive_seats", name="Archive Seats", definition_json={
+        "title": "Archive Seats", "fields": [], "documents": [{"id": "declaration", "fields": [{
+            "type": "training_selection", "name": "selected_trainings",
+            "catalog": [{"id": "s1", "name": "Excel", "price": "1.00", "capacity": 1}]}]}]})
+    session_factory = create_session_factory(admin_app.config["DATABASE_URL"])
+    with session_factory() as db:
+        rows = [FormSubmission(submission_id=public_id, form_slug="archive_seats", form_name="Archive Seats",
+                               deleted_at=deleted_at)
+                for public_id, deleted_at in (("SEAT-HOLDER", None), ("SEAT-ARCHIVED", datetime.now(timezone.utc)),
+                                              ("SEAT-NONE", datetime.now(timezone.utc)))]
+        db.add_all(rows)
+        db.flush()
+        for row, locked in zip(rows, (True, True, False)):
+            db.add(SubmissionTraining(submission_id=row.id, training_id="s1", training_name_snapshot="Excel",
+                                      training_price_snapshot="1.00", training_snapshot={"id": "s1", "capacity": 9},
+                                      status="agreement_uploaded_by_beneficiary" if locked else "selected",
+                                      is_locked=locked))
+        db.commit()
+        holder_id, archived_id, seatless_id = (row.id for row in rows)
+    login(admin_client)
+
+    def restore(pk):
+        return admin_client.post(f"/admin/forms/{form_id}/submissions/archive/{pk}/restore",
+                                 data={"csrf_token": admin_csrf(admin_client)}, follow_redirects=True).get_data(as_text=True)
+
+    refused = restore(archived_id)
+    assert "brakuje wolnych miejsc na szkoleniach: Excel" in refused and "Przywrócono zgłoszenie." not in refused
+    assert "Przywrócono zgłoszenie." in restore(seatless_id)
+    with session_factory() as db:
+        assert db.get(FormSubmission, archived_id) is None
+        assert db.get(FormSubmission, seatless_id) is not None
+        holder = db.query(SubmissionTraining).filter_by(submission_id=holder_id).one()
+        holder.status, holder.is_locked = "cancelled", False
+        db.commit()
+    assert "Przywrócono zgłoszenie." in restore(archived_id)
 
 
 def test_submission_bulk_menu_layout_and_selection_in_browser(admin_app, admin_client):

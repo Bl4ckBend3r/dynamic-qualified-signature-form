@@ -396,7 +396,8 @@ class FormVersionService:
         actor_id: int | None,
         bump: str = "minor",
     ) -> FormVersion:
-        db.execute(select(Form).where(Form.id == form.id).with_for_update()).scalar_one()
+        from services.submission_training_service import lock_form_seats
+        lock_form_seats(db, form.slug)
         if source_version.form_id != form.id:
             raise FormVersionError("Wersja nie należy do tego formularza.")
         if source_version.status not in {FORM_VERSION_PUBLISHED, FORM_VERSION_ARCHIVED}:
@@ -445,7 +446,10 @@ class FormVersionService:
         change_summary: str = "",
         synchronize_submissions: bool = False,
     ) -> FormVersion:
-        db.execute(select(Form).where(Form.id == form.id).with_for_update()).scalar_one()
+        from services.submission_training_service import (
+            TrainingSelectionError, lock_form_seats, reject_limit_below_occupied,
+        )
+        lock_form_seats(db, form.slug)
         version = db.execute(
             select(FormVersion).where(FormVersion.id == version.id).with_for_update()
         ).scalar_one()
@@ -460,6 +464,11 @@ class FormVersionService:
             deepcopy(version.definition_json or {}),
             version.source_version.definition_json if version.source_version else None,
         )
+
+        try:
+            reject_limit_below_occupied(db, form.slug, form.definition_json, safe_definition)
+        except TrainingSelectionError as exc:
+            raise FormVersionError(str(exc)) from exc
 
         self.update_definition(version, safe_definition)
 

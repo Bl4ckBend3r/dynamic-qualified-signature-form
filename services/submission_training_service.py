@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any, Mapping
 
 from flask import current_app, has_app_context
-from sqlalchemy import select
+from sqlalchemy import func, or_, select, text
 
 from models import Form, FormSubmission, SubmissionFile, SubmissionTraining, SubmissionWorkflowEvent
 from services.process_service import ProcessStatus
@@ -16,6 +16,7 @@ from services.workflow_state_service import final_outcome_for_status
 from services.training_catalog_service import TrainingCatalogService
 from services.training_service import (
     format_price_pln,
+    parse_capacity,
     parse_decimal_price,
     parse_training_snapshots,
 )
@@ -63,6 +64,68 @@ AGREEMENT_STAGE_LABELS = {
 
 class TrainingSelectionError(ValueError):
     pass
+
+
+def lock_form_seats(db, form_slug: str) -> Form | None:
+    """Serialize seat and limit changes of one form; returns the form as last committed (SEC-045).
+
+    Take this lock before reading the catalog or counting seats, and before locking submissions.
+    """
+    if db.get_bind().dialect.name == "sqlite":
+        # SQLite ignores FOR UPDATE; a no-op write makes concurrent writers wait instead.
+        db.execute(text("UPDATE forms SET slug = slug WHERE slug = :slug"), {"slug": form_slug})
+    return db.execute(
+        select(Form).where(Form.slug == form_slug).with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+
+
+def occupied_seats(db, form_slug: str, training_id: str, *, exclude_submission_id: int | None = None) -> int:
+    query = (
+        select(func.count(SubmissionTraining.id))
+        .join(FormSubmission, FormSubmission.id == SubmissionTraining.submission_id)
+        .where(
+            FormSubmission.form_slug == form_slug,
+            FormSubmission.deleted_at.is_(None),
+            SubmissionTraining.training_id == training_id,
+            or_(SubmissionTraining.is_locked.is_(True), SubmissionTraining.status.in_(LOCKING_STATUSES)),
+        )
+    )
+    if exclude_submission_id is not None:
+        query = query.where(FormSubmission.id != exclude_submission_id)
+    return db.execute(query).scalar_one()
+
+
+def _catalog_by_id(form_or_definition) -> dict[str, dict]:
+    field = TrainingCatalogService.get_training_field(form_or_definition) or {}
+    return {item["id"]: item
+            for item in TrainingCatalogService.get_trainings_for_field(field, active_only=False)}
+
+
+def seat_limit(form, training_id: str, snapshot: Mapping[str, Any] | None) -> int | None:
+    """Current catalog limit; the limit stored at selection only applies outside the catalog."""
+    training = _catalog_by_id(form).get(training_id) or snapshot or {}
+    return parse_capacity(training.get("capacity"))
+
+
+def reject_limit_below_occupied(db, form_slug: str, current_definition, updated_definition, *,
+                                skip_ids: set[str] = frozenset()) -> None:
+    """Refuse to lower a limit below the seats already taken. Call under lock_form_seats."""
+    current = _catalog_by_id(current_definition)
+    for training_id, training in _catalog_by_id(updated_definition).items():
+        limit = training["capacity"]
+        if limit is None or training_id in skip_ids:
+            continue
+        previous = current.get(training_id, {}).get("capacity")
+        if previous is not None and limit >= previous:
+            continue  # Historical excess: unchanged or raised limits stay editable.
+        occupied = occupied_seats(db, form_slug, training_id)
+        if limit < occupied:
+            raise TrainingSelectionError(
+                f"Nie można ustawić limitu {limit} dla szkolenia „{training['name']}”: "
+                f"zajęte miejsca: {occupied}. "
+                "Podaj limit nie niższy niż liczba zajętych miejsc albo najpierw zwolnij miejsca."
+            )
 
 
 class SubmissionTrainingService:
@@ -768,6 +831,27 @@ class SubmissionTrainingService:
         db.flush()
         return True
 
+    def require_seats_for_restore(self, db, form, submission) -> None:
+        """Refuse to restore an archived submission whose seats are gone. Call under lock_form_seats."""
+        self.synchronize_legacy(db, submission)
+        rows = db.query(SubmissionTraining).filter(
+            SubmissionTraining.submission_id == submission.id,
+            or_(SubmissionTraining.is_locked.is_(True), SubmissionTraining.status.in_(LOCKING_STATUSES)),
+        ).order_by(SubmissionTraining.id).all()
+        full = []
+        for row in rows:
+            limit = seat_limit(form, row.training_id, row.training_snapshot)
+            if limit is not None and occupied_seats(
+                db, submission.form_slug, row.training_id, exclude_submission_id=submission.id
+            ) >= limit:
+                full.append(row.training_name_snapshot or row.training_id)
+        if full:
+            raise TrainingSelectionError(
+                "Nie można przywrócić zgłoszenia, bo brakuje wolnych miejsc na szkoleniach: "
+                f"{', '.join(full)}. Zgłoszenie pozostaje w archiwum. "
+                "Zwolnij miejsce albo zwiększ limit i spróbuj ponownie."
+            )
+
     def lock_for_agreement(
         self,
         db,
@@ -776,7 +860,7 @@ class SubmissionTrainingService:
         *,
         agreement_file_id: int | None = None,
     ) -> bool:
-        db.query(Form).filter(Form.slug == submission.form_slug).with_for_update().one_or_none()
+        form = lock_form_seats(db, submission.form_slug)
         try:
             agreements = json.loads(str(submission.training_agreements or "[]"))
         except (TypeError, json.JSONDecodeError):
@@ -794,7 +878,7 @@ class SubmissionTrainingService:
         if not training_id:
             return False
         training = {**agreement, **(nested_training or {}), "id": training_id}
-        row = db.query(SubmissionTraining).filter(
+        row = db.query(SubmissionTraining).populate_existing().filter(
             SubmissionTraining.submission_id == submission.id, SubmissionTraining.training_id == training_id
         ).one_or_none()
         if row is None:
@@ -808,20 +892,11 @@ class SubmissionTrainingService:
             raise TrainingSelectionError("Uczestnik został usunięty z tego szkolenia. Skontaktuj się z administratorem.")
         if row.is_locked:
             return True
-        capacity = (row.training_snapshot or {}).get("capacity")
-        if capacity not in (None, ""):
-            occupied = (
-                db.query(SubmissionTraining.id)
-                .join(FormSubmission, FormSubmission.id == SubmissionTraining.submission_id)
-                .filter(
-                    FormSubmission.form_slug == submission.form_slug,
-                    SubmissionTraining.training_id == training_id,
-                    SubmissionTraining.id != row.id,
-                    (SubmissionTraining.is_locked.is_(True) | SubmissionTraining.status.in_(LOCKING_STATUSES)),
-                )
-                .count()
-            )
-            if occupied >= int(capacity):
+        capacity = seat_limit(form, training_id, row.training_snapshot)
+        if capacity is not None:
+            occupied = occupied_seats(
+                db, submission.form_slug, training_id, exclude_submission_id=submission.id)
+            if occupied >= capacity:
                 if has_app_context():
                     metrics = current_app.extensions.get("observability_metrics")
                     if metrics is not None:

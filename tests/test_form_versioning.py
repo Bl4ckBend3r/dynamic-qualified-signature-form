@@ -1153,6 +1153,55 @@ def test_publish_archives_previous_and_clone_preserves_snapshot(tmp_path):
         assert service.resolve_published(db, first.form_id).id == second.id
 
 
+def test_publish_cannot_lower_a_training_limit_below_taken_seats(tmp_path):
+    _url, Session = _database(tmp_path)
+    service = FormVersionService()
+    catalog_service = TrainingCatalogService()
+    definition = _definition()
+    definition["documents"] = [{
+        "id": "declaration", "kind": "generated_pdf", "template_html": "<p>Deklaracja</p>", "enabled": True,
+        "fields": [{
+            "type": "training_selection", "name": "selected_trainings", "label": "Wybierz szkolenia",
+            "enabled": True, "required": True, "currency": "PLN", "max_total_amount": "5000.00",
+            "catalog": [{"id": "excel", "name": "Excel", "price": "500.00", "currency": "PLN",
+                         "capacity": 3, "active": True, "sort_order": 1}],
+        }],
+    }]
+    with Session.begin() as db:
+        form = _form_with_field(db, slug="limit-versions")
+        form.definition_json = deepcopy(definition)
+        published = service.create_initial_version(db, form, actor_id=None, status=FORM_VERSION_PUBLISHED)
+        draft = service.clone_to_draft(db, form, published, actor_id=None)
+        for index in range(2):
+            submission = FormSubmission(submission_id=f"limit-{index}", form_slug=form.slug, form_name="Limit")
+            db.add(submission)
+            db.flush()
+            db.add(SubmissionTraining(
+                submission_id=submission.id, training_id="excel", training_name_snapshot="Excel",
+                training_price_snapshot="500.00", training_snapshot={"id": "excel", "capacity": 3},
+                status="agreement_uploaded_by_beneficiary", is_locked=True))
+        form_id, draft_id = form.id, draft.id
+
+    def publish_with_limit(limit):
+        with Session.begin() as db:
+            draft = db.get(FormVersion, draft_id)
+            changed = deepcopy(draft.definition_json)
+            field = catalog_service.get_training_field(changed)
+            field["catalog"] = [{**field["catalog"][0], "capacity": limit}]
+            catalog_service._replace_training_field(changed, field)
+            service.update_definition(draft, changed)
+            service.publish(db, db.get(Form, form_id), draft, actor_id=None)
+
+    with pytest.raises(FormVersionError, match="zajęte miejsca: 2"):
+        publish_with_limit(1)
+    with Session() as db:
+        assert db.get(FormVersion, draft_id).status == FORM_VERSION_DRAFT
+        assert catalog_service.get_training_field(db.get(Form, form_id))["catalog"][0]["capacity"] == 3
+    publish_with_limit(2)
+    with Session() as db:
+        assert catalog_service.get_training_field(db.get(Form, form_id))["catalog"][0]["capacity"] == 2
+
+
 def test_training_catalog_changes_only_draft_until_publish_and_keeps_stable_id(tmp_path):
     _url, Session = _database(tmp_path)
     service = FormVersionService()

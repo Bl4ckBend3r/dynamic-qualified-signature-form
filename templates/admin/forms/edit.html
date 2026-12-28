@@ -23,6 +23,7 @@
     <p class="admin-required-note">Pola oznaczone <span class="required-marker" aria-hidden="true">*</span> są obowiązkowe.</p>
     <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
     <input type="hidden" name="active_tab" value="{{ active_tab }}" data-active-tab-input>
+    <input type="hidden" name="base_revision" value="{{ form.editor_revision }}">
     {% if form.editable_version_id %}<input type="hidden" name="form_version_id" value="{{ form.editable_version_id }}">{% endif %}
     {% if form.docx_cleanup_allowed and (form.workflow_editor_definition.get('workflow') or {}).get('_docx_delete_pending') %}
     <div class="admin-alert admin-alert-info">

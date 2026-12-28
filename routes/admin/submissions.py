@@ -33,6 +33,7 @@ from models import (
     User,
     VerificationChecklistItemDefinition,
 )
+from services.submission_training_service import TrainingSelectionError, lock_form_seats
 from services.verification_checklist_service import (
     VerificationChecklistError,
     VerificationChecklistPermissionError,
@@ -479,6 +480,7 @@ def submission_archive_detail(form_id: int, submission_pk: int):
 def submission_restore(form_id: int, submission_pk: int):
     with db_session_factory()() as db:
         form = ensure_form_access(db, form_id, manage=True)
+        lock_form_seats(db, form.slug)
         submission = db.execute(
             select(FormSubmission).where(
                 FormSubmission.id == submission_pk,
@@ -486,10 +488,16 @@ def submission_restore(form_id: int, submission_pk: int):
                 FormSubmission.deleted_at.is_not(None),
             ).execution_options(include_deleted_submissions=True).with_for_update()
         ).scalar_one_or_none() or abort(404)
-        submission.deleted_at = None
-        submission.deleted_by_user_id = None
         try:
+            current_app.extensions["services"].submission_training_service.require_seats_for_restore(
+                db, form, submission)
+            submission.deleted_at = None
+            submission.deleted_by_user_id = None
             db.commit()
+        except TrainingSelectionError as exc:
+            db.rollback()
+            flash(str(exc), "error")
+            return redirect(url_for("admin.submissions_archive"))
         except SQLAlchemyError:
             db.rollback()
             current_app.logger.exception("Nie udało się przywrócić zgłoszenia %s.", submission_pk)

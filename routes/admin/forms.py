@@ -33,6 +33,8 @@ from models import (
 from services.verification_checklist_service import VerificationChecklistError
 from services.admin_form_service import (
     build_form_definition_from_admin_form,
+    form_editor_conflict,
+    form_editor_revision,
     get_declaration_training_field,
     normalize_admin_form_definition,
     normalize_field_stage,
@@ -90,6 +92,7 @@ from services.site_document_service import (
     save_document_upload,
     update_form_regulation_from_upload,
 )
+from services.submission_training_service import lock_form_seats
 from services.training_catalog_service import TrainingCatalogService
 from services.training_service import parse_training_snapshots
 from services.upload_validation import UploadValidationError
@@ -264,7 +267,21 @@ def _form_editor_url(
 
     return url_for("admin.form_edit", **values)
 
+EDITOR_CONFLICT_MESSAGE = (
+    "Formularz został w międzyczasie zmieniony przez inną osobę lub w innej karcie. "
+    "Twoje zmiany nie zostały zapisane. Poniżej są aktualne dane; wprowadź zmiany ponownie."
+)
+
+
+def lock_form_for_save(db, form: Form) -> None:
+    """Take the SEC-045 lock and reload the form, so a save starts from the last committed definition."""
+    if lock_form_seats(db, form.slug) is None:
+        abort(409, description="Formularz został w międzyczasie zmieniony. Otwórz edytor ponownie.")
+
+
 def _editable_form_version(db, form: Form, *, materialize: bool = False) -> FormVersion | None:
+    if request.method == "POST":
+        lock_form_for_save(db, form)
     service = current_app.extensions["services"].form_version_service
     if not service.has_versions(db, form.id):
         return None
@@ -797,6 +814,8 @@ def form_edit(form_id: int):
         active_tab = _normalize_form_editor_tab(requested_tab, g.admin_user.role)
         required_permission = "can_edit_workflow" if active_tab in {"workflow", "instructions"} else "can_edit_form"
         form = ensure_form_access(db, form_id, permission=required_permission)
+        if request.method == "POST":
+            lock_form_for_save(db, form)
         form.docx_cleanup_allowed = can_manage_form(db, g.admin_user, form.id)
         version_service = current_app.extensions["services"].form_version_service
         requested_version_id = _requested_editor_version_id()
@@ -811,6 +830,13 @@ def form_edit(form_id: int):
         if editable_version:
             version_service.materialize_editor_mirror(db, form, editable_version)
         current_definition = deepcopy((editable_version.definition_json if editable_version else form.definition_json) or {})
+        form.editor_revision = form_editor_revision(form, current_definition)
+        if request.method == "POST" and form_editor_conflict(request.form, form.editor_revision):
+            target = url_for("admin.form_edit", form_id=form.id, tab=active_tab,
+                             form_version_id=editable_version.id if editable_version else None)
+            db.rollback()
+            flash(EDITOR_CONFLICT_MESSAGE, "error")
+            return redirect(target)
         form.workflow_editor_definition = current_definition
         form.qualification_fields = current_app.extensions["services"].qualification_condition_service.field_catalog(current_definition)
         form.editable_version_id = editable_version.id if editable_version else None
@@ -843,7 +869,6 @@ def form_edit(form_id: int):
             )
 
         if request.method == "POST":
-            _editable_form_version(db, form)
             training_catalog_actions: list[dict] = []
             try:
                 instruction_config = _instruction_config_from_admin_form(
@@ -1467,7 +1492,7 @@ def _cleanup_deleted_docx_templates(db, form: Form) -> bool:
             return False
         for path in paths:
             service.delete({"storage_path": path})
-        db.refresh(form)
+        lock_form_seats(db, form.slug)
         definition = deepcopy(form.definition_json or {})
         workflow = dict(definition.get("workflow") or {})
         remaining = [path for path in workflow.get("_docx_delete_pending") or [] if path not in paths]

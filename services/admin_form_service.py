@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import unicodedata
@@ -64,6 +65,57 @@ def _form_getlist(form_data, key: str) -> list[Any]:
     if isinstance(value, (list, tuple)):
         return list(value)
     return [value]
+
+
+_EDITOR_COLUMNS = (
+    "name", "title", "slug", "description", "is_active", "is_public", "is_listed", "sort_order",
+    "label_text", "label_variant", "label_color", "label_background", "logo_alignment", "logo_id",
+    "project_logo_id", "mail_mode", "smtp_config", "regulation_is_confidential", "user_instruction_config",
+)
+
+
+def content_revision(payload: Any) -> str:
+    text = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
+def form_editor_revision(form, definition: dict) -> str:
+    """Two digests: what an ordinary editor save overwrites, and the whole definition for a raw JSON save.
+
+    Parts that the save takes from the database (training catalog, fields, document builders) are left
+    out of the first one, so changing them elsewhere is not a conflict.
+    """
+    normalized = normalize_admin_form_definition(definition or {})
+    builder_keys = {key for keys in _DOCUMENT_BUILDER_WORKFLOW_KEYS.values() for key in keys} | {
+        "declaration_template_source", "contract_template_source", "managed_documents", "_docx_delete_pending"}
+    payload = {key: normalized.get(key) for key in (
+        "assignment", "qualification_conditions", "new_submission_notification", "system_mail_disabled", "logo_width_px")}
+    payload["workflow"] = {key: value for key, value in (normalized.get("workflow") or {}).items()
+                           if key not in builder_keys}
+    # The remaining keys of system documents are derived from the workflow.
+    payload["documents"] = [
+        {key: value for key, value in item.items() if (
+            key in {"id", "workflow_step", "order", "participant_label"}
+            if item.get("id") in {"declaration", "agreement", "training_agreement"}
+            else key != "fields" and not key.startswith("builder_"))}
+        for item in normalized.get("documents") or [] if isinstance(item, dict)]
+    training = get_declaration_training_field(normalized) or {}
+    payload["training"] = {key: value for key, value in training.items() if key != "catalog"}
+    payload["columns"] = {key: getattr(form, key) for key in _EDITOR_COLUMNS}
+    whole = deepcopy(definition or {})
+    whole_training = TrainingCatalogService.get_training_field(whole)
+    if whole_training is not None:
+        TrainingCatalogService._replace_training_field(whole, {**whole_training, "catalog": []})
+    return f"{content_revision(payload)}.{content_revision([payload, whole])}"
+
+
+def form_editor_conflict(form_data, current_revision: str) -> bool:
+    """Whether the opened page is older than the data its save would overwrite."""
+    base = str(form_data.get("base_revision") or "").strip()
+    if not base:
+        return False
+    raw_json = "on" in {form_data.get("use_form_definition_json"), form_data.get("workflow_use_advanced_json")}
+    return base != current_revision if raw_json else base.split(".")[0] != current_revision.split(".")[0]
 
 
 def _merge_document_builder_state(candidate: dict, current: dict) -> tuple[dict, dict[str, bool]]:

@@ -23,7 +23,7 @@ from models import (
     TrainingSurveyQuestion,
     TrainingSurveyResponse,
 )
-from services.submission_training_service import ACTIVE_STATUSES, LOCKING_STATUSES, PARTICIPANT_STATUS_LABELS, SubmissionTrainingService
+from services.submission_training_service import ACTIVE_STATUSES, LOCKING_STATUSES, PARTICIPANT_STATUS_LABELS, SubmissionTrainingService, lock_form_seats
 from services.training_catalog_service import TrainingCatalogService
 
 
@@ -285,6 +285,7 @@ class TrainingManagementService:
             raise TrainingManagementError("Powód usunięcia jest zbyt długi (maksymalnie 1000 znaków).")
 
         participant, submission = self.participant(db, form, training_id, participant_id)
+        lock_form_seats(db, form.slug)
         db.refresh(submission, with_for_update=True)
         db.refresh(participant, with_for_update=True)
         SubmissionTrainingService().synchronize_legacy(db, submission)
@@ -381,6 +382,10 @@ class TrainingManagementService:
         if not reason:
             raise TrainingManagementError("Podaj powód unieważnienia.")
         participant, submission = self.participant(db, form, training_id, participant_id)
+        # Same lock as an upload: a stale row would keep is_locked set by one committed meanwhile.
+        lock_form_seats(db, form.slug)
+        db.refresh(submission, with_for_update=True)
+        db.refresh(participant, with_for_update=True)
         SubmissionTrainingService().synchronize_legacy(db, submission)
         previous = participant.status
         participant.status = "cancelled"

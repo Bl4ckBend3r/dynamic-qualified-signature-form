@@ -8,9 +8,11 @@ from flask import abort, current_app, flash, g, redirect, render_template, reque
 from sqlalchemy import select
 
 from models import BusinessCalendar, BusinessCalendarHoliday, Form
+from services.admin_form_service import content_revision
 from services.workflow_config_service import WorkflowConfigNormalizer, WorkflowConfigValidator
 
 from . import bp, db_session_factory, ensure_form_access, login_required, permission_required
+from .forms import EDITOR_CONFLICT_MESSAGE, _editable_form_version, _sync_editable_form_version
 
 
 @bp.route("/business-calendars", methods=["GET", "POST"])
@@ -66,8 +68,19 @@ def form_sla(form_id: int):
             form_id,
             permission="can_edit_workflow" if request.method == "POST" else "can_view_submissions",
         )
-        definition = deepcopy(form.definition_json or {})
+        if request.method == "POST":
+            _editable_form_version(db, form, materialize=True)
+            definition = deepcopy(form.definition_json or {})
+        else:
+            draft = current_app.extensions["services"].form_version_service.editable_draft(db, form.id)
+            definition = deepcopy((draft.definition_json if draft else form.definition_json) or {})
         workflow = WorkflowConfigNormalizer().normalize(definition.get("workflow") or {})
+        revision = content_revision({step["id"]: step["sla"] for step in workflow.get("steps") or [] if step.get("sla")})
+        base_revision = str(request.form.get("base_revision") or "").strip()
+        if request.method == "POST" and base_revision and base_revision != revision:
+            db.rollback()
+            flash(EDITOR_CONFLICT_MESSAGE, "error")
+            return redirect(url_for("admin.form_sla", form_id=form_id))
         can_edit_workflow = current_app.extensions["services"].permission_service.has_permission(
             db, g.admin_user, "can_edit_workflow", form=form
         )
@@ -104,10 +117,11 @@ def form_sla(form_id: int):
             else:
                 definition["workflow"] = workflow
                 form.definition_json = definition
+                _sync_editable_form_version(db, form)
                 db.commit()
                 flash("Konfiguracja SLA została zapisana w roboczej definicji formularza.", "success")
                 return redirect(url_for("admin.form_sla", form_id=form.id))
         return render_template(
             "admin/sla/form.html", form=form, workflow=workflow, calendars=calendars,
-            can_edit_workflow=can_edit_workflow,
+            can_edit_workflow=can_edit_workflow, revision=revision,
         )

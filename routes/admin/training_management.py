@@ -23,7 +23,7 @@ from models import (
     TrainingSurveyQuestion,
 )
 from services.csv_safety import csv_safe as _csv_safe
-from services.submission_training_service import ACTIVE_STATUSES
+from services.submission_training_service import ACTIVE_STATUSES, lock_form_seats, reject_limit_below_occupied
 from services.admin_form_service import parse_training_catalog
 from services.training_catalog_service import TrainingCatalogService
 from services.training_availability_service import TrainingAvailabilityService
@@ -168,6 +168,11 @@ def _save_training_catalog_with_draft(db, form, updated_definition, actions=()):
     """Persist a catalog change in the editor mirror and editable version."""
     from models import FormVersion
 
+    reject_limit_below_occupied(
+        db, form.slug, form.definition_json, updated_definition,
+        # Restoring an off-catalog training brings back the limit that already applied to it.
+        skip_ids={action["training_id"] for action in actions if action.get("action") == "restored"},
+    )
     version_service = current_app.extensions["services"].form_version_service
     draft = version_service.editable_draft(db, form.id)
 
@@ -300,7 +305,7 @@ def training_catalog_create_inline(form_id: int):
     validate_csrf()
     with db_session_factory()() as db:
         form = ensure_form_access(db, form_id, permission="can_edit_form")
-        db.refresh(form, with_for_update=True)
+        lock_form_seats(db, form.slug)
         current_definition = deepcopy(form.definition_json or {})
         current_field = TrainingCatalogService.get_training_field(current_definition)
         if current_field is None:
@@ -363,7 +368,7 @@ def training_catalog_update_inline(form_id: int, training_id: str):
     )
     with db_session_factory()() as db:
         form = ensure_form_access(db, form_id, permission="can_edit_form")
-        db.refresh(form, with_for_update=True)
+        lock_form_seats(db, form.slug)
         current_definition = deepcopy(form.definition_json or {})
         current_field = TrainingCatalogService.get_training_field(current_definition)
         current_catalog = list((current_field or {}).get("catalog") or [])
@@ -444,7 +449,7 @@ def training_catalog_delete_inline(form_id: int, training_id: str):
     validate_csrf()
     with db_session_factory()() as db:
         form = ensure_form_access(db, form_id, permission="can_edit_form")
-        db.refresh(form, with_for_update=True)
+        lock_form_seats(db, form.slug)
         current_definition = deepcopy(form.definition_json or {})
         current_field = TrainingCatalogService.get_training_field(current_definition)
         current_catalog = list((current_field or {}).get("catalog") or [])
@@ -498,7 +503,7 @@ def training_catalog_delete_all(form_id: int):
     validate_csrf()
     with db_session_factory()() as db:
         form = ensure_form_access(db, form_id, permission="can_edit_form")
-        db.refresh(form, with_for_update=True)
+        lock_form_seats(db, form.slug)
         current_definition = deepcopy(form.definition_json or {})
         field = TrainingCatalogService.get_training_field(current_definition)
         if field is None:
@@ -534,7 +539,7 @@ def training_catalog_restore(form_id: int, training_id: str):
     validate_csrf()
     with db_session_factory()() as db:
         form = ensure_form_access(db, form_id, permission="can_edit_form")
-        db.refresh(form, with_for_update=True)
+        lock_form_seats(db, form.slug)
         try:
             historical = _training_service().require_training(
                 db, form, training_id

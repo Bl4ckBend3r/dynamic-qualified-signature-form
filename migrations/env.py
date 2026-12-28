@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from logging.config import fileConfig
 
 from alembic import context
@@ -10,7 +11,9 @@ from models import Base
 
 config = context.config
 
-if config.config_file_name is not None:
+# Only the alembic command sets up logging. A migration started inside the application (or a
+# test) would otherwise lose its handlers and keep one bound to a stream that is closed later.
+if config.config_file_name is not None and not logging.getLogger().handlers:
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata

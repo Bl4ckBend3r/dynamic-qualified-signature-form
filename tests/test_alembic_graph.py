@@ -127,3 +127,28 @@ def test_p0_json_types_compile_for_mariadb_and_postgresql():
         json_type = importlib.import_module(module_name)._json_type()
         assert "JSON" in json_type.compile(dialect=mysql.dialect()).upper()
         assert "JSONB" in json_type.compile(dialect=postgresql.dialect()).upper()
+
+
+def test_empty_sqlite_database_upgrades_to_head_and_starts_without_forms(tmp_path, monkeypatch, capsys):
+    import sqlalchemy as sa
+
+    from config import Config as AppConfig
+    from models import Base
+    from scripts.deployment import deploy_form_versions
+    from services.database_schema_service import database_readiness_status, run_database_upgrade
+
+    url = f"sqlite:///{(tmp_path / 'empty.db').as_posix()}"
+    run_database_upgrade(url)
+    engine = sa.create_engine(url)
+    inspector = sa.inspect(engine)
+    for table in Base.metadata.sorted_tables:
+        assert {column.name for column in table.columns} <= {c["name"] for c in inspector.get_columns(table.name)}
+    with engine.connect() as connection:
+        assert connection.scalar(sa.text("SELECT count(*) FROM permissions")) > 0
+        assert connection.scalar(sa.text("SELECT count(*) FROM forms")) == 0
+    assert database_readiness_status(url)["status"] == "ready"
+    monkeypatch.setattr(AppConfig, "DATABASE_URL", url)
+    monkeypatch.delenv("FORM_VERSION_MIGRATION_SLUGS", raising=False)
+    assert deploy_form_versions.main() == 0
+    assert "krok pominięty" in capsys.readouterr().out
+    engine.dispose()

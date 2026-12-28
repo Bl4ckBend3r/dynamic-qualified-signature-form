@@ -180,6 +180,16 @@ def _wire_main(monkeypatch, service):
     return db
 
 
+def test_missing_default_form_is_skipped_but_a_configured_one_is_required(monkeypatch, capsys):
+    db = _wire_main(monkeypatch, _FakeFormVersionService(_published()))
+    db.form = None
+    assert deployment.main() == 0
+    assert "krok pominięty" in capsys.readouterr().out
+    monkeypatch.setenv("FORM_VERSION_MIGRATION_SLUGS", "sample_form_2")
+    with pytest.raises(RuntimeError, match="Nie znaleziono formularza"):
+        deployment.main()
+
+
 def test_main_publishes_qualified_policy_when_missing(
     monkeypatch,
 ):

@@ -14,6 +14,8 @@ from models import Form
 from services.form_version_service import FormVersionService
 
 
+# One-off repair of a form from the first deployment. Skipped where that form does not exist;
+# slugs given in FORM_VERSION_MIGRATION_SLUGS must exist.
 DEFAULT_FORM_SLUGS = ("sample_form_2",)
 
 
@@ -126,6 +128,7 @@ def _configured_slugs() -> tuple[str, ...]:
 
 
 def main() -> int:
+    required = bool(os.getenv("FORM_VERSION_MIGRATION_SLUGS", "").strip())
     Session = create_session_factory(Config.DATABASE_URL)
     service = FormVersionService()
 
@@ -136,6 +139,10 @@ def main() -> int:
                 .where(Form.slug == slug)
                 .with_for_update()
             ).scalar_one_or_none()
+
+            if form is None and not required:
+                print(f"{slug}: brak formularza, krok pominięty")
+                continue
 
             if form is None:
                 raise RuntimeError(

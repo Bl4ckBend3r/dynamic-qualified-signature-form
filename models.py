@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, event, func, inspect, text
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, event, false, func, inspect, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
@@ -12,6 +12,8 @@ class Base(DeclarativeBase):
 
 
 JsonDict = JSON().with_variant(JSONB, "postgresql")
+# Columns the migrations created as ``json`` (not ``jsonb``) on PostgreSQL.
+PlainJson = JSON()
 
 
 class FormSubmission(Base):
@@ -245,7 +247,7 @@ class TrainingParticipantActionHistory(Base):
     previous_value: Mapped[str] = mapped_column(String(128), default="", nullable=False)
     new_value: Mapped[str] = mapped_column(String(128), default="", nullable=False)
     reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
-    metadata_json: Mapped[dict] = mapped_column(JsonDict, default=dict, nullable=False)
+    metadata_json: Mapped[dict] = mapped_column(PlainJson, default=dict, nullable=False)
     actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
@@ -328,7 +330,7 @@ class TrainingSurveyQuestion(Base):
     survey_id: Mapped[int] = mapped_column(ForeignKey("training_surveys.id", ondelete="CASCADE"), nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     question_type: Mapped[str] = mapped_column(String(32), nullable=False)
-    options_json: Mapped[list] = mapped_column(JsonDict, default=list, nullable=False)
+    options_json: Mapped[list] = mapped_column(PlainJson, default=list, nullable=False)
     required: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     is_scored: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -383,7 +385,7 @@ class TrainingSurveyAnswer(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     response_id: Mapped[int] = mapped_column(ForeignKey("training_survey_responses.id", ondelete="CASCADE"), nullable=False)
     question_id: Mapped[int] = mapped_column(ForeignKey("training_survey_questions.id", ondelete="CASCADE"), nullable=False)
-    value_json: Mapped[dict] = mapped_column(JsonDict, default=dict, nullable=False)
+    value_json: Mapped[dict] = mapped_column(PlainJson, default=dict, nullable=False)
     question_snapshot_json: Mapped[dict] = mapped_column(JsonDict, default=dict, nullable=False)
     is_correct: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     points_awarded: Mapped[float | None] = mapped_column(Numeric(10, 2), nullable=True)
@@ -416,7 +418,7 @@ class SubmissionFile(Base):
     checksum_sha256: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     status: Mapped[str] = mapped_column(String(64), default="uploaded", nullable=False)
     signature_status: Mapped[str] = mapped_column(String(64), default="", nullable=False)
-    signature_validation_result: Mapped[dict] = mapped_column(JsonDict, default=dict, nullable=False)
+    signature_validation_result: Mapped[dict] = mapped_column(PlainJson, default=dict, nullable=False)
     agreement_number: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     training_key: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     field_key: Mapped[str] = mapped_column(String(255), default="", nullable=False)
@@ -560,7 +562,7 @@ class RepeatableGroupItemDecision(Base):
     workflow_step: Mapped[str] = mapped_column(String(128), default="", nullable=False)
     target_step: Mapped[str] = mapped_column(String(128), default="", nullable=False)
     comment: Mapped[str] = mapped_column(Text, default="", nullable=False)
-    participant_snapshot_json: Mapped[dict] = mapped_column(JsonDict, default=dict, nullable=False)
+    participant_snapshot_json: Mapped[dict] = mapped_column(PlainJson, default=dict, nullable=False)
     decided_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), default=lambda: datetime.now(timezone.utc), nullable=False)
 
@@ -654,6 +656,32 @@ class User(Base):
     )
 
 
+class ParticipantAccessToken(Base):
+    """Participant link credential stored only as a SHA-256 digest (SEC-021).
+
+    A submission can hold several live tokens: each e-mail or panel link gets its
+    own, so issuing a new link never breaks one already sent.
+    """
+
+    __tablename__ = "participant_access_tokens"
+    __table_args__ = (
+        Index("ix_participant_access_tokens_submission", "submission_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    submission_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("form_submissions.id", ondelete="CASCADE"), nullable=False,
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    purpose: Mapped[str] = mapped_column(String(40), default="link", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(),
+        default=lambda: datetime.now(timezone.utc), nullable=False,
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class AdminLoginAttempt(Base):
     __tablename__ = "admin_login_attempts"
     __table_args__ = (
@@ -679,6 +707,15 @@ class AdminLoginAttempt(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
+
+class RevokedAdminSession(Base):
+    """Signed-out panel session; rows are removed once the cookie could not be valid anyway."""
+
+    __tablename__ = "revoked_admin_sessions"
+
+    session_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class SubmissionInternalNote(Base):
@@ -828,11 +865,14 @@ class Form(Base):
     title: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     user_instruction: Mapped[str | None] = mapped_column(Text, nullable=True)
-    user_instruction_config: Mapped[dict | None] = mapped_column(JsonDict, nullable=True)
+    user_instruction_config: Mapped[dict | None] = mapped_column(PlainJson, nullable=True)
     definition_json: Mapped[dict] = mapped_column(JsonDict, default=dict, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_public: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_listed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # SEC-015: the regulation can be opened only from the form page or by an entitled participant.
+    regulation_is_confidential: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False)
     share_token_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     share_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     training_selection_open: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -845,7 +885,7 @@ class Form(Base):
     project_logo_id: Mapped[int | None] = mapped_column(ForeignKey("logos.id", ondelete="SET NULL"), nullable=True)
     logo_alignment: Mapped[str] = mapped_column(String(16), default="left", nullable=False)
     mail_mode: Mapped[str] = mapped_column(String(32), default="system", nullable=False)
-    smtp_config: Mapped[dict | None] = mapped_column(JsonDict, nullable=True)
+    smtp_config: Mapped[dict | None] = mapped_column(PlainJson, nullable=True)
     smtp_password_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -1108,7 +1148,7 @@ class VerificationChecklistItemDefinition(Base):
     document_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     allow_not_applicable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     sensitive: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    rules_json: Mapped[dict] = mapped_column(JsonDict, default=dict, nullable=False)
+    rules_json: Mapped[dict] = mapped_column(PlainJson, default=dict, nullable=False)
 
     checklist: Mapped[VerificationChecklistDefinition] = relationship(back_populates="items")
     results: Mapped[list["SubmissionChecklistItemResult"]] = relationship(back_populates="item_definition")
@@ -1230,9 +1270,9 @@ class SystemMailSettings(Base):
     __tablename__ = "system_mail_settings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    smtp_config: Mapped[dict | None] = mapped_column(JsonDict, nullable=True)
+    smtp_config: Mapped[dict | None] = mapped_column(PlainJson, nullable=True)
     smtp_password_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
-    layout_config: Mapped[dict | None] = mapped_column(JsonDict, nullable=True)
+    layout_config: Mapped[dict | None] = mapped_column(PlainJson, nullable=True)
     updated_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -1511,7 +1551,7 @@ class ContactPage(Base):
     address: Mapped[str] = mapped_column(Text, default="", nullable=False)
     email: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     phone: Mapped[str] = mapped_column(String(64), default="", nullable=False)
-    phones: Mapped[list] = mapped_column(JsonDict, default=list, nullable=False)
+    phones: Mapped[list] = mapped_column(PlainJson, default=list, nullable=False)
     updated_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -1770,7 +1810,7 @@ class MailFooter(Base):
     logo_height: Mapped[int | None] = mapped_column(Integer, nullable=True)
     logo_position: Mapped[str] = mapped_column(String(30), default="top", nullable=False)
     contact_html: Mapped[str | None] = mapped_column(Text, default="", nullable=True)
-    links: Mapped[list | None] = mapped_column(JsonDict, default=list, nullable=True)
+    links: Mapped[list | None] = mapped_column(PlainJson, default=list, nullable=True)
     legal_text: Mapped[str | None] = mapped_column(Text, default="", nullable=True)
     use_global: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -1804,7 +1844,7 @@ class SiteFooter(Base):
     left_html: Mapped[str | None] = mapped_column(Text, nullable=True)
     right_html: Mapped[str | None] = mapped_column(Text, nullable=True)
     layout: Mapped[str] = mapped_column(String(30), default="two_columns", nullable=False)
-    social_links: Mapped[list | None] = mapped_column(JsonDict, default=list, nullable=True)
+    social_links: Mapped[list | None] = mapped_column(PlainJson, default=list, nullable=True)
     social_position: Mapped[str] = mapped_column(String(30), default="left", nullable=False)
     social_icon_style: Mapped[str] = mapped_column(String(30), default="gold", nullable=False)
     social_show_labels: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

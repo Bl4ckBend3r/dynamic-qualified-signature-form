@@ -40,11 +40,14 @@ def require_sqlalchemy():
 @lru_cache(maxsize=4)
 def create_engine(database_url: str):
     sqlalchemy, _ = require_sqlalchemy()
-    return sqlalchemy.create_engine(
-        normalize_database_url(database_url),
-        future=True,
-        pool_pre_ping=True,
-    )
+    url = sqlalchemy.make_url(normalize_database_url(database_url))
+    options = {}
+    if url.get_backend_name() in {"mysql", "mariadb"}:
+        # Same as PostgreSQL's default. Under REPEATABLE READ a transaction that read anything
+        # before SELECT ... FOR UPDATE keeps its old snapshot, so checks made after waiting for
+        # the lock (free training seats) miss what the previous holder committed (SEC-045).
+        options["isolation_level"] = "READ COMMITTED"
+    return sqlalchemy.create_engine(url, future=True, pool_pre_ping=True, **options)
 
 
 @lru_cache(maxsize=4)

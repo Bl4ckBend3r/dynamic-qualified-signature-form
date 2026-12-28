@@ -6,6 +6,12 @@ from types import SimpleNamespace
 
 from flask import g, render_template, url_for
 from werkzeug.datastructures import MultiDict
+from source_helpers import csrf_token, read_css
+
+
+def issued_token(response):
+    """Without a database the token is only in the links of the confirmation, never in the row."""
+    return re.search(r"token=([\w-]{43})", response.get_data(as_text=True)).group(1)
 
 
 def test_index_lists_available_forms(client):
@@ -79,13 +85,15 @@ def test_public_review_validates_without_saving_and_confirmation_is_single_use(c
         **valid_form_data, "review_token": preview.json["review_token"],
     }, headers={"Accept": "application/json"})
     assert repeated_json.status_code == 200
-    assert repeated_json.json["result_url"] == confirmed.json["result_url"]
+    # The same submission through a new link: a stored digest cannot give back the first one.
+    assert repeated_json.json["result_url"].split("?")[0] == confirmed.json["result_url"].split("?")[0]
+    assert client.get(repeated_json.json["result_url"]).status_code == 200
 
 
 def test_public_review_and_confirmation_require_csrf(client, app, valid_form_data):
     app.config["WTF_CSRF_ENABLED"] = True
     page = client.get("/form/formularz_zgloszeniowy").get_data(as_text=True)
-    token = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
+    token = csrf_token(page)
     assert client.post("/form/formularz_zgloszeniowy/review", data=valid_form_data).status_code == 400
     reviewed = client.post("/form/formularz_zgloszeniowy/review", data={**valid_form_data, "csrf_token": token})
     assert reviewed.status_code == 200
@@ -199,7 +207,7 @@ def test_public_form_logo_alignment_classes(client, app):
 
 
 def test_public_form_logo_css_keeps_fixed_height_and_alignment_rules():
-    stylesheet = Path("static/css/style.css").read_text(encoding="utf-8")
+    stylesheet = read_css("static/css/style.css")
     logo_block = stylesheet.split(".form-logo {", 1)[1].split("}", 1)[0]
 
     assert "height: 84px;" in logo_block
@@ -477,8 +485,8 @@ def test_show_result_for_existing_submission(client, app, valid_form_data, monke
     assert submit_response.status_code == 200
 
     submission_id = app.testing_storage.csv_rows[0]["submission_id"]
-    token = app.testing_storage.csv_rows[0]["access_token"]
-    response = client.get(f"/result/formularz_zgloszeniowy/{submission_id}?token={token}")
+    assert app.testing_storage.csv_rows[0]["access_token"] == ""
+    response = client.get(f"/result/formularz_zgloszeniowy/{submission_id}?token={issued_token(submit_response)}")
     html = response.get_data(as_text=True)
 
     assert response.status_code == 200
@@ -497,11 +505,13 @@ def test_show_result_does_not_render_stored_access_token(client, app, valid_form
     assert submit_response.status_code == 200
 
     row = app.testing_storage.csv_rows[0]
-    response = client.get(f"/result/formularz_zgloszeniowy/{row['submission_id']}?token={row['access_token']}")
+    token = issued_token(submit_response)
+    assert token not in json.dumps(row, default=str)
+    response = client.get(f"/result/formularz_zgloszeniowy/{row['submission_id']}?token={token}")
     html = response.get_data(as_text=True)
 
     assert response.status_code == 200
-    assert row["access_token"] not in html
+    assert row["access_tokens"] not in html
 
 
 def test_pdf_generation_failed_result_disables_download_and_signing(client, app):
@@ -549,7 +559,7 @@ def test_download_pdf_returns_generated_pdf(client, app, valid_form_data, monkey
 
     row = app.testing_storage.csv_rows[0]
     response = client.get(
-        f"/downloads/pdfs/formularz_zgloszeniowy/{row['pdf_filename']}?token={row['access_token']}"
+        f"/downloads/pdfs/formularz_zgloszeniowy/{row['pdf_filename']}?token={issued_token(submit_response)}"
     )
 
     assert response.status_code == 200

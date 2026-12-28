@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -128,7 +130,7 @@ def create_services(app, storage_override=None) -> ServiceContainer:
         max_data_bytes=app.config.get("FORM_DRAFT_MAX_DATA_BYTES", 262144),
     )
     field_availability_service = FieldAvailabilityService()
-    access_token_service = AccessTokenService()
+    access_token_service = AccessTokenService(ttl_days=app.config.get("PARTICIPANT_TOKEN_TTL_DAYS", 90))
     qualification_condition_service = QualificationConditionService()
     submission_correction_service = SubmissionCorrectionService()
     submission_assignment_service = SubmissionAssignmentService()
@@ -160,8 +162,14 @@ def create_services(app, storage_override=None) -> ServiceContainer:
             create_schema=bool(app.config.get("AUTO_CREATE_DB_SCHEMA")),
         )
         app.logger.info("Submission repository: PostgreSQL")
+        # SEC-021: hashed, expiring, revocable participant tokens need the database.
+        access_token_service.configure(
+            session_factory=submission_repository.session_factory,
+            ttl_days=app.config.get("PARTICIPANT_TOKEN_TTL_DAYS", 90),
+        )
     else:
         submission_repository = CsvSubmissionRepository(storage, form_slugs=form_slugs)
+        access_token_service.row_store = submission_repository
         app.logger.info("Submission repository: CSV/Nextcloud")
     audit_repository = StorageAuditLogRepository(storage, output_dir=app.config.get("NEXTCLOUD_OUTPUT_DIR", "output"))
     audit_log_service = AuditLogService(repository=audit_repository)
@@ -170,13 +178,16 @@ def create_services(app, storage_override=None) -> ServiceContainer:
     )
     submission_internal_note_service = SubmissionInternalNoteService(audit_log_service=audit_log_service)
     beneficiary_agreement_service = BeneficiaryAgreementService()
-    office_signed_agreement_service = OfficeSignedAgreementService(storage)
+    office_signed_agreement_service = OfficeSignedAgreementService(
+        storage, source_match_required=bool(app.config.get("DOCUMENT_SOURCE_MATCH_REQUIRED", True)))
     notification_service = NotificationService(
         submission_repository,
         audit_log_service=audit_log_service,
         storage=storage,
     )
-    mail_settings_service = MailSettingsService(app.config.get("SECRET_KEY", ""))
+    mail_settings_service = MailSettingsService(
+        app.config.get("SECRET_KEY", ""), app.config.get("MAIL_ENCRYPTION_KEYS", ""),
+        require_dedicated_key=str(app.config.get("ENV") or os.getenv("FLASK_ENV", "")).strip().lower() == "production")
     mail_dispatch_service = MailDispatchService(
         notification_service=notification_service,
         submission_repository=submission_repository,

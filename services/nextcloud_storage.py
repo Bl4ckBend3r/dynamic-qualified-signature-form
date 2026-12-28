@@ -4,20 +4,65 @@ import io
 import json
 import logging
 import os
+import random
+import threading
 import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Union
 from urllib.parse import quote, unquote, urlparse
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosec B405 - only _parse_webdav_xml() parses, without DTD
 
 import requests
 from flask import current_app, has_app_context
 
+from services.csv_safety import csv_safe
+from services.file_lock import exclusive_lock
+
 logger = logging.getLogger(__name__)
+
+
+MAX_WEBDAV_XML_CHARS = 32 * 1024 * 1024
+
+
+def _parse_webdav_xml(text: str) -> ET.Element:
+    """Parse a directory listing. WebDAV needs no DTD, so entity expansion is refused (SEC-028)."""
+    if len(text) > MAX_WEBDAV_XML_CHARS or "<!DOCTYPE" in text or "<!ENTITY" in text:
+        raise RuntimeError("Unexpected WebDAV directory listing.")
+    return ET.fromstring(text)  # nosec B314
 
 
 class NextcloudStorageError(Exception):
     pass
+
+
+class StorageConflictError(NextcloudStorageError):
+    """The file changed (or was locked) between reading and writing it."""
+
+
+@dataclass
+class _RowStore:
+    separate: bool  # Data in the source file, CSV only as an export.
+    fieldnames: list[str]
+    rows: list[dict]
+    etag: str | None  # None: the file does not exist yet; "": the server gave no ETag.
+
+
+# Credentials (also as digests) do not belong in a spreadsheet.
+CSV_EXPORT_EXCLUDED = {"access_token", "access_tokens"}
+MAX_WRITE_ATTEMPTS = 6
+# Lock shared by all servers that use the same Nextcloud account: a directory next to the data.
+# A holder starts no write after LOCK_WRITE_SECONDS; with the request timeout added that is still
+# less than LOCK_STALE_SECONDS, after which another server may take an abandoned lock over.
+LOCK_WAIT_SECONDS = 30
+LOCK_WRITE_SECONDS = 40
+LOCK_STALE_SECONDS = 90
+SKIP_TRASH = {"X-NC-Skip-Trashbin": "true"}
+# Outside the form directories, which are often shared with the office staff.
+CSV_BACKUP_DIR = "formularze-kopie-csv"
 
 
 class NextcloudStorage:
@@ -54,6 +99,7 @@ class NextcloudStorage:
         self.timeout = timeout
         self.verify_ssl = self._normalize_verify_ssl(verify_ssl)
 
+        self._lease = threading.local()
         self.auth = (self.username, self.app_password)
         self.dav_root = f"{self.base_url}/remote.php/dav/files/{quote(self.username)}"
 
@@ -176,10 +222,16 @@ class NextcloudStorage:
         if self.exists(path):
             return
 
-        response = self._request("MKCOL", path)
-
-        if response.status_code in (201, 405):
-            return
+        for attempt in range(MAX_WRITE_ATTEMPTS):
+            response = self._request("MKCOL", path)
+            if response.status_code in (201, 405):
+                return
+            # Nextcloud answers 423 (sometimes 403) while another request creates the same directory.
+            if response.status_code not in (403, 423):
+                break
+            time.sleep(random.uniform(0.05, 0.2) * 2 ** attempt)  # nosec B311 - back-off, not a secret
+            if self.exists(path):
+                return
 
         raise NextcloudStorageError(
             f"Cannot create storage directory; path_ref={self._path_ref(path)}. HTTP {response.status_code}."
@@ -343,7 +395,7 @@ class NextcloudStorage:
         self._check_status(response, (207,), f"Cannot list forms in '{self.forms_dir}'")
 
         ns = {"d": "DAV:"}
-        root = ET.fromstring(response.text)
+        root = _parse_webdav_xml(response.text)
 
         files: list[str] = []
 
@@ -372,7 +424,7 @@ class NextcloudStorage:
         if response.status_code == 404:
             return []
         self._check_status(response, (207,), f"Cannot list directory '{parent}'")
-        root = ET.fromstring(response.text)
+        root = _parse_webdav_xml(response.text)
         namespace = {"d": "DAV:"}
         children = []
         for item in root.findall("d:response", namespace):
@@ -403,6 +455,17 @@ class NextcloudStorage:
             return ""
 
         self._check_status(response, (200,), f"Cannot read file '{path}'")
+        return self._text(response)
+
+    @staticmethod
+    def _text(response) -> str:
+        """Files are written as UTF-8; without a charset in the header requests would guess."""
+        content = getattr(response, "content", None)
+        if isinstance(content, bytes):
+            try:
+                return content.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                pass
         return response.text
 
     def read_bytes(self, path: str) -> bytes:
@@ -462,57 +525,309 @@ class NextcloudStorage:
         expected = (200, 204, 404) if missing_ok else (200, 204)
         self._check_status(response, expected, f"Cannot delete file '{path}'")
 
-    def append_csv_row(self, slug: str, row: dict) -> None:
-        self.ensure_form_output_structure(slug)
+    # --- Submissions without a database (SEC-022) ---
+    # New forms keep their data in ``<csv name>.source.json``; the CSV next to it is only an
+    # export with neutralised formulas. A form that already has a CSV file keeps using it as
+    # its data until ``split_csv_store`` is run for it (manage.py csv-store-split).
+    # Every change is read-modify-write under two locks: a local one for the processes of this
+    # server (cheap) and a directory in Nextcloud for all servers. Measured on Nextcloud 35:
+    # MKCOL lets exactly one caller in, whereas LOCK and If-Match are checked before the write
+    # and not atomically with it. The ETag stays as a second barrier against other programs.
 
-        csv_path = self._csv_path(slug)
-        existing = self.read_text_or_empty(csv_path)
+    @contextmanager
+    def _store_lock(self, slug: str):
+        try:
+            with exclusive_lock(f"{self.dav_root}|{self._csv_path(slug)}"), self._server_lock(slug):
+                yield
+        except TimeoutError as exc:
+            raise NextcloudStorageError("Submission data is busy") from exc
 
-        new_fieldnames = list(row.keys())
-        buffer = io.StringIO()
+    @contextmanager
+    def _server_lock(self, slug: str):
+        path = f"{self.output_dir}/{slug}/.dane.lock"
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        next_check = 0.0
+        while True:
+            started = time.monotonic()
+            status = self._request("MKCOL", path).status_code
+            if status == 201:
+                break
+            if status in (401, 507):
+                raise NextcloudStorageError(f"Cannot lock submission data. HTTP {status}.")
+            if time.monotonic() >= deadline:
+                logger.error("submission_store_lock_timeout form_slug=%s status=%s", slug, status)
+                raise TimeoutError("lock is busy")
+            if status == 409:  # The directory of the form does not exist yet.
+                try:
+                    self.mkdir(self.output_dir)
+                    self.mkdir(f"{self.output_dir}/{slug}")
+                    continue
+                except NextcloudStorageError:
+                    pass  # Another server is creating it.
+            elif status == 405 and time.monotonic() >= next_check:
+                next_check = time.monotonic() + 5
+                self._drop_abandoned_lock(path)
+            time.sleep(random.uniform(0.2, 0.6))  # nosec B311 - back-off, not a secret
+        self._lease.write_until = started + LOCK_WRITE_SECONDS
+        try:
+            yield
+        finally:
+            self._lease.write_until = None
+            # Later the directory may already belong to another server.
+            if time.monotonic() - started < LOCK_STALE_SECONDS - self.timeout:
+                self._release_lock(path)
 
-        if existing.strip():
-            existing_reader = csv.DictReader(io.StringIO(existing))
-            existing_fieldnames = existing_reader.fieldnames or []
+    def _release_lock(self, path: str) -> None:
+        for _ in range(3):
+            try:
+                if self._request("DELETE", path, headers=SKIP_TRASH).status_code in (200, 204, 404):
+                    return
+            except NextcloudStorageError:
+                pass
+            time.sleep(0.2)
+        logger.warning("submission_store_lock_not_released path_ref=%s", self._path_ref(path))
 
-            merged_fieldnames = list(existing_fieldnames)
+    def _directory_age(self, path: str) -> float | None:
+        """Age in seconds by the clock of the server only; None when it is gone or unknown."""
+        response = self._request("PROPFIND", path, headers={"Depth": "0"})
+        if response.status_code != 207:
+            return None
+        try:
+            modified = _parse_webdav_xml(response.text).findtext(".//{DAV:}getlastmodified")
+            return (parsedate_to_datetime(response.headers["Date"]) - parsedate_to_datetime(modified)).total_seconds()
+        except (KeyError, TypeError, ValueError, RuntimeError, ET.ParseError):
+            return None
 
-            for key in new_fieldnames:
-                if key not in merged_fieldnames:
-                    merged_fieldnames.append(key)
+    def _drop_abandoned_lock(self, path: str) -> None:
+        """Remove the lock of a server that stopped while holding it.
 
-            all_rows = []
+        Only one server at a time may do it, and it looks again first: otherwise a slower one
+        could remove the fresh lock of the server that has just taken over.
+        """
+        if (self._directory_age(path) or 0) < LOCK_STALE_SECONDS:
+            return
+        guard = f"{path}.takeover"
+        if self._request("MKCOL", guard).status_code != 201:
+            if (self._directory_age(guard) or 0) > 10 * LOCK_STALE_SECONDS:
+                self._release_lock(guard)
+            return
+        try:
+            if (self._directory_age(path) or 0) >= LOCK_STALE_SECONDS:
+                logger.warning("submission_store_lock_abandoned path_ref=%s", self._path_ref(path))
+                self._release_lock(path)
+        finally:
+            self._release_lock(guard)
 
-            for existing_row in existing_reader:
-                all_rows.append(
-                    {key: existing_row.get(key, "") for key in merged_fieldnames}
-                )
+    def _csv_source_path(self, slug: str) -> str:
+        return f"{self.output_dir}/{slug}/{Path(self.csv_filename).stem}.source.json"
 
-            all_rows.append(
-                {key: row.get(key, "") for key in merged_fieldnames}
-            )
-
-            writer = csv.DictWriter(buffer, fieldnames=merged_fieldnames)
-            writer.writeheader()
-
-            for item in all_rows:
-                writer.writerow(item)
-
+    def _read_versioned(self, path: str, *, strict: bool = False) -> tuple[str, str | None]:
+        # "identity": Apache adds a suffix to the ETag of a compressed response.
+        response = self._request("GET", path, headers={"Accept-Encoding": "identity"})
+        if response.status_code == 404:
+            return "", None
+        self._check_status(response, (200,), f"Cannot read file; path_ref={self._path_ref(path)}")
+        if strict:
+            try:
+                text = response.content.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                raise NextcloudStorageError("File is not UTF-8") from None
         else:
-            writer = csv.DictWriter(buffer, fieldnames=new_fieldnames)
-            writer.writeheader()
-            writer.writerow(row)
+            text = self._text(response)
+        etag = str(response.headers.get("ETag") or "").removeprefix("W/").replace('-gzip"', '"')
+        return text, etag
 
-        self.write_text(csv_path, buffer.getvalue(), "text/csv; charset=utf-8")
+    def _write_versioned(self, path: str, content: str, content_type: str, etag: str | None) -> None:
+        write_until = getattr(self._lease, "write_until", None)
+        if write_until is not None and time.monotonic() > write_until:
+            raise NextcloudStorageError("Submission data lock expired before the write")
+        headers = {"Content-Type": content_type}
+        if etag is None:
+            headers["If-None-Match"] = "*"
+        elif etag:
+            headers["If-Match"] = etag
+        response = self._request("PUT", path, headers=headers, data=content.encode("utf-8"))
+        if response.status_code in (412, 423):
+            raise StorageConflictError(f"File changed meanwhile; path_ref={self._path_ref(path)}")
+        self._check_status(response, (200, 201, 204), f"Cannot write file; path_ref={self._path_ref(path)}")
+
+    @staticmethod
+    def _parse_csv(text: str) -> tuple[list[str], list[dict]]:
+        reader = csv.DictReader(io.StringIO(text))
+        rows = list(reader)
+        return list(reader.fieldnames or []), rows
+
+    @staticmethod
+    def _raw_csv(fieldnames: list[str], rows: list[dict]) -> str:
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+        return buffer.getvalue()
+
+    @staticmethod
+    def _export_csv(fieldnames: list[str], rows: list[dict]) -> str:
+        names = [name for name in fieldnames if name not in CSV_EXPORT_EXCLUDED]
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow([csv_safe(name) for name in names])
+        writer.writerows([csv_safe(row.get(name, "")) for name in names] for row in rows)
+        return "\ufeff" + buffer.getvalue()  # BOM: Excel would otherwise misread Polish letters.
+
+    @staticmethod
+    def _source_json(fieldnames: list[str], rows: list[dict]) -> str:
+        # Text only, as a CSV round trip gave.
+        rows = [{name: "" if row.get(name) is None else str(row.get(name)) for name in fieldnames} for row in rows]
+        return json.dumps({"version": 1, "fieldnames": fieldnames, "rows": rows}, ensure_ascii=False)
+
+    def _load_rows(self, slug: str) -> _RowStore:
+        """The values are always the original ones, never those of the export."""
+        source, etag = self._read_versioned(self._csv_source_path(slug))
+        if etag is not None:
+            try:
+                data = json.loads(source)
+                return _RowStore(True, list(data["fieldnames"]), [dict(row) for row in data["rows"]], etag)
+            except (ValueError, KeyError, TypeError) as exc:
+                # Never fall back to the export: its values are altered and may be older.
+                raise NextcloudStorageError("Submission data file is damaged") from exc
+        existing, csv_etag = self._read_versioned(self._csv_path(slug))
+        if existing.strip():
+            return _RowStore(False, *self._parse_csv(existing), csv_etag)
+        return _RowStore(True, [], [], None)
+
+    def _store_rows(self, slug: str, store: _RowStore) -> None:
+        if not store.separate:
+            self._write_versioned(self._csv_path(slug), self._raw_csv(store.fieldnames, store.rows),
+                                  "text/csv; charset=utf-8", store.etag)
+            return
+        self._write_versioned(self._csv_source_path(slug), self._source_json(store.fieldnames, store.rows),
+                              "application/json; charset=utf-8", store.etag)
+        try:
+            self.write_text(self._csv_path(slug), self._export_csv(store.fieldnames, store.rows),
+                            "text/csv; charset=utf-8")
+        except NextcloudStorageError:
+            # The data is saved; failing here would make the participant submit twice.
+            logger.exception("csv_export_failed form_slug=%s", slug)
+
+    def _change_rows(self, slug: str, change) -> bool:
+        """Apply ``change(rows)`` (new column names or None for no change) without losing parallel writes."""
+        with self._store_lock(slug):
+            return self._change_rows_locked(slug, change)
+
+    def _change_rows_locked(self, slug: str, change) -> bool:
+        for attempt in range(MAX_WRITE_ATTEMPTS):
+            store = self._load_rows(slug)
+            names = change(store.rows)
+            if names is None:
+                return False
+            store.fieldnames += [name for name in names if name not in store.fieldnames]
+            try:
+                self._store_rows(slug, store)
+                return True
+            except StorageConflictError:
+                logger.info("submission_store_conflict form_slug=%s attempt=%s", slug, attempt + 1)
+                if attempt + 1 == MAX_WRITE_ATTEMPTS:
+                    raise
+                time.sleep(random.uniform(0.02, 0.1) * 2 ** attempt)  # nosec B311 - back-off, not a secret
+        return False
+
+    def append_csv_row(self, slug: str, row: dict) -> None:
+        def add(rows):
+            rows.append(row)
+            return list(row)
+
+        self.ensure_form_output_structure(slug)  # Several requests, so not under the lock.
+        self._change_rows(slug, add)
 
     def read_csv_rows(self, slug: str) -> list[dict]:
-        existing = self.read_text_or_empty(self._csv_path(slug))
+        return self._load_rows(slug).rows
 
-        if not existing.strip():
-            return []
+    def mutate_csv_row(self, slug: str, submission_id: str, change) -> bool:
+        """Atomically update one row with what ``change(row)`` returns; it may run more than once."""
+        def edit(rows):
+            names: list[str] = []
+            found = False
+            for row in rows:
+                if str(row.get("submission_id") or "").strip() == submission_id:
+                    updates = change(dict(row))
+                    if updates is not None:
+                        found = True
+                        row.update(updates)
+                        names += list(updates)
+            return names if found else None
 
-        reader = csv.DictReader(io.StringIO(existing))
-        return list(reader)
+        return self._change_rows(slug, edit)
+
+    def split_csv_store(self, slug: str, *, dry_run: bool = True) -> str:
+        """Move the data of an existing CSV file to the separate source file (SEC-022).
+
+        Order: exclusive backup of the original bytes, source file, export. Until the source
+        file exists the CSV stays the data, afterwards the source is, so an interruption at any
+        point leaves a readable store and the command can be run again. Returns ``empty``,
+        ``already``, ``ready``/``export_stale`` (dry run), ``converted`` or ``repaired``.
+        """
+        with self._store_lock(slug):
+            return self._split_locked(slug, dry_run=dry_run)
+
+    def _split_locked(self, slug: str, *, dry_run: bool) -> str:
+        csv_path, source_path = self._csv_path(slug), self._csv_source_path(slug)
+        store = self._load_rows(slug)
+        if store.separate:
+            if store.etag is None:
+                return "empty"
+            # An interrupted run leaves the raw CSV next to a complete source.
+            current, _ = self._read_versioned(csv_path)
+            export = self._export_csv(store.fieldnames, store.rows)
+            if current == export.removeprefix("\ufeff"):
+                return "already"
+            if dry_run:
+                return "export_stale"
+            self.write_text(csv_path, export, "text/csv; charset=utf-8")
+            return "repaired"
+        text, csv_etag = self._read_versioned(csv_path, strict=True)
+        fieldnames, rows = self._parse_csv(text)
+        if len(set(fieldnames)) != len(fieldnames) or any(None in row or None in row.values() for row in rows):
+            raise NextcloudStorageError("CSV rows do not match the header")
+        if dry_run:
+            return "ready"
+        original = self.read_bytes(csv_path)
+        if original.decode("utf-8-sig") != text:
+            raise StorageConflictError("CSV changed during the conversion")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        backup_path = f"{self._private_backup_dir(slug)}/{Path(csv_path).stem}.backup-{stamp}.csv"
+        if not self.write_bytes_if_absent(backup_path, original, "text/csv; charset=utf-8") \
+                or self.read_bytes(backup_path) != original:
+            raise NextcloudStorageError("Backup could not be verified")
+        self._write_versioned(source_path, self._source_json(fieldnames, rows),
+                              "application/json; charset=utf-8", None)
+        saved = self._load_rows(slug)
+        try:
+            if not saved.separate or (saved.fieldnames, saved.rows) != (fieldnames, rows):
+                raise StorageConflictError("Converted data differs from the CSV file")
+            # Fails when another process still wrote to the CSV after it was read.
+            self._write_versioned(csv_path, self._export_csv(fieldnames, rows), "text/csv; charset=utf-8", csv_etag)
+        except StorageConflictError:
+            self._discard_source(source_path, saved.etag)
+            raise
+        return "converted"
+
+    def _private_backup_dir(self, slug: str) -> str:
+        """Directory for raw copies (personal data, plaintext links); refused when it is shared."""
+        self.mkdir(CSV_BACKUP_DIR)
+        body = ('<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">'
+                "<d:prop><oc:share-types/></d:prop></d:propfind>")
+        response = self._request("PROPFIND", CSV_BACKUP_DIR, headers={"Depth": "infinity"}, data=body)
+        self._check_status(response, (207,), "Cannot check who can read the backup directory")
+        if _parse_webdav_xml(response.text).find(".//{http://owncloud.org/ns}share-type") is not None:
+            raise NextcloudStorageError("The backup directory is shared; stop sharing it first")
+        self.mkdir(f"{CSV_BACKUP_DIR}/{slug}")
+        return f"{CSV_BACKUP_DIR}/{slug}"
+
+    def _discard_source(self, path: str, etag: str | None) -> None:
+        """Undo an unfinished conversion, unless someone already saved data in the new file."""
+        response = self._request("DELETE", path, headers={"If-Match": etag} if etag else {})
+        if response.status_code not in (200, 204, 404):
+            logger.error("csv_split_rollback_failed path_ref=%s status=%s", self._path_ref(path), response.status_code)
 
     def save_pdf(
         self,
@@ -610,45 +925,8 @@ class NextcloudStorage:
             slug = Path(filename).stem
             self.ensure_form_output_structure(slug)
 
-    def update_csv_row_by_submission_id(
-        self,
-        slug: str,
-        submission_id: str,
-        updates: dict,
-    ) -> bool:
-        csv_path = self._csv_path(slug)
-        existing = self.read_text_or_empty(csv_path)
-
-        if not existing.strip():
-            return False
-
-        reader = csv.DictReader(io.StringIO(existing))
-        fieldnames = list(reader.fieldnames or [])
-
-        for key in updates.keys():
-            if key not in fieldnames:
-                fieldnames.append(key)
-
-        rows = []
-        found = False
-
-        for row in reader:
-            if row.get("submission_id", "").strip() == submission_id:
-                row.update(updates)
-                found = True
-
-            rows.append({key: row.get(key, "") for key in fieldnames})
-
-        if not found:
-            return False
-
-        buffer = io.StringIO()
-        writer = csv.DictWriter(buffer, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(rows)
-
-        self.write_text(csv_path, buffer.getvalue(), "text/csv; charset=utf-8")
-        return True
+    def update_csv_row_by_submission_id(self, slug: str, submission_id: str, updates: dict) -> bool:
+        return self.mutate_csv_row(slug, str(submission_id or "").strip(), lambda _row: updates)
 
 
 def create_nextcloud_storage_from_env() -> NextcloudStorage:

@@ -9,6 +9,7 @@ from html import escape
 
 from markupsafe import Markup
 
+from services.access_token_service import participant_link_token
 from services.mail_template_service import build_mail_context as build_platform_mail_context
 from services.mail_template_service import render_template_text
 from services.mail_training_context_service import build_training_mail_context
@@ -40,16 +41,21 @@ def resolve_mail_links(form, submission, *, definition=None, can_access_submissi
             # without registering the application's public blueprints.
             pass
     links['status_url'] = links['public_status_url']
-    if not can_access_submission or not getattr(submission, 'access_token', None):
+    if not can_access_submission:
+        return links
+    # SEC-021: a hashed token issued for this mail; the stored row holds no plaintext.
+    token = participant_link_token(submission, purpose='mail')
+    if not token:
         return links
     row = {key: getattr(submission, key, None) for key in
-           ('submission_id', 'form_slug', 'access_token', 'workflow_stage', 'workflow_step', 'document_states')}
+           ('submission_id', 'form_slug', 'workflow_stage', 'workflow_step', 'document_states')}
+    row['access_token'] = token
     if documents_to_sign_url_builder:
         action_url = documents_to_sign_url_builder(submission)
     elif has_request_context():
         try:
             action_url = url_for('documents.documents_to_sign', submission_id=submission.submission_id,
-                                 token=submission.access_token, _external=True)
+                                 token=token, _external=True)
         except BuildError:
             action_url = ''
     else:
@@ -73,7 +79,7 @@ def resolve_mail_links(form, submission, *, definition=None, can_access_submissi
             if files and view['substate'] not in {'generating', 'failed'} and has_request_context():
                 links['document_url'] = (url_for('documents.download_document_step', slug=submission.form_slug,
                     submission_id=submission.submission_id, step_id=step['id'], filename=files[0]['filename'],
-                    token=submission.access_token, _external=True) if len(files) == 1 else action_url)
+                    token=token, _external=True) if len(files) == 1 else action_url)
     elif getattr(submission, 'pdf_filename', None):
         if document_url_builder:
             links['document_url'] = document_url_builder(submission, submission.pdf_filename)
@@ -137,7 +143,7 @@ def build_mail_context(
             if not filename:
                 continue
             link = ""
-            if document_url_builder and can_access_submission and submission.access_token:
+            if document_url_builder and can_access_submission and participant_link_token(submission, purpose='mail'):
                 try:
                     link = str(document_url_builder(submission, filename) or "")
                 except Exception:

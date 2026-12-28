@@ -231,6 +231,7 @@ def test_explicit_additional_fields_require_a_separate_user_action_step():
             field("declaration_data", [{"step": "declaration", "visible": True,
                                         "editable": True, "required": True}]),
         ],
+        "documents": [{"id": "declaration", "kind": "generated_pdf", "workflow_step": "declaration"}],
     }
     flow = DeclarationFlowService()
     row = {"workflow_step": "more_information", "process_status": "ACCEPTED_WAITING_FOR_ADDITIONAL_FIELDS"}

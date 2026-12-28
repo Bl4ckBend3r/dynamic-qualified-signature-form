@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import logging
+import sys
 import re
 import time
 import uuid
@@ -406,6 +407,21 @@ class RuntimeLogBufferHandler(logging.Handler):
         return result
 
 
+class CurrentStderrHandler(logging.StreamHandler):
+    """Writes to the ``sys.stderr`` of the moment.
+
+    One handler serves every application created in the process, so it must not keep the
+    stream from its creation: whoever replaced ``sys.stderr`` then may have closed it since.
+    """
+
+    def __init__(self) -> None:
+        logging.Handler.__init__(self)
+
+    @property
+    def stream(self):
+        return sys.stderr
+
+
 def configure_logging(app: Flask) -> None:
     root = logging.getLogger()
     root.setLevel(str(app.config.get("LOG_LEVEL") or "INFO").upper())
@@ -415,7 +431,7 @@ def configure_logging(app: Flask) -> None:
     logging.getLogger("gunicorn.access").disabled = True
     handler = next((item for item in root.handlers if getattr(item, "_application_log_handler", False)), None)
     if handler is None:
-        handler = logging.StreamHandler()
+        handler = CurrentStderrHandler()
         handler._application_log_handler = True  # type: ignore[attr-defined]
         root.addHandler(handler)
     formatter: logging.Formatter
@@ -571,6 +587,8 @@ def _metrics_authorized() -> bool:
         if authorization.lower().startswith("bearer "):
             supplied = authorization[7:].strip()
         return hmac.compare_digest(supplied, configured_token)
+    if str(current_app.config.get("ENV") or "").strip().lower() == "production":
+        return False  # Behind a local reverse proxy every visitor looks like loopback (SEC-027).
     return request.remote_addr in {"127.0.0.1", "::1"}
 
 

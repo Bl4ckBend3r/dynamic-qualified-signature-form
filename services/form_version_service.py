@@ -910,6 +910,7 @@ class FormVersionService:
         data["_form_version_upgrade"] = marker
         data.pop("_form_version_reconciliation", None)
         submission.data_json = data
+        changed_documents = []  # nothing to compare for a case without a recorded version
         if not final and historical:
             _, changed_documents = self._reconcile_new_document_requirements(
                 db, submission, historical.definition_json or {}, latest.definition_json or {}, new_step,
@@ -1410,10 +1411,11 @@ class FormVersionService:
     def submission_data_errors(self, submission: FormSubmission, definition: Mapping, *, step: str | None = None,
                                db=None, values: Mapping | None = None, pending_files: set[str] | None = None) -> dict[str, str]:
         """Validate due fields with the existing availability and field validators."""
-        from form_loader import validate_submission
+        from form_loader import prune_inactive_values, validate_submission
 
         validation_definition = self.completion_form_definition(submission, definition, step=step)
         values = dict(values) if values is not None else self.submission_values(submission, validation_definition)
+        values = prune_inactive_values(validation_definition, values)
         errors = validate_submission({**validation_definition, "fields": [
             field for field in validation_definition["fields"] if field.get("type") != "file"
         ]}, values)

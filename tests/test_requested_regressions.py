@@ -127,9 +127,10 @@ def test_correction_acceptance_mail_is_configured_logged_and_idempotent(tmp_path
 def test_admin_submission_views_expose_filter_quick_actions_and_correspondence():
     listing = Path("templates/admin/submissions/list.html").read_text(encoding="utf-8")
     detail = Path("templates/admin/submissions/detail.html").read_text(encoding="utf-8")
-    for label in ("Telefon", "Etap workflow", "Zaakceptuj", "Odrzuć", "Wyślij do poprawy"):
+    for label in ("Telefon", "Etap workflow", "Decyzje"):
         assert label in listing
     assert "status_options" in listing
+    assert "Wyślij do poprawy" in detail
     assert "Korespondencja" in detail
     assert "Pokaż treść" in detail
 

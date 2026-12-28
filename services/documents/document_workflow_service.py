@@ -7,16 +7,30 @@ from uuid import uuid4
 import json
 import logging
 import time
-from services.signatures.detector import signature_verification_result
+from services.signature_review_service import (
+    ALREADY_PENDING_MESSAGE,
+    PENDING_MESSAGE,
+    PENDING_SIGNATURE_STATUS,
+    REJECTED_MESSAGE,
+    REVIEW_OUTCOME,
+    finish_verification,
+    has_pending_review,
+    pending_review,
+    review_of,
+)
 
 
 VERIFICATION_MESSAGES = {
     "SIGNATURE_PRESENT": "Wykryto podpis elektroniczny.",
-    "NO_SIGNATURE": "PDF nie zawiera podpisu elektronicznego. Podpisz dokument i wgraj go ponownie.",
-    "VERIFICATION_ERROR": "Nie udało się odczytać struktury podpisu PDF.",
+    "NO_SIGNATURE": "Nie wykryto podpisu elektronicznego. Podpisz dokument i wgraj go ponownie.",
+    "VERIFICATION_ERROR": "Nie udało się ustalić obecności podpisu. Sprawdź, czy plik PDF nie jest uszkodzony, i wgraj go ponownie.",
+    REVIEW_OUTCOME: PENDING_MESSAGE,
+    "SIGNATURE_REVIEW_REJECTED": REJECTED_MESSAGE,
 }
 
 from flask import current_app
+
+from services.signatures.detector import detection_message
 
 from services.upload_validation import validate_pdf_upload
 from services.workflow_state_service import DocumentState
@@ -35,6 +49,7 @@ DOCUMENT_SUBSTATES = {
     "upload": "Wgranie podpisanego dokumentu",
     "verifying": "Sprawdzanie obecności podpisu",
     "verification_failed": "Nie wykryto podpisu",
+    "signature_review": "Sprawdzanie dokumentu przez urząd",
     "verification_error": "Nie udało się odczytać PDF",
     "participant_signed": "Dokument podpisany przez uczestnika",
     "awaiting_office_signature": "Oczekiwanie na podpis urzędu",
@@ -58,13 +73,15 @@ def _signature_document_message(
     signature_valid: bool,
     signature_outcome: str,
     document_status: str,
+    verification=None,
 ) -> str:
     if signature_valid:
-        signature_message = "Wykryto podpis elektroniczny."
+        signature_message = detection_message(
+            "SIGNATURE_PRESENT", int((verification or {}).get("signature_count") or 1))
     else:
         detail = VERIFICATION_MESSAGES.get(
             signature_outcome,
-            "Nie udało się odczytać podpisu.",
+            detection_message("VERIFICATION_ERROR"),
         )
         signature_message = detail
 
@@ -194,6 +211,29 @@ def document_step_state(row, step_id):
     return deepcopy((document_states(row).get("workflow_documents") or {}).get(step_id) or {})
 
 
+def _legacy_primary_item(state):
+    """Translate a pre-group step state (``files``/``signatures``) to document fields.
+
+    Files used to be described only by ``files[].filename`` and
+    ``signatures[instance][role]``; without the translation a case started before the
+    change loses its download, signing and upload actions.
+    """
+    item = {key: deepcopy(value) for key, value in state.items() if key not in {"documents", "completed"}}
+    signatures = state.get("signatures") or {}
+    for source in state.get("files") or []:
+        key = str(source.get("training_key") or "")
+        roles = signatures.get(key or "document") or {}
+        target = item.setdefault("instances", {}).setdefault(key, {}) if key else item
+        for name, filename in (("generated_filename", source.get("filename")),
+                               ("uploaded_filename", roles.get("participant")),
+                               ("office_filename", roles.get("office"))):
+            if filename:
+                target.setdefault(name, filename)
+        if key and state.get("completed"):
+            target.setdefault("completed", True)
+    return item
+
+
 def document_item_state(
     row,
     step_id,
@@ -221,11 +261,10 @@ def document_item_state(
         primary_document_id
         and document_id == primary_document_id
     ):
-        return deepcopy({
-            key: value
-            for key, value in state.items()
-            if key != "documents"
-        })
+        item = _legacy_primary_item(state)
+        if "completed" in state:
+            item["completed"] = state["completed"]
+        return item
 
     return {}
 
@@ -239,12 +278,7 @@ def ensure_document_item_state(state, document_id, *, primary_document_id=""):
         return item
 
     if primary_document_id and document_id == primary_document_id:
-        legacy = {
-            key: deepcopy(value)
-            for key, value in state.items()
-            if key not in {"documents", "completed"}
-        }
-        item = legacy
+        item = _legacy_primary_item(state)
     else:
         item = {}
 
@@ -306,7 +340,7 @@ def document_step_status(row, step):
         item_substates = [str(item.get("substate") or "") for item in items]
         substate = next((candidate for candidate in (
             "verification_error", "verification_failed", "failed", "collect_data",
-            "generating", "awaiting_office_signature", "ready", "upload",
+            "signature_review", "generating", "awaiting_office_signature", "ready", "upload",
         ) if candidate in item_substates), "")
         if not substate:
             if all(item.get("completed") for item in items):
@@ -327,11 +361,12 @@ def document_step_status(row, step):
         )
     messages = {
         "collect_data": "Uzupełnij dane wymagane do przygotowania deklaracji.",
-        "verification_error": "Nie udało się obecnie zweryfikować podpisu. Spróbuj ponownie później.",
+        "verification_error": "Nie udało się ustalić obecności podpisu. Sprawdź plik PDF i wgraj go ponownie.",
         "generating": "Przygotowujemy dokument.", "ready": "Dokument jest gotowy do pobrania.",
         "awaiting_signature": "Podpisz pobrany dokument elektronicznie.",
-        "upload": "Wgraj dokument.", "verifying": "Weryfikujemy podpis dokumentu.",
-        "verification_failed": "Nie udało się potwierdzić prawidłowego podpisu. Wgraj dokument ponownie.",
+        "upload": "Wgraj dokument.", "verifying": "Sprawdzamy, czy dokument zawiera podpis.",
+        "verification_failed": "Dokument nie został przyjęty. Podpisz go i wgraj ponownie.",
+        "signature_review": PENDING_MESSAGE,
         "awaiting_office_signature": "Dokument oczekuje na podpis urzędu.",
         "participant_signed": "Dokument został podpisany przez uczestnika.",
         "office_signed": "Dokument został podpisany przez urząd.",
@@ -344,7 +379,7 @@ def document_step_status(row, step):
         "awaiting_signature": "Pobierz dokument, podpisz go elektronicznie i wgraj podpisany plik.",
         "upload": "Wgraj podpisany dokument.",
         "verifying": "Poczekaj na zakończenie odczytu podpisu PDF.",
-        "verification_failed": "Popraw podpis i wgraj dokument ponownie.",
+        "verification_failed": "Podpisz dokument i wgraj go ponownie.",
     }
     message = messages.get(substate, "Przygotowujemy dokument.")
     if substate in {"verification_failed", "verification_error"}:
@@ -853,7 +888,7 @@ class DocumentWorkflowService:
                 mime_type=mime_type,
                 signed=True,
                 status="signed",
-                signature_status=str(verification.get("validation_status") or "valid").lower(),
+                signature_status=str(verification.get("validation_status") or "present").lower(),
                 signature_validation_result=verification,
                 uploaded_by_source="office",
             )
@@ -1321,9 +1356,9 @@ class DocumentWorkflowService:
 
     def _verify_upload_signature(
         self, row, data, filename, storage_path,
-        signature_required, *, office_target=None,
+        signature_required, *, office_target=None, uploaded_file=None, source_check=None,
     ):
-        """Detect signatures and check storage integrity."""
+        """Check the signature, its document and storage integrity."""
         verification = {}
         outcome = "SIGNATURE_PRESENT"
         verification_message = "Dokument został przyjęty."
@@ -1349,7 +1384,15 @@ class DocumentWorkflowService:
                     )
                 )
 
-                signature_outcome = signature_verification_result(verification)
+                signature_outcome = finish_verification(
+                    verification,
+                    uploaded_file=uploaded_file,
+                    source_check=source_check
+                    if verification.get("storage_status") != "ERROR"
+                    and current_app.config.get("DOCUMENT_SOURCE_MATCH_REQUIRED", True) else None,
+                )
+                document_status = verification.get("document_validation_status", document_status)
+                document_reason_code = verification.get("document_reason_code", document_reason_code)
                 signature_valid = (signature_outcome == "SIGNATURE_PRESENT"
                                    and verification.get("storage_status", "VERIFIED") == "VERIFIED")
                 if verification.get("storage_status") == "ERROR":
@@ -1360,7 +1403,7 @@ class DocumentWorkflowService:
                 verification = dict(verification or {})
                 verification["reason_code"] = "VERIFIER_EXCEPTION"
 
-            verification["source_revision_match"] = None
+            verification.setdefault("source_revision_match", None)
 
             if office_target is not None:
                 verification["source_file_id"] = office_target.get("uploaded_file_id")
@@ -1398,14 +1441,49 @@ class DocumentWorkflowService:
 
             else:
                 outcome = "SIGNATURE_PRESENT"
-                verification["reason_code"] = "OK"
+                if verification.get("source_revision_match") is not False:
+                    verification["reason_code"] = "OK"
 
             verification_message = _signature_document_message(
                 signature_valid=signature_valid,
                 signature_outcome=signature_outcome,
                 document_status=document_status,
+                verification=verification,
             )
         return verification, outcome, verification_message
+
+    def _source_check(self, row, data, target, *, signer, document_id, step_id, instance):
+        """Compare the signed file with the one handed over for signing, if the system knows it."""
+        if signer == "office" and target.get("uploaded_filename"):
+            return lambda: self.documents.compare_office_signed_revision(
+                row, target["uploaded_filename"], data, document_id=document_id, step_id=step_id,
+                training_key=instance, source_file_id=target.get("uploaded_file_id"))
+        source = target.get("generated_filename")
+        if not source:
+            return None
+        return lambda: self.documents.compare_signed_revision(row, source, data, signed=False)
+
+    def reopen_after_signature_review(self, submission, definition, file, reason):
+        """Let the signer upload again after an officer refused the held file."""
+        step_id = file["workflow_step_at_upload"]
+        try:
+            row, step, _ = self._current(submission, definition, step_id)
+        except ValueError:
+            return  # The step is over; there is nothing to reopen.
+        token = self._claim(row, step)
+        try:
+            state = document_step_state(self.repository.get_by_id(row["submission_id"]), step_id)
+            item = ensure_document_item_state(
+                state, file["document_id"], primary_document_id=str(step.get("document_id") or ""))
+            target = (item.get("instances") or {}).get(file["training_key"]) if file["training_key"] else item
+            if target is None or target.get("substate") != "signature_review":
+                return
+            target.update(
+                substate="verification_failed", verification_result="SIGNATURE_REVIEW_REJECTED",
+                verification_message=f"{REJECTED_MESSAGE} Powód: {reason}")
+            self._save(row, step, state, token, "verification_failed", "SIGNATURE_REVIEW_REJECTED", "office")
+        finally:
+            self.repository.release_document_operation(row["submission_id"], token)
 
     def _upload_group(
         self,
@@ -1526,6 +1604,10 @@ class DocumentWorkflowService:
             if target.get("completed") or signer == "office" and (not office_source or target.get("office_filename")):
                 raise ValueError("Ten dokument został już przyjęty.")
             metadata = self.documents.submission_document_service.list_documents(row["submission_id"])
+            if review_of(uploaded_file) is None and has_pending_review(
+                metadata, document_id=document_id, training_key=instance, signer=signer,
+            ):
+                raise ValueError(ALREADY_PENDING_MESSAGE)
             data = uploaded_file.read()
             existing_signed = next((file for file in reversed(metadata)
                 if signer == "participant" and file.get("document_id") == document_id and file.get("workflow_step_at_upload") == step_id
@@ -1641,9 +1723,15 @@ class DocumentWorkflowService:
                 row, data, filename, storage_path,
                 requires_signature,
                 office_target=target if signer == "office" else None,
+                uploaded_file=uploaded_file,
+                source_check=self._source_check(
+                    row, data, target, signer=signer, document_id=document_id, step_id=step_id, instance=instance),
             )
             accepted = outcome == "SIGNATURE_PRESENT"
+            held = outcome == REVIEW_OUTCOME
             verification["result_code"] = outcome
+            if held:
+                verification["manual_review"] = pending_review("workflow")
             coordinated_training_upload = bool(
                 accepted
                 and signer == "participant"
@@ -1668,9 +1756,10 @@ class DocumentWorkflowService:
                     agreement_number=agreement_number, mime_type=mime_type,
                     signed=bool(accepted and requires_signature),
                     status="signed" if accepted and requires_signature else "uploaded" if accepted else "rejected",
-                    signature_status=str(verification.get("validation_status") or "not_required").lower(),
+                    signature_status=PENDING_SIGNATURE_STATUS if held else str(
+                        verification.get("validation_status") or "not_required").lower(),
                     signature_validation_result=verification, uploaded_by_source=signer,
-                    dispatch_notification=not coordinated_training_upload)
+                    dispatch_notification=not coordinated_training_upload and review_of(uploaded_file) is None)
             if not recorded:
                 try:
                     self.documents.document_storage_service.rollback_pdf_write(
@@ -1711,7 +1800,9 @@ class DocumentWorkflowService:
                 target["verification_result"] = outcome
                 target["verification_message"] = verification_message
                 target["substate"] = (
-                    "verification_error"
+                    "signature_review"
+                    if held
+                    else "verification_error"
                     if outcome == "VERIFICATION_ERROR"
                     else "verification_failed"
                 )
@@ -1721,11 +1812,12 @@ class DocumentWorkflowService:
                     state,
                     token,
                     target["substate"],
-                    "SIGNATURE_VERIFICATION_FAILED",
+                    "SIGNATURE_REVIEW_REQUIRED" if held else "SIGNATURE_VERIFICATION_FAILED",
                     signer,
                 )
                 return {
                     "is_valid": False,
+                    "pending_review": held,
                     "completed": False,
                     "result": outcome,
                     "message": verification_message,
@@ -1975,7 +2067,8 @@ class DocumentWorkflowService:
                                 target.get("generated_filename") or "")
                     office_source = target.get("uploaded_filename") or (
                         target.get("generated_filename") if not policy["upload_required"] else "")
-                    can_upload = (bool(policy["office_signature"] and office_source and not target.get("office_filename"))
+                    held = target.get("substate") == "signature_review"
+                    can_upload = not held and (bool(policy["office_signature"] and office_source and not target.get("office_filename"))
                                   if signer == "office" else bool(policy["upload_required"] and
                                       (not policy["generate"] or target.get("generated_filename")) and
                                       not target.get("completed") and not target.get("uploaded_filename")))
@@ -2011,6 +2104,7 @@ class DocumentWorkflowService:
                                   "signed": bool(target.get("office_filename")),
                                   "completed": bool(target.get("completed")),
                                   "status": "Gotowy" if target.get("completed") else
+                                      "Dokument sprawdza urząd" if held else
                                       "Oczekuje na podpis urzędu" if target.get("uploaded_filename") and policy["office_signature"] else
                                       "Oczekuje na podpis" if filename else "Brak dokumentu",
                                   "accept": ".pdf,application/pdf"})
@@ -2027,7 +2121,8 @@ class DocumentWorkflowService:
                 item.get("office_filename") or item.get("uploaded_filename") or item.get("generated_filename") or "")
             office_source = item.get("uploaded_filename") or (
                 item.get("generated_filename") if not policy["upload_required"] else "")
-            can_upload = (bool(policy["office_signature"] and office_source and not item.get("office_filename"))
+            held = item.get("substate") == "signature_review"
+            can_upload = not held and (bool(policy["office_signature"] and office_source and not item.get("office_filename"))
                           if signer == "office" else bool(policy["upload_required"] and
                               (not policy["generate"] or item.get("generated_filename")) and
                               not item.get("completed") and not item.get("uploaded_filename")))
@@ -2058,6 +2153,8 @@ class DocumentWorkflowService:
                                 if needs_data
                                 else "Gotowy"
                                 if item.get("completed")
+                                else "Dokument sprawdza urząd"
+                                if held
                                 else "Oczekuje na podpis urzędu"
                                 if item.get("uploaded_filename") and policy["office_signature"]
                                 else "Oczekuje na podpis"
@@ -2127,6 +2224,11 @@ class DocumentWorkflowService:
         files = self.version_gap_files(row, definition, document_id, training_key)
         if any(file.get("status") in {"signed", "uploaded"} for file in files):
             raise ValueError("Dokument został już przyjęty.")
+        if review_of(uploaded_file) is None and has_pending_review(
+            self.documents.submission_document_service.list_documents(row["submission_id"]),
+            document_id=document_id, training_key=training_key,
+        ):
+            raise ValueError(ALREADY_PENDING_MESSAGE)
         signature_required = bool(document.get("signature_required", True))
         if document.get("kind") == "generated_pdf" and not signature_required:
             raise ValueError("Ten dokument kończy się po wygenerowaniu.")
@@ -2147,9 +2249,14 @@ class DocumentWorkflowService:
         filename = pdf_write.filename
         storage_path = pdf_write.storage_path
         verification, outcome, verification_message = self._verify_upload_signature(
-            row, data, filename, storage_path, signature_required,
+            row, data, filename, storage_path, signature_required, uploaded_file=uploaded_file,
+            source_check=(lambda: self.documents.compare_signed_revision(
+                row, generated["filename"], data, signed=False)) if generated else None,
         )
         accepted = outcome == "SIGNATURE_PRESENT"
+        held = outcome == REVIEW_OUTCOME
+        if held:
+            verification["manual_review"] = pending_review("version_gap")
         if generated:
             revision_meta = generated.get("signature_validation_result") or {}
             verification.update({key: revision_meta[key] for key in
@@ -2164,8 +2271,10 @@ class DocumentWorkflowService:
             training_key=training_key,
             signed=bool(signature_required and accepted),
             status="signed" if signature_required and accepted else "uploaded" if accepted else "rejected",
-            signature_status=str(verification.get("validation_status") or "not_required").lower(),
-            signature_validation_result=verification, uploaded_by_source="participant")
+            signature_status=PENDING_SIGNATURE_STATUS if held else str(
+                verification.get("validation_status") or "not_required").lower(),
+            signature_validation_result=verification, uploaded_by_source="participant",
+            dispatch_notification=review_of(uploaded_file) is None)
         if not recorded:
             try:
                 self.documents.document_storage_service.rollback_pdf_write(
@@ -2183,6 +2292,7 @@ class DocumentWorkflowService:
             self._refresh_version_gap(submission)
         return {
             "is_valid": accepted,
+            "pending_review": held,
             "result": outcome,
             "message": verification_message,
         }

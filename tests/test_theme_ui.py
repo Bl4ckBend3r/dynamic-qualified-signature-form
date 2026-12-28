@@ -1,12 +1,14 @@
 from pathlib import Path
 import re
+from source_helpers import read_css
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def _read(relative_path: str) -> str:
-    return (ROOT / relative_path).read_text(encoding="utf-8")
+    path = ROOT / relative_path
+    return read_css(path) if path.suffix == ".css" else path.read_text(encoding="utf-8")
 
 
 def _relative_luminance(hex_color: str) -> float:
@@ -40,8 +42,9 @@ def test_public_and_admin_headers_have_accessible_theme_toggle():
         template = _read(template_path)
         assert "data-theme-toggle" in template
         assert 'aria-label="Włącz ciemny motyw"' in template
-        assert "data-theme-icon" in template
-        assert "data-theme-label" in template
+        toggle = template.split("data-theme-toggle", 1)[1].split("</button>", 1)[0]
+        assert 'aria-pressed="false"' in toggle
+        assert 'class="theme-toggle__track" aria-hidden="true"' in toggle
 
 
 def test_theme_module_uses_only_requested_storage_key_and_safe_fallback():
@@ -88,8 +91,9 @@ def test_theme_tokens_cover_public_admin_and_specialist_styles():
     }
     assert required_tokens.issubset(set(re.findall(r"(--color-[\w-]+)\s*:", style)))
     assert '[data-theme="dark"]' in style
-    assert "min-width: 44px" in style
-    assert "min-height: 44px" in style
+    toggle = style.split(".theme-toggle {", 1)[1].split("}", 1)[0]
+    assert "min-width: 44px" in toggle
+    assert "min-height: 44px" in toggle
     for color in ("#3674b5", "#578fca", "#a1e3f9", "#d1f8ef"):
         assert color in style.lower()
     assert "--color-header-bg: #578fca;" in style.lower()

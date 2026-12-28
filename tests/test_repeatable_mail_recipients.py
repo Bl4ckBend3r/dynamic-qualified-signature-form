@@ -1,5 +1,6 @@
 from copy import deepcopy
 import json
+import re
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -11,6 +12,10 @@ from models import EmailLog, Form, FormSubmission, FormVersion, MailTemplate, Re
 from services.admin_form_service import _workflow_email_notifications
 from services.mail_recipient_service import MailRecipientResolver
 from test_admin_panel import admin_app, create_form
+
+
+def mail_tokens(text):
+    return set(re.findall(r'token=([\w-]+)', text))
 
 
 @pytest.fixture
@@ -86,7 +91,12 @@ def test_a_broadcast_sends_one_message_per_record(record_mail_env, event):
 
 def test_b_personal_context_and_action_authorization(record_mail_env):
     env = record_mail_env
-    env.dispatch(extra_context={'data_json': {'leak': 'other-person'}, 'document_url': 'secret-link', 'participant': env.people[2]}, attachments=[{'filename': 'whole-submission.pdf'}])
+    refused = env.dispatch(attachments=[{'filename': 'whole-submission.pdf'}])
+    assert refused.status == 'failed' and env.calls == []
+    env.dispatch(extra_context={'data_json': {'leak': 'other-person'}, 'document_url': 'secret-link', 'participant': env.people[2]})
+    assert len(env.calls) == 3
+    public_id = env.contexts[0]['submission_id']
+    verify = env.services.access_token_service.verify_required_token
     for index, (call, context) in enumerate(zip(env.calls, env.contexts)):
         person = env.people[index]
         assert context['participant']['record_uuid'] == person['record_uuid']
@@ -96,7 +106,12 @@ def test_b_personal_context_and_action_authorization(record_mail_env):
         for other in env.people:
             if other is not person:
                 assert other['record_uuid'] not in call['html_body'] and other['contact'] not in call['text_body']
-        assert ('secret-submission-wide-token' in call['html_body']) is (index == 0)
+        # SEC-021: only the applicant gets a credential: a new token bound to this submission.
+        assert 'secret-submission-wide-token' not in call['html_body']
+        assert len(mail_tokens(call['html_body'])) == (1 if index == 0 else 0)
+        for token in mail_tokens(call['html_body']):
+            assert verify(public_id, token) and not verify('another-submission', token)
+            assert all(token not in log.html_body + log.text_body for log in env.logs())
         assert context['status_url'] == context['public_status_url']
         assert 'token=' not in context['status_url']
         if index:
@@ -120,7 +135,7 @@ def test_record_mail_keeps_submission_details_visibility_in_frozen_template(reco
 
 
 @pytest.mark.parametrize('substate,credential', [('ready', True), ('upload', True),
-    ('awaiting_office_signature', True), ('ready', False)])
+    ('awaiting_office_signature', True), ('ready', False)])  # False: no plaintext column, still a hashed token
 def test_composite_mail_links_and_preview_use_recipient_context(record_mail_env, substate, credential, caplog):
     from services.mail_template_service import render_platform_mail_text, render_template_text
     env = record_mail_env
@@ -144,7 +159,7 @@ def test_composite_mail_links_and_preview_use_recipient_context(record_mail_env,
     assert env.dispatch().sent
     assert len(env.calls) == 3
     for index, (call, context) in enumerate(zip(env.calls, env.contexts)):
-        allowed = index == 0 and credential
+        allowed = index == 0
         assert context['imie'] == env.people[index]['given']
         assert bool(context['document_url']) == allowed
         assert bool(context['podpisz_url']) == (allowed and substate != 'awaiting_office_signature')

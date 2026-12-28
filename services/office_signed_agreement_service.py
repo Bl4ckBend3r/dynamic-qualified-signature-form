@@ -9,7 +9,16 @@ from collections import Counter
 from models import SubmissionDecision, SubmissionFile, SubmissionTraining, SubmissionWorkflowEvent
 from services.nextcloud_storage import NextcloudStorageError
 from services.process_service import ProcessStatus
-from services.signatures.detector import signature_verification_result, verify_signed_pdf_bytes
+from services.documents.pdf_revision_service import compare_pdf_revision
+from services.signature_review_service import (
+    PENDING_SIGNATURE_STATUS,
+    REVIEW_OUTCOME,
+    ReviewedSignatureUpload,
+    finish_verification,
+    is_pending,
+    pending_review,
+)
+from services.signatures.detector import detect_pdf_signature, detection_message
 
 
 SIGNED_BY_BENEFICIARY_TYPES = {"signed_agreement", "signed_training_agreement"}
@@ -47,15 +56,18 @@ class OfficeSignedAgreementResult:
     missing_filenames: tuple[str, ...] = ()
     already_confirmed: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
+    # Files stored for a manual signature check; the caller has to commit them.
+    held_filenames: tuple[str, ...] = ()
     training_ids: tuple[str, ...] = ()
 
 
 class OfficeSignedAgreementService:
     """Registers exact, per-training office-signed files already placed in Nextcloud."""
 
-    def __init__(self, storage, verifier=verify_signed_pdf_bytes) -> None:
+    def __init__(self, storage, verifier=detect_pdf_signature, *, source_match_required: bool = False) -> None:
         self._storage = storage
         self._verifier = verifier
+        self._source_match_required = source_match_required
 
     @property
     def storage(self):
@@ -105,6 +117,7 @@ class OfficeSignedAgreementService:
         missing: list[str] = []
         already: list[str] = []
         errors: list[str] = []
+        held: list[str] = []
         changed_ids: list[str] = []
         changed_keys: list[str] = []
         conflicts = {filename for filename, count in Counter(expected).items() if count > 1}
@@ -159,18 +172,48 @@ class OfficeSignedAgreementService:
             if not final_bytes.startswith(b"%PDF-"):
                 errors.append(f"{filename}: plik nie jest dokumentem PDF")
                 continue
+            checksum = sha256(final_bytes).hexdigest()
+            reviewed = self._reviewed_file(db, submission, key, checksum)
+            if reviewed is not None and is_pending(reviewed):
+                errors.append(f"{filename}: dokument czeka na sprawdzenie w szczegółach zgłoszenia")
+                continue
+            review = (reviewed.signature_validation_result or {}).get("manual_review") if reviewed is not None else None
+            if review and review.get("status") == "rejected":
+                errors.append(f"{filename}: ten plik został odrzucony; umieść w folderze poprawny plik")
+                continue
             try:
                 verification = dict(self._verifier(final_bytes))
-                outcome = signature_verification_result(verification)
+                outcome = finish_verification(
+                    verification,
+                    uploaded_file=ReviewedSignatureUpload(final_bytes, filename, review) if review else None,
+                    source_check=(lambda source=source: self._compare_source(source, final_bytes))
+                    if self._source_match_required else None,
+                )
             except Exception:
                 verification = {}
                 outcome = "VERIFICATION_ERROR"
-            if outcome != "SIGNATURE_PRESENT":
-                errors.append(f"{filename}: nie wykryto podpisu PDF ({outcome})")
+            if outcome not in {"SIGNATURE_PRESENT", REVIEW_OUTCOME}:
+                errors.append(f"{filename}: {detection_message(outcome)}")
                 continue
+            verification.setdefault("source_revision_match", None)
             verification.update(result=outcome, result_code=outcome,
                                 assignment_status="EXACT_FILENAME_MATCH",
-                                source_file_id=source.id, source_revision_match=None)
+                                source_file_id=source.id)
+            if outcome == REVIEW_OUTCOME:
+                verification["manual_review"] = pending_review("office_folder")
+                db.add(SubmissionFile(
+                    submission_id=submission.id, public_submission_id=submission.submission_id,
+                    form_slug=submission.form_slug, document_id="training_agreement",
+                    document_type=OFFICE_FINAL_TYPE, file_role="final_signed_agreement",
+                    storage_provider="nextcloud", filename=filename, original_filename=filename,
+                    storage_path=path, mime_type="application/pdf", size_bytes=len(final_bytes),
+                    checksum_sha256=checksum, signed=False, status="rejected",
+                    signature_status=PENDING_SIGNATURE_STATUS, signature_validation_result=verification,
+                    training_key=key, uploaded_by_source="office",
+                ))
+                held.append(filename)
+                errors.append(f"{filename}: plik różni się od umowy uczestnika; sprawdź go w szczegółach zgłoszenia")
+                continue
             db.add(SubmissionFile(
                 submission_id=submission.id,
                 public_submission_id=submission.submission_id,
@@ -184,10 +227,10 @@ class OfficeSignedAgreementService:
                 storage_path=path,
                 mime_type="application/pdf",
                 size_bytes=len(final_bytes),
-                checksum_sha256=sha256(final_bytes).hexdigest(),
+                checksum_sha256=checksum,
                 signed=True,
                 status="signed",
-                signature_status="present",
+                signature_status=str(verification.get("validation_status") or "present").lower(),
                 signature_validation_result=verification,
                 training_key=key,
                 signed_at=now,
@@ -256,7 +299,7 @@ class OfficeSignedAgreementService:
             final_status=(submission.process_status if found else ""),
             checked_count=len(pairs), found_count=len(found),
             missing_filenames=tuple(missing), already_confirmed=tuple(already),
-            errors=tuple(errors), training_ids=tuple(changed_keys),
+            errors=tuple(errors), held_filenames=tuple(held), training_ids=tuple(changed_keys),
         )
 
     def _eligible_trainings(self, db, submission, *, training_key: str | None = None) -> list[SubmissionTraining]:
@@ -287,6 +330,27 @@ class OfficeSignedAgreementService:
             SubmissionFile.training_key.in_(keys),
         ).order_by(SubmissionFile.id.desc()).first()
         return item
+
+    @staticmethod
+    def _reviewed_file(db, submission, training_key: str, checksum: str) -> SubmissionFile | None:
+        """The same bytes held earlier for a manual signature check."""
+        files = db.query(SubmissionFile).filter(
+            SubmissionFile.submission_id == submission.id,
+            SubmissionFile.document_type == OFFICE_FINAL_TYPE,
+            SubmissionFile.training_key == training_key,
+            SubmissionFile.checksum_sha256 == checksum,
+        ).order_by(SubmissionFile.id.desc())
+        return next((file for file in files if (file.signature_validation_result or {}).get("manual_review")), None)
+
+    def _compare_source(self, source: SubmissionFile, final_bytes: bytes) -> tuple:
+        try:
+            content = self.storage.read_bytes(source.storage_path)
+        except Exception:
+            return False, "ERROR", "DOCUMENT_READ_ERROR", ""
+        if source.checksum_sha256 and sha256(content).hexdigest() != source.checksum_sha256:
+            return False, "ERROR", "DOCUMENT_SOURCE_HASH_MISMATCH", ""
+        matches, reason, method = compare_pdf_revision(content, final_bytes)
+        return matches, "VALID" if matches else "INVALID", reason, method
 
     @classmethod
     def _beneficiary_filename(cls, db, submission, training: SubmissionTraining) -> str:

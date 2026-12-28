@@ -17,6 +17,7 @@ from werkzeug.datastructures import FileStorage
 from sqlalchemy import Column, Integer, JSON, MetaData, String, Table, Text, create_engine, func, inspect, select
 from sqlalchemy.orm import sessionmaker
 
+from app import register_template_filters
 from models import Base, Form, FormField, FormSubmission, FormVersion, MailFooter, SubmissionDecision, SubmissionFile, SubmissionTraining, SubmissionWorkflowEvent
 from routes import documents as document_routes
 from routes import public_forms
@@ -414,10 +415,11 @@ def test_new_required_document_reconciles_current_or_completed_step(tmp_path, cu
                 form_slug=form.slug, previous_step="paper", new_step="review", source="test"))
         assert service.upgrade_submission(db, submission, new)
         marker = submission.data_json["_form_version_upgrade"]
-        assert submission.workflow_step == submission.workflow_stage == current_step
-        assert submission.process_status == "WAITING_FOR_OFFICER_DECISION"
-        assert submission.document_states["workflow_documents"]["paper"]["completed"]
-        assert marker["missing_documents"] == []
+        # The new required document reopens its own step, also when the case had passed it.
+        assert submission.workflow_step == submission.workflow_stage == "paper"
+        assert submission.process_status == "DECLARATION_WAITING_FOR_SIGNATURE"
+        assert marker["previous_step"] == current_step
+        assert [item["document_id"] for item in marker["changed_documents"]] == ["employment_certificate"]
 
 
 @pytest.mark.parametrize("remove_old", [False, True])
@@ -471,14 +473,17 @@ def test_participant_document_version_reconcile_preserves_signed_history(tmp_pat
         assert FormVersionService().upgrade_submission(db, submission, latest)
         # Expected: only a new required document rewinds the active workflow;
         # the historical signed file and answers are preserved in both cases.
-        assert submission.workflow_step == "review"
-        assert submission.process_status == "WAITING_FOR_OFFICER_DECISION"
+        assert submission.workflow_step == ("review" if remove_old else "paper")
+        assert submission.process_status == (
+            "WAITING_FOR_OFFICER_DECISION" if remove_old else "WAITING_FOR_USER_ACTION")
         assert submission.data_json["participant_note"] == "zachowaj"
         assert historical.status == "signed" and historical.signed
-        assert submission.document_states["workflow_documents"]["paper"]["completed"]
+        paper = submission.document_states["workflow_documents"]["paper"]
+        assert bool(paper.get("completed")) is remove_old
+        assert paper["documents"]["old_statement"]["uploaded_filename"] == "old.pdf"
 
 
-def test_publish_updates_final_submission_and_preserves_unmapped_step(tmp_path):
+def test_upgrade_keeps_unmapped_active_case_on_its_version_and_updates_final_one(tmp_path):
     _url, Session = _database(tmp_path)
     service = FormVersionService()
     with Session.begin() as db:
@@ -499,12 +504,14 @@ def test_publish_updates_final_submission_and_preserves_unmapped_step(tmp_path):
         draft.status = FORM_VERSION_PUBLISHED
         service.upgrade_submission(db, active, draft)
         service.upgrade_submission(db, final, draft)
-        assert active.form_version_id == draft.id
+        # docs/agent/WORKFLOW.md: a removed step needs an explicit workflow.step_migration.
+        assert active.form_version_id == old.id
         assert active.workflow_step == "submission"
+        assert active.data_json["_form_version_reconciliation"]
+        assert service.resolve_for_submission(db, active).id == old.id
         assert final.form_version_id == draft.id
-        assert service.resolve_for_submission(db, active).id == draft.id
-        from services.workflow_service import current_workflow_step
-        assert current_workflow_step(active, changed) == "review"
+        assert service.upgrade_submission(db, active, draft, target_step="review")
+        assert active.form_version_id == draft.id and active.workflow_step == "review"
 
 
 def test_publish_preserves_signed_file_and_supersedes_unsigned_when_template_changes(tmp_path):
@@ -611,7 +618,8 @@ def test_explicit_migration_syncs_corrections_and_final_cases_without_changing_h
         db.add_all([file, decision])
         draft = service.clone_to_draft(db, form, old, actor_id=None)
         changed = deepcopy(draft.definition_json)
-        changed["workflow"] = {"initial_step": "review", "steps": [{"id": "review", "status": "WAITING_FOR_OFFICER_DECISION"}]}
+        changed["workflow"] = {"initial_step": "review", "steps": [{"id": "review", "status": "WAITING_FOR_OFFICER_DECISION"}],
+            "step_migration": {"returned_for_correction": "review", "old-step": "review"}}
         changed["fields"][0]["availability"] = [{"step": "review", "visible": True,
             "editable": True, "required": True}]
         service.update_definition(draft, changed)
@@ -629,7 +637,7 @@ def test_explicit_migration_syncs_corrections_and_final_cases_without_changing_h
         rows = [db.get(FormSubmission, pk) for pk in ids]
         assert [row.form_version_id for row in rows] == [draft.id] * 3
         assert [row.process_status for row in rows] == ["RETURNED_FOR_CORRECTION", "WAITING_FOR_CORRECTION", "COMPLETED"]
-        assert [row.workflow_step for row in rows] == ["returned_for_correction", "old-step", "old-step"]
+        assert [row.workflow_step for row in rows] == ["review", "review", "old-step"]
         assert rows[0].data_json["_correction_history"][0]["reason"] == "Popraw dane"
         assert db.get(SubmissionFile, file.id).status == "signed"
         assert db.get(SubmissionDecision, decision.id).decision == "return"
@@ -644,7 +652,7 @@ def test_deferred_publication_synchronizes_multiple_short_batches(tmp_path):
         old = service.create_initial_version(db, form, actor_id=None, status=FORM_VERSION_PUBLISHED)
         old_id = old.id
         db.add_all(FormSubmission(submission_id=f"batch-{index}", form_slug=form.slug,
-            form_version_id=old_id, data_json={"email": f"{index}@example.org"},
+            form_version_id=old_id, data_json={"email": f"{index}@example.org"}, workflow_step="submission",
             process_status="COMPLETED" if index % 2 else "RETURNED_FOR_CORRECTION")
             for index in range(205))
         draft = service.clone_to_draft(db, form, old, actor_id=None)
@@ -673,9 +681,9 @@ def test_sync_handles_missing_version_legacy_state_and_invalid_foreign_version(t
         other = _form_with_field(db, slug="unrelated-form")
         unrelated = service.create_initial_version(db, other, actor_id=None, status=FORM_VERSION_PUBLISHED)
         db.add_all([
-            FormSubmission(submission_id="missing-version", form_slug=form.slug, form_version_id=None,
+            FormSubmission(submission_id="missing-version", form_slug=form.slug, form_version_id=None, workflow_step="submission",
                 data_json={"email": "a@example.org"}, document_states={"legacy_declaration": {"signed": True}}),
-            FormSubmission(submission_id="archived-version", form_slug=form.slug, form_version_id=old.id,
+            FormSubmission(submission_id="archived-version", form_slug=form.slug, form_version_id=old.id, workflow_step="submission",
                 data_json={"email": "b@example.org"}, document_states={"legacy_declaration": {"signed": True}}),
             FormSubmission(submission_id="foreign-version", form_slug=form.slug, form_version_id=unrelated.id,
                 data_json={"email": "c@example.org"}),
@@ -1026,9 +1034,7 @@ def test_participant_can_complete_upgrade_with_token_and_csrf(tmp_path, monkeypa
 
     app = Flask(__name__, template_folder=str(public_forms.Path(__file__).resolve().parents[1] / "templates"))
     app.config.update(DATABASE_URL="sqlite:///test", SECRET_KEY="secret", TESTING=True)
-    app.jinja_env.filters["trusted_html"] = lambda value: value
-    app.jinja_env.filters["option_value"] = lambda value: value.get("value", "") if isinstance(value, dict) else value
-    app.jinja_env.filters["option_label"] = lambda value: value.get("label", "") if isinstance(value, dict) else value
+    register_template_filters(app)  # The setup of the real application, CSP nonce included.
     @app.context_processor
     def _layout_context():
         return {"app_name": "Test", "app_base_path": "", "site_footer": SimpleNamespace(
@@ -1385,12 +1391,7 @@ def test_submission_relationship_points_to_exact_version(tmp_path):
 def _public_app(monkeypatch, Session, calls):
     app = Flask(__name__, template_folder=str(public_forms.Path(__file__).resolve().parents[1] / "templates"))
     app.config.update(TESTING=True, SECRET_KEY="test-secret", DATABASE_URL="sqlite:///test", WTF_CSRF_ENABLED=False)
-    app.jinja_env.filters["trusted_html"] = lambda value: value
-    from markupsafe import Markup
-    from services.instruction_html_service import sanitize_form_static_text_html
-    app.jinja_env.filters["form_static_text_html"] = lambda value: Markup(sanitize_form_static_text_html(value))
-    app.jinja_env.filters["option_value"] = lambda value: value.get("value", "") if isinstance(value, dict) else value
-    app.jinja_env.filters["option_label"] = lambda value: value.get("label", "") if isinstance(value, dict) else value
+    register_template_filters(app)  # The setup of the real application, CSP nonce included.
 
     class SubmissionServiceStub:
         def submit_form(self, slug, definition, payload, *, form_version_id=None):
@@ -1704,9 +1705,12 @@ def test_publication_generates_new_declaration_revision_without_touching_signed_
             assert db.scalar(select(func.count(SubmissionWorkflowEvent.id)).where(
                 SubmissionWorkflowEvent.submission_id == submission_pk,
                 SubmissionWorkflowEvent.source == "document_revision_generation")) == 1
-        generated_file = files[-1]
+            # A finished case gets the new revision, but is never reopened for a signature.
+            assert submission.data_json["_form_version_upgrade"]["missing_documents"] == []
+            generated_file = db.execute(select(SubmissionFile).where(
+                SubmissionFile.submission_id == waiting_pk)).scalar_one()
         monkeypatch.setattr(services.document_signing_service, "verify_stored_pdf", lambda *args, **kwargs: {
-            "is_signed": True, "cryptographically_valid": True, "integrity_ok": True,
+            "result": "SIGNATURE_PRESENT", "is_signed": True, "cryptographically_valid": True, "integrity_ok": True,
             "validation_status": "VALID", "signature_count": 1,
             "is_allowed_signature": True, "signature_type": "mszafir",
         })
@@ -1715,13 +1719,13 @@ def test_publication_generates_new_declaration_revision_without_touching_signed_
         original_pdf = services.storage.read_bytes(generated_file.storage_path)
         uploaded = FileStorage(stream=BytesIO(original_pdf + b"\n% signed revision"),
                                filename="signed-revision.pdf", content_type="application/pdf")
-        with admin_app.test_request_context("/version-documents/revision-declaration/revision-case/declaration/upload"):
+        with admin_app.test_request_context("/version-documents/revision-declaration/revision-waiting/declaration/upload"):
             result = document_service.document_workflow.upload_version_gap(
-                services.submission_repository.get_by_id("revision-case"), new_definition,
+                services.submission_repository.get_by_id("revision-waiting"), new_definition,
                 "declaration", uploaded)
         assert result["is_valid"]
         with session_factory() as db:
-            refreshed = db.get(FormSubmission, submission_pk)
+            refreshed = db.get(FormSubmission, waiting_pk)
             assert refreshed.data_json["_form_version_upgrade"]["missing_documents"] == []
             assert refreshed.document_states["version_revisions"]["declaration"]["signature_status"] == "signed"
             assert db.get(SubmissionFile, signed_id).status == "signed"
@@ -1759,7 +1763,7 @@ def test_publication_generates_current_contract_for_each_training(admin_app, mon
             db.add_all([old, latest]); db.flush()
             submission = FormSubmission(submission_id=f"revision-{document_id}-case", form_slug=form.slug,
                 form_version_id=old.id, data_json={"email": "participant@example.org"},
-                email="participant@example.org", process_status="COMPLETED", workflow_step="done",
+                email="participant@example.org", process_status="WAITING_FOR_OFFICER_DECISION", workflow_step="submission",
                 selected_trainings=json.dumps([{"id": "one", "name": "Course One", "price": "100"},
                                                {"id": "two", "name": "Course Two", "price": "200"}]))
             db.add(submission); db.flush()
@@ -1781,11 +1785,11 @@ def test_publication_generates_current_contract_for_each_training(admin_app, mon
             assert {file.training_key for file in files[1:]} == {"one", "two"}
             assert len({file.agreement_number for file in files[1:]}) == 2
             assert all(file.signature_validation_result["form_version_id"] == version_id for file in files[1:])
-            assert db.get(FormSubmission, submission_pk).process_status == "COMPLETED"
+            assert db.get(FormSubmission, submission_pk).process_status == "WAITING_FOR_OFFICER_DECISION"
             missing = db.get(FormSubmission, submission_pk).data_json["_form_version_upgrade"]["missing_documents"]
             assert {item["training_key"] for item in missing} == {"one", "two"}
         monkeypatch.setattr(services.document_signing_service, "verify_stored_pdf", lambda *args, **kwargs: {
-            "is_signed": True, "cryptographically_valid": True, "integrity_ok": True,
+            "result": "SIGNATURE_PRESENT", "is_signed": True, "cryptographically_valid": True, "integrity_ok": True,
             "validation_status": "VALID", "signature_count": 1,
             "is_allowed_signature": True, "signature_type": "mszafir",
         })
@@ -1803,7 +1807,7 @@ def test_publication_generates_current_contract_for_each_training(admin_app, mon
             submission = db.get(FormSubmission, submission_pk)
             assert [item["training_key"] for item in submission.data_json["_form_version_upgrade"]["missing_documents"]] == ["two"]
             assert submission.document_states["version_revisions"][document_id].get("signature_status") != "signed"
-            assert submission.process_status == "COMPLETED"
+            assert submission.process_status == "WAITING_FOR_OFFICER_DECISION"
     assert templates == ["<p>New contract</p>"] * 2
 
 

@@ -13,6 +13,8 @@ from form_loader import load_form_definition
 from models import Form, FormSubmission, FormVersion, RepeatableGroupItemDecision, SubmissionDecision, SubmissionFile, SubmissionWorkflowEvent
 from services.decision_definition_service import DecisionDefinitionError
 from test_admin_panel import admin_app, admin_client, create_form, create_user, login
+from test_pdf_revision_service import _agreement
+from test_signature_verifier import certificate_chain_signed_pdf_factory, signed_pdf_factory
 
 
 def make_submission(app, definition, *, step=None):
@@ -221,16 +223,23 @@ def conditional_fixture(app, *, field_type="text", value=""):
     return form_id, pk, public_id
 
 
-@pytest.mark.parametrize("trusted,szafir,label", [(True, False, "Profil Zaufany"),
-    (False, True, "Szafir / KIR"), (False, False, "Inny lub nierozpoznany")])
-def test_result_signature_labels(admin_app, trusted, szafir, label):
+@pytest.mark.parametrize("outcome,count,label", [
+    ("SIGNATURE_PRESENT", 1, "Wykryto podpis elektroniczny."),
+    ("SIGNATURE_PRESENT", 2, "Wykryto podpisy elektroniczne."),
+    ("NO_SIGNATURE", 0, "Nie wykryto podpisu elektronicznego."),
+    ("", 0, "Nie udało się ustalić obecności podpisu."),
+])
+def test_result_signature_labels(admin_app, outcome, count, label):
     from flask import render_template
     with admin_app.test_request_context():
         html = render_template("result.html", result={"submission_id": "preview",
             "signature": {"mode": "optional"}, "verification": {
-                "is_trusted_profile_signature": trusted, "is_szafir_signature": szafir}})
-    section = html.split("Rodzaj podpisu</span>", 1)[1].split("</div>", 1)[0]
+                "result": outcome, "signature_count": count, "reason": "Podpis kwalifikowany jest ważny"}})
+    section = html.split("Rozpoznanie podpisu</h3>", 1)[1].split("</div>\n    </div>", 1)[0]
     assert label in section
+    # Only presence is reported, also when an older record claims more.
+    assert "jest ważny" not in html
+    assert "nie weryfikuje ich ważności ani kwalifikowanego charakteru" in section
 
 
 def post_conditional(client, form_id, pk, **overrides):
@@ -535,7 +544,9 @@ def test_submission_enters_versioned_decision_before_declaration(admin_app):
         submission = db.get(FormSubmission, persisted["id"])
         events = db.scalars(select(SubmissionWorkflowEvent).where(
             SubmissionWorkflowEvent.submission_id == submission.id).order_by(SubmissionWorkflowEvent.id)).all()
-        assert [(event.previous_step, event.new_step) for event in events] == [("application_sent", "human_gate")]
+        # Creating the submission is audited as the first event.
+        assert [(event.previous_step, event.new_step) for event in events] == [
+            ("", "application_sent"), ("application_sent", "human_gate")]
         view = build_admin_workflow_view(submission, form_config=definition, events=[
             {"previous_step": event.previous_step, "new_step": event.new_step} for event in events
         ])
@@ -580,7 +591,7 @@ def test_skip_diagnostic_does_not_repair_record_with_later_document(admin_app):
         submission = db.scalar(select(FormSubmission).where(FormSubmission.submission_id == public_id))
         event = db.scalar(select(SubmissionWorkflowEvent).where(
             SubmissionWorkflowEvent.submission_id == submission.id,
-        ))
+        ).order_by(SubmissionWorkflowEvent.id.desc()).limit(1))
         event.new_step = "document"
         event.new_status = "DECLARATION_READY"
         event.source = "legacy_shortcut"
@@ -679,11 +690,12 @@ def test_declaration_step_hides_officer_decisions_even_with_stale_stage(admin_ap
 
 @pytest.mark.parametrize("stale_stage", [False, True])
 @pytest.mark.parametrize("legacy_signature", [False, True])
-def test_participant_can_fill_declaration_from_versioned_step(admin_app, admin_client, monkeypatch, stale_stage, legacy_signature):
+def test_participant_can_fill_declaration_from_versioned_step(
+        admin_app, admin_client, monkeypatch, signed_pdf_factory, stale_stage, legacy_signature):
     monkeypatch.setattr(
         admin_app.extensions["services"].document_service.pdf_render_service,
         "render_document_pdf_bytes",
-        lambda **_kwargs: b"%PDF-1.4\n% declaration test\n",
+        lambda **_kwargs: _agreement("Deklaracja"),
     )
     create_user(admin_app)
     form_id, pk, public_id = officer_decision_fixture(admin_app)
@@ -834,11 +846,9 @@ def test_participant_can_fill_declaration_from_versioned_step(admin_app, admin_c
     assert admin_client.post(upload_url, data={"csrf_token": csrf, "access_token": "wrong-token",
         "signed_declaration_pdf": (BytesIO(downloaded.data), "signed.pdf")}).status_code == 404
 
-    monkeypatch.setattr(admin_app.extensions["services"].document_signing_service, "verify_uploaded_pdf",
-                        lambda *_args, **_kwargs: {"is_signed": True, "result": "SIGNATURE_PRESENT",
-                                                 "signature_type": "unknown", "validation_status": "PRESENT"})
+    signed_pdf = signed_pdf_factory(downloaded.data, "mszafir")
     uploaded = admin_client.post(upload_url, data={"csrf_token": csrf, "access_token": token,
-        "signed_declaration_pdf": (BytesIO(downloaded.data), "signed.pdf")})
+        "signed_declaration_pdf": (BytesIO(signed_pdf), "signed.pdf")})
     assert uploaded.status_code == 302
     with create_session_factory(admin_app.config["DATABASE_URL"])() as db:
         submission = db.get(FormSubmission, pk)
@@ -916,7 +926,9 @@ def test_submission_waits_for_approval_then_follows_configured_decision(admin_ap
         assert services.decision_definition_service.repeatable_groups(submission)[0]['decisions'] == []
         with pytest.raises(DecisionDefinitionError):
             services.decision_definition_service.decide_item(db, submission, group_key='podrozni', item_id=people[0]['record_uuid'], decision_code='accepted', comment='', actor=SimpleNamespace(id=None))
-        assert db.execute(select(SubmissionWorkflowEvent).where(SubmissionWorkflowEvent.submission_id == pk)).scalars().first().new_step == 'initial_acceptance'
+        steps = db.execute(select(SubmissionWorkflowEvent.new_step).where(
+            SubmissionWorkflowEvent.submission_id == pk).order_by(SubmissionWorkflowEvent.id)).scalars().all()
+        assert steps == ['initial_submission', 'initial_acceptance']
     login(admin_client)
     detail = admin_client.get(f'/admin/forms/{form_id}/submissions/{pk}').get_data(as_text=True)
     csrf = detail.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]

@@ -79,6 +79,7 @@ def test_production_config_requires_secure_cookies_and_disables_unsafe_bypasses(
         "AUTO_DB_MIGRATE": False,
         "AUTO_CREATE_DB_SCHEMA": False,
         "ALLOW_UNSCANNED_UPLOADS": False,
+        "TRUSTED_HOSTS": ["forms.example.com"],
     }
     for key in (
         "SESSION_COOKIE_SECURE",
@@ -103,6 +104,10 @@ def test_production_config_requires_secure_cookies_and_disables_unsafe_bypasses(
         ({"SESSION_COOKIE_SECURE": False}, "SESSION_COOKIE_SECURE"),
         ({"ALLOW_UNSCANNED_UPLOADS": True}, "ALLOW_UNSCANNED_UPLOADS"),
         ({"AUTO_CREATE_DB_SCHEMA": True}, "AUTO_CREATE_DB_SCHEMA"),
+        ({"TRUSTED_HOSTS": None}, "TRUSTED_HOSTS"),
+        ({"SMTP_TLS_VERIFY": False}, "SMTP_TLS_VERIFY"),
+        ({"SMTP_CA_FILE": "missing-ca.pem"}, "SMTP_CA_FILE"),
+        ({"SMTP_ALLOWED_HOSTS": ["relay.local:99999"]}, "SMTP_ALLOWED_HOSTS"),
     ],
 )
 def test_each_unsafe_production_setting_has_one_validation_failure(override, error_fragment):
@@ -116,6 +121,7 @@ def test_each_unsafe_production_setting_has_one_validation_failure(override, err
         AUTO_DB_MIGRATE=False,
         AUTO_CREATE_DB_SCHEMA=False,
         ALLOW_UNSCANNED_UPLOADS=False,
+        TRUSTED_HOSTS=["forms.example.com"],
     )
     app.config.update(override)
 
@@ -136,6 +142,7 @@ def test_valid_production_config_passes_validation():
         AUTO_DB_MIGRATE=False,
         AUTO_CREATE_DB_SCHEMA=False,
         ALLOW_UNSCANNED_UPLOADS=False,
+        TRUSTED_HOSTS=["forms.example.com"],
     )
 
     _validate_config(app)

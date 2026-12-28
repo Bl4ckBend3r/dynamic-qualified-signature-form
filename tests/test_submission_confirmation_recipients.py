@@ -1,4 +1,5 @@
 from copy import deepcopy
+import re
 from uuid import uuid4
 
 import pytest
@@ -36,7 +37,7 @@ def test_confirmation_targets_active_records_and_retries_only_failures(admin_app
         template.text_body = '{{ participant.first_name }} {{ status_url }}'
         db.commit()
         version_id = version.id
-    calls = []
+    calls, issued = [], set()
     fail_smtp = failure == 'smtp'
     def sender(**kwargs):
         calls.append(kwargs)
@@ -57,7 +58,14 @@ def test_confirmation_targets_active_records_and_retries_only_failures(admin_app
             for other in people:
                 if other['contact'] != recipient:
                     assert other['contact'] not in call['html_body']
-            assert (row['access_token'] in call['html_body']) == (recipient == people[0]['contact'])
+            # SEC-021: only the applicant's mail carries a credential, issued for this mail.
+            tokens = set(re.findall(r'token=([\w-]+)', call['html_body']))
+            assert row['access_token'] not in call['html_body']
+            assert len(tokens) == (1 if recipient == people[0]['contact'] else 0)
+            for token in tokens:
+                assert services.access_token_service.verify_required_token(row['submission_id'], token)
+                assert not services.access_token_service.verify_required_token('another-submission', token)
+                issued.add(token)
         count = len(calls)
         fail_smtp = False
         services.mail_dispatch_service.dispatch_submission_received(row['submission_id'])
@@ -65,6 +73,6 @@ def test_confirmation_targets_active_records_and_retries_only_failures(admin_app
         with factory() as db:
             logs = db.execute(select(EmailLog).where(EmailLog.event_type == 'submission_created')).scalars().all()
             assert len({log.repeatable_item_id for log in logs}) == 3
-            assert all(row['access_token'] not in log.html_body for log in logs)
+            assert issued and all(token not in log.html_body for log in logs for token in issued | {row['access_token']})
             if failure:
                 assert any(log.status == 'failed' for log in logs)

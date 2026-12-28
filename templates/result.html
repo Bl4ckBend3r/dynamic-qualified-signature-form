@@ -147,11 +147,17 @@
         <div class="result-grid">
             <div class="result-item">
                 <span class="result-label">Status</span>
-                <span class="result-value">{{ "Wykryto podpis elektroniczny" if result.verification.result == "SIGNATURE_PRESENT" else "Nie wykryto podpisu" }}</span>
+                <span class="result-value">{{ signature_detection_status(result.verification) }}</span>
             </div>
+            {% if result.verification.result == "SIGNATURE_REVIEW_REQUIRED" and result.verification.reason %}
             <div class="result-item">
-                <span class="result-label">Opis</span>
-                <span class="result-value">{{ result.verification.reason or "-" }}</span>
+                <span class="result-label">Dokument</span>
+                <span class="result-value">{{ result.verification.reason }}</span>
+            </div>
+            {% endif %}
+            <div class="result-item">
+                <span class="result-label">Uwaga</span>
+                <span class="result-value">{{ signature_detection_notice }}</span>
             </div>
         </div>
     </div>
@@ -167,7 +173,7 @@
 {% set credential = result.participant_credential|default(result.access_token|default('')) %}
 {% if credential %}
 <script type="application/json" id="result-session-data">{{ {'submission_id': result.submission_id, 'credential': credential}|tojson }}</script>
-<script>
+<script nonce="{{ csp_nonce() }}">
     try {
         const resultSessionData = JSON.parse(document.getElementById('result-session-data').textContent);
         sessionStorage.setItem(

@@ -75,7 +75,7 @@
     </div>
 </form>
 
-<script>
+<script nonce="{{ csp_nonce() }}">
 document.addEventListener("DOMContentLoaded", function () {
     const editor = document.getElementById("contact-html-editor");
     const preview = document.querySelector("[data-contact-preview]");

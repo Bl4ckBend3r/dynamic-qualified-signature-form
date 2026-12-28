@@ -8,7 +8,7 @@ import logging
 
 from models import Form, FormField, FormSubmission, SubmissionTraining
 from models import SubmissionFile, SubmissionWorkflowEvent
-from form_loader import FIELD_STAGE_INITIAL, extract_submission_data, form_definition_for_stage
+from form_loader import FIELD_STAGE_INITIAL, extract_submission_data, form_definition_for_stage, prune_inactive_values
 from services.form_submission_mapper import FORM_FIELD_MAP, FORM_SUBMISSION_COLUMNS, STATUS_DEFAULTS, build_submission_from_form, validate_required_submission_fields
 from uuid import uuid4
 from services.admin_form_service import normalize_admin_form_definition
@@ -46,7 +46,7 @@ def editable_submission_definition(form_config: dict) -> dict:
     excluded = {"file", "attachment", "training_selection", "repeatable_group", "checkbox"}
     technical_columns = set(STATUS_DEFAULTS) | {
         "id", "submission_id", "form_slug", "form_name", "form_version_id",
-        "created_at", "updated_at", "access_token", "data_json", "pdf_filename",
+        "created_at", "updated_at", "access_token", "access_tokens", "data_json", "pdf_filename",
     }
     definition["fields"] = [
         field for field in definition.get("fields") or []
@@ -111,7 +111,14 @@ def update_submission_answers(db, submission: FormSubmission, form_config: dict,
         if name in allowed
     }
     existing = submission_answer_values(submission, form_config)
-    merged = {**existing, **posted}
+    # SEC-019: an answer hidden by its server-evaluated condition is not written,
+    # so it cannot gain a new value; its stored historical value stays untouched.
+    active = prune_inactive_values(definition, {**existing, **posted})
+    posted = {
+        name: value for name, value in posted.items()
+        if active.get(name) == value or name not in active
+    }
+    merged = prune_inactive_values(definition, {**existing, **posted})
     errors = services.submission_service._validate(definition, merged)
     mapped = build_submission_from_form(posted, definition)
     errors.update(services.submission_service._map_errors_to_form_fields(
@@ -119,7 +126,7 @@ def update_submission_answers(db, submission: FormSubmission, form_config: dict,
     ))
     if errors:
         return {"ok": False, "errors": errors, "values": merged}
-    changed = sorted(name for name in allowed if existing.get(name) != posted.get(name))
+    changed = sorted(name for name in posted if existing.get(name) != posted[name])
     if not changed:
         return {"ok": True, "changed": []}
     qualification_config = form_config.get("qualification_conditions")

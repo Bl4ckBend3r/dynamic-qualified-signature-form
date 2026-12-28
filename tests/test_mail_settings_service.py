@@ -1,5 +1,6 @@
 import smtplib
 import socket
+import socket
 
 import pytest
 
@@ -13,14 +14,17 @@ def test_smtp_connection_test_authenticates_without_sending(monkeypatch):
     calls = []
 
     class FakeSMTP:
-        def __init__(self, host, port, timeout):
-            calls.append(("connect", host, port, timeout))
+        def __init__(self, host, port, *, addresses, timeout):
+            calls.append(("connect", host, port, timeout, addresses))
 
         def __enter__(self):
             return self
 
         def __exit__(self, *args):
             return False
+
+        def close(self):
+            pass
 
         def ehlo(self):
             calls.append(("ehlo",))
@@ -31,7 +35,9 @@ def test_smtp_connection_test_authenticates_without_sending(monkeypatch):
         def login(self, user, password):
             calls.append(("login", user, password))
 
-    monkeypatch.setattr("services.mail_settings_service.smtplib.SMTP", FakeSMTP)
+    monkeypatch.setattr("services.smtp_transport.PinnedSMTP", FakeSMTP)
+    monkeypatch.setattr("services.smtp_transport.socket.getaddrinfo", lambda *_args, **_kwargs: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 587))])
     service = MailSettingsService("test-secret")
 
     service.test_connection(
@@ -46,7 +52,7 @@ def test_smtp_connection_test_authenticates_without_sending(monkeypatch):
         }
     )
 
-    assert calls[0] == ("connect", "smtp.test", 587, 12)
+    assert calls[0] == ("connect", "smtp.test", 587, 12, [(socket.AF_INET, "8.8.8.8")])
     assert ("starttls", True) in calls
     assert ("login", "user", "secret") in calls
     assert all(call[0] not in {"send", "sendmail", "send_message"} for call in calls)
@@ -126,9 +132,6 @@ def test_email_sender_embeds_logo_as_inline_cid_attachment(monkeypatch):
     sent = []
 
     class FakeSMTP:
-        def __init__(self, host, port, timeout):
-            pass
-
         def __enter__(self):
             return self
 
@@ -138,7 +141,7 @@ def test_email_sender_embeds_logo_as_inline_cid_attachment(monkeypatch):
         def send_message(self, message):
             sent.append(message)
 
-    monkeypatch.setattr("services.email_service.smtplib.SMTP", FakeSMTP)
+    monkeypatch.setattr("services.email_service.open_smtp", lambda *_args, **_kwargs: FakeSMTP())
     _send_email(
         smtp_host="smtp.test",
         smtp_port=25,

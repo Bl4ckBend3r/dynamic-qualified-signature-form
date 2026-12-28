@@ -425,6 +425,7 @@ def test_find_and_replace_never_changes_variable_names(editor):
     assert "kontraktę" in editor.text(2) and "{{ email }}" in editor.text(2)
     assert editor.text(3) == "Drugi akapit kontrakty."
     page.locator("[data-builder-find-close]").click()
+    page.evaluate("new Promise((done) => requestAnimationFrame(() => setTimeout(done, 50)))")  # the browser drops focus
     page.keyboard.press("Control+z")
     assert editor.text(3) == "Drugi akapit umowy."
 

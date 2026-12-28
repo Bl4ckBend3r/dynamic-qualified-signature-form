@@ -128,7 +128,7 @@
     {% endif %}
 </nav>
 
-<script>
+<script nonce="{{ csp_nonce() }}">
 (() => {
     const nav = document.querySelector("[data-form-tabs-nav]");
     if (!nav) return;

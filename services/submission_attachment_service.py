@@ -9,7 +9,7 @@ from typing import Protocol
 
 from form_loader import evaluate_visible_if
 from services.upload_validation import UploadValidationError, validate_attachment_upload
-from services.signatures.detector import signature_verification_result, verify_signed_pdf_bytes
+from services.signatures.detector import detect_pdf_signature, detection_message, signature_verification_result
 
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,8 @@ class PreparedAttachment:
     document_type: str
     category: str
     antivirus_status: str
+    # SEC-001: result shown to the officer; an unconfirmed signature is accepted only as an attachment.
+    signature: dict | None = None
 
 
 class SubmissionAttachmentService:
@@ -128,6 +130,7 @@ class SubmissionAttachmentService:
                     )
                     break
 
+                signature = None
                 if bool(field.get("verify_electronic_signature", False)):
                     if detected_mime != "application/pdf":
                         errors[key] = (
@@ -136,27 +139,27 @@ class SubmissionAttachmentService:
                         break
 
                     try:
-                        verification = verify_signed_pdf_bytes(content)
-                        signature_result = signature_verification_result(verification)
+                        signature = detect_pdf_signature(content)
+                        signature_result = signature_verification_result(signature)
                     except Exception:
                         errors[key] = (
-                            "Nie udało się odczytać struktury podpisu PDF."
+                            detection_message("VERIFICATION_ERROR")
                         )
                         break
 
                     signature_errors = {
                         "NO_SIGNATURE": (
-                            "Plik PDF nie zawiera podpisu elektronicznego."
+                            detection_message("NO_SIGNATURE")
                         ),
                         "VERIFICATION_ERROR": (
-                            "Nie udało się odczytać struktury podpisu PDF."
+                            detection_message("VERIFICATION_ERROR")
                         ),
                     }
 
                     if signature_result != "SIGNATURE_PRESENT":
                         errors[key] = signature_errors.get(
                             signature_result,
-                            "Nie wykryto wypełnionego pola podpisu PDF.",
+                            detection_message("VERIFICATION_ERROR"),
                         )
                         break
 
@@ -171,6 +174,7 @@ class SubmissionAttachmentService:
                         document_type=str(field.get("document_type") or ATTACHMENT_DOCUMENT_TYPE),
                         category=str(field.get("category") or ""),
                         antivirus_status=antivirus_status,
+                        signature=signature,
                     )
                 )
         if errors:
@@ -275,6 +279,8 @@ class SubmissionAttachmentService:
                             uploaded_by_source=source,
                             workflow_step_at_upload=workflow_step,
                             antivirus_status=item.antivirus_status,
+                            signature_status=str((item.signature or {}).get("validation_status") or "").lower(),
+                            signature_validation_result=item.signature or {},
                         )
                         db.add(row)
                         db.flush()

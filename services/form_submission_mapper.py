@@ -143,6 +143,18 @@ FORM_SUBMISSION_COLUMNS = set(FORM_FIELD_MAP.values()) | {
     "form_version_id",
 }
 
+# Kolumny techniczne/workflow: pole formularza o takiej nazwie pozwalałoby uczestnikowi
+# ustawić status, decyzję, podpis lub token zgłoszenia (CWE-915).
+_PARTICIPANT_COLUMNS_END = "selected_trainings"
+SYSTEM_SUBMISSION_FIELD_NAMES = frozenset(
+    {
+        name
+        for index, name in enumerate(FORM_FIELD_MAP)
+        if index > list(FORM_FIELD_MAP).index(_PARTICIPANT_COLUMNS_END)
+    }
+    | {"id", "form_version_id", "csrf_token", "current_stage"}
+)
+
 BOOLEAN_COLUMNS = {
     "osw_regulamin",
     "osw_kryteria",
@@ -453,10 +465,14 @@ def _to_int(value: Any) -> int | None:
     if not text:
         return None
     try:
-        return int(float(text.replace(",", ".")))
-    except ValueError:
-        logger.warning("Pominieto niepoprawna liczbe calkowita dla PostgreSQL: %s", text)
+        number = int(float(text.replace(",", ".")))
+    except (ValueError, OverflowError):
+        number = None
+    # PostgreSQL INTEGER range; larger values would fail the INSERT (500).
+    if number is None or not -2_147_483_648 <= number <= 2_147_483_647:
+        logger.warning("Pominieto niepoprawna liczbe calkowita dla PostgreSQL: %s", text[:64])
         return None
+    return number
 
 
 def _to_decimal(value: Any) -> Decimal | None:
@@ -464,10 +480,13 @@ def _to_decimal(value: Any) -> Decimal | None:
     if not text:
         return None
     try:
-        return Decimal(text)
+        number = Decimal(text)
     except InvalidOperation:
-        logger.warning("Pominieto niepoprawna liczbe dziesietna dla PostgreSQL: %s", text)
+        number = None
+    if number is None or not number.is_finite():
+        logger.warning("Pominieto niepoprawna liczbe dziesietna dla PostgreSQL: %s", text[:64])
         return None
+    return number
 
 
 def _to_json_dict(value: Any) -> dict:

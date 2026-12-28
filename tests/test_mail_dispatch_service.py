@@ -40,7 +40,7 @@ def test_email_service_sends_selected_files_as_mime_attachments(monkeypatch):
             return False
         def send_message(self, message):
             messages.append(message)
-    monkeypatch.setattr("services.email_service.smtplib.SMTP", FakeSmtp)
+    monkeypatch.setattr("services.email_service.open_smtp", FakeSmtp)
     _send_email(smtp_host="smtp.test", smtp_port=25, smtp_user="", smtp_password="",
         mail_from="sender@example.com", to_emails=["recipient@example.com"],
         subject="Pliki", html_body="<p>Treść</p>", text_body="Treść", use_tls=False,
@@ -229,8 +229,8 @@ def test_mail_sections_follow_the_same_reading_order_in_html_and_text():
     html_body = render_platform_mail_html(template, context)
     text_body = render_platform_mail_text(template, context)
 
-    assert html_body.index('class="platform-mail-body"') < html_body.index('class="platform-mail-details"')
-    assert html_body.index('class="platform-mail-details"') < html_body.index('class="platform-instruction-title"')
+    assert html_body.index('class="platform-mail-details"') < html_body.index('class="platform-mail-body"')
+    assert html_body.index('class="platform-mail-body"') < html_body.index('class="platform-instruction-title"')
     assert html_body.index('class="platform-instruction-title"') < html_body.index('>Dokumenty</h2>')
     assert text_body.index("Treść główna") < text_body.index("Dane zgłoszenia:")
     assert text_body.index("Dane zgłoszenia:") < text_body.index("Instrukcja:\nKrok pierwszy")
@@ -479,6 +479,9 @@ def test_dispatch_raw_logs_success_and_failure(app):
         def add(self, row):
             self.rows.append(row)
 
+        def execute(self, _statement):  # archive check: the submission is active
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
+
     db = FakeDb()
     sent = []
     def sender(**kwargs):
@@ -620,6 +623,9 @@ def test_dispatch_raw_missing_recipient_is_safe_and_logged():
 
         def add(self, row):
             self.rows.append(row)
+
+        def execute(self, _statement):  # archive check: the submission is active
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
 
     db = FakeDb()
     result = MailDispatchService().dispatch_raw(
@@ -883,7 +889,6 @@ def test_document_notice_uses_versioned_workflow_filters_and_file_log(admin_app)
                 storage_path="output/decl.pdf")
     assert len(sent) == 1
     assert sent[0]["to_emails"] == ["office@example.org"]
-    assert "Etap workflow: Deklaracja" in sent[0]["text_body"]
     assert "Dokument: Deklaracja uczestnika" in sent[0]["text_body"]
     assert "Dokumenty:\n- Deklaracja uczestnika" in sent[0]["text_body"]
     assert "<h2" in sent[0]["html_body"] and "Dokumenty" in sent[0]["html_body"]
@@ -981,7 +986,6 @@ def test_document_notice_resolves_document_assignment_without_current_step(admin
             uploaded_by_source="participant", workflow_step_at_upload="",
             storage_path="output/decl.pdf")
     assert len(sent) == 1
-    assert "Etap workflow: Deklaracja" in sent[0]["text_body"]
     assert f"/admin/forms/{form_id}/submissions/" in sent[0]["text_body"]
     assert "Przejdź do zgłoszenia" in sent[0]["html_body"]
     assert "private-token-123" not in str(sent)

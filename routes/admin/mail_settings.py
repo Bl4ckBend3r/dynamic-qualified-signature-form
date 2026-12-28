@@ -38,6 +38,10 @@ def system_mail_settings():
             select(PlatformMailTemplate).where(PlatformMailTemplate.template_type == "submission_received")
         ).scalar_one_or_none()
         if request.method == "POST":
+            if errors := service.system_smtp_errors(request.form):
+                for message in errors:
+                    flash(message, "error")
+                return redirect(url_for("admin.system_mail_settings"))
             settings = settings or service.get_or_create_system_settings(db)
             service.update_system(settings, request.form, updated_by_user_id=g.admin_user.id)
             subject = request.form.get("template_subject", "").strip()

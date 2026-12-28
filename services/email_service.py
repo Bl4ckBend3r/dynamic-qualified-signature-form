@@ -1,8 +1,9 @@
 import logging
 import re
-import smtplib
 from email.message import EmailMessage
 from email.utils import formataddr
+
+from services.smtp_transport import open_smtp
 
 logger = logging.getLogger(__name__)
 
@@ -99,15 +100,12 @@ def _send_email(
         html_without_cid_images = cid_image_pattern.sub("", html_body)
         message = build_message(html_without_cid_images)
 
-    smtp_class = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
     logger.info("SMTP connect host=%r port=%s ssl=%s tls=%s", smtp_host, smtp_port, use_ssl, use_tls)
 
-    with smtp_class(smtp_host, smtp_port, timeout=timeout) as smtp:
-        if use_tls and not use_ssl:
-            smtp.starttls()
-        if smtp_user and smtp_password:
-            smtp.login(smtp_user, smtp_password)
-        
+    with open_smtp(
+        smtp_host, int(smtp_port), use_tls=use_tls, use_ssl=use_ssl,
+        user=smtp_user, password=smtp_password, timeout=timeout,
+    ) as smtp:
         for attachment in attachments or []:
             content_type = attachment.get("content_type") or "application/pdf"
             maintype, _, subtype = content_type.partition("/")

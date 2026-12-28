@@ -36,6 +36,7 @@ def editor(admin_app, admin_client, tmp_path, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(smtplib, "SMTP", no_network)
     monkeypatch.setattr(smtplib, "SMTP_SSL", no_network)
+    monkeypatch.setattr("services.email_service.open_smtp", no_network)
     create_user(admin_app)
     with session(admin_app) as db:
         logos = []

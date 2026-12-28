@@ -158,7 +158,8 @@
           {% for item in section["items"] %}
           <tr>
             <td class="label">{{ item["label"] }}</td>
-            <td class="value">{{ item["value"]|pdf_link_html }}</td>
+            {# SEC-020: participant answers are plain escaped text, never active links. #}
+            <td class="value">{{ item["value"] }}</td>
           </tr>
           {% endfor %}
         </tbody>

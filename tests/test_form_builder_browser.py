@@ -65,7 +65,7 @@ def _live_editor(admin_app, definition):
     from copy import deepcopy
     from threading import Thread
 
-    from werkzeug.serving import make_server
+    from live_server import make_server
 
     from database import create_session_factory
     from models import Form

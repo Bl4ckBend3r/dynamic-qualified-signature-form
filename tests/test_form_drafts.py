@@ -8,8 +8,10 @@ from flask import Blueprint, Flask
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
+from app import register_template_filters
 from models import Base, EmailLog, Form, FormDraft, FormField, FormSubmission, MailTemplate
 from routes import public_forms
+from services.admin_login_rate_limit_service import AdminLoginRateLimitService, LoginRateLimitPolicy
 from services.form_draft_service import FormDraftService
 from services.form_version_service import FORM_VERSION_PUBLISHED, FormVersionService
 from services.mail_dispatch_service import MailDispatchService
@@ -42,9 +44,7 @@ def database(tmp_path):
 def draft_app(monkeypatch, Session):
     app = Flask(__name__, template_folder=str(public_forms.Path(__file__).resolve().parents[1] / "templates"))
     app.config.update(TESTING=True, SECRET_KEY="draft-test", DATABASE_URL="sqlite:///draft", WTF_CSRF_ENABLED=False, FORM_DRAFT_TTL_DAYS=30)
-    app.jinja_env.filters["trusted_html"] = lambda value: value
-    app.jinja_env.filters["option_value"] = lambda value: value.get("value", "") if isinstance(value, dict) else value
-    app.jinja_env.filters["option_label"] = lambda value: value.get("label", "") if isinstance(value, dict) else value
+    register_template_filters(app)  # The setup of the real application, CSP nonce included.
     mail_calls = []
 
     class MailStub:
@@ -84,6 +84,7 @@ def draft_app(monkeypatch, Session):
     app.extensions["services"] = SimpleNamespace(
         form_version_service=FormVersionService(), form_draft_service=FormDraftService(),
         mail_dispatch_service=MailStub(), submission_service=submission, submission_repository=RepositoryStub(),
+        admin_login_rate_limit_service=AdminLoginRateLimitService("draft-test", LoginRateLimitPolicy()),
     )
     monkeypatch.setattr(public_forms, "db_session_factory", lambda: Session)
     documents = Blueprint("documents", __name__)
@@ -227,6 +228,20 @@ def test_resend_is_neutral_and_rotates_token(tmp_path, monkeypatch):
     assert client.get(f"/form/draft-form/draft/{new_token}").status_code == 200
     unknown = client.post("/form/draft-form/draft/resend", data={"draft_email": "unknown@example.test"}, follow_redirects=True)
     assert "Jeżeli istnieje aktywna wersja robocza" in unknown.get_data(as_text=True)
+
+
+def test_resend_is_rate_limited_per_recipient_without_rotating_token(tmp_path, monkeypatch):
+    Session = database(tmp_path)
+    app, mail_calls, _ = draft_app(monkeypatch, Session)
+    client = app.test_client()
+    create_draft(client)
+    for _ in range(5):
+        response = client.post("/form/draft-form/draft/resend", data={"draft_email": "user@example.test"}, follow_redirects=True)
+        assert "Jeżeli istnieje aktywna wersja robocza" in response.get_data(as_text=True)
+    # Utworzenie draftu i 2 ponowienia mieszczą się w limicie 3 maili / 10 min na adresata.
+    assert len(mail_calls) == 3
+    last_token = mail_calls[-1][1].split("/draft/", 1)[1]
+    assert client.get(f"/form/draft-form/draft/{last_token}").status_code == 200
 
 
 def test_mail_event_uses_editable_template_and_redacts_raw_token_from_log(tmp_path):

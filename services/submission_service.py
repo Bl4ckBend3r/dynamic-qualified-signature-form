@@ -14,6 +14,7 @@ from form_loader import (
     build_consents_view,
     build_submission_view,
     extract_submission_data,
+    finalize_submission_data,
     validate_submission,
 )
 from pdf_generator import generate_pdf
@@ -664,7 +665,7 @@ class SubmissionService:
     def validate_form(self, form_config: dict, request_form) -> dict:
         """Validate an initial submission without writing a submission or documents."""
         submission_data = extract_submission_data(form_config, request_form)
-        submission_data = apply_pesel_derived_values(form_config, submission_data)
+        submission_data = finalize_submission_data(form_config, submission_data)
         mapped_submission, map_meta = build_submission_from_form(
             submission_data, form_config, include_metadata=True,
         )
@@ -710,12 +711,15 @@ class SubmissionService:
             submitted_at if hasattr(self.submission_repository, "session_factory")
             else submitted_at.strftime("%d.%m.%Y")
         )
+        digests_only = self.access_token_service.hashed_storage or self.access_token_service.row_storage
         submission = {
+            **form_data,
+            # Identyfikatory i token zawsze z serwera — nie z danych uczestnika (CWE-915).
             "submission_id": submission_id,
             "form_slug": form_slug,
             "form_name": form_config.get("title", form_slug),
-            "access_token": self.access_token_service.generate_token(),
-            **form_data,
+            # SEC-021: with a database only a digest is stored (same transaction as the row).
+            "access_token": "" if digests_only else self.access_token_service.generate_token(),
             "created_at": created_at,
             "form_version_id": form_version_id if form_version_id is not None else form_data.get("form_version_id"),
             **build_initial_process_fields(
@@ -727,7 +731,18 @@ class SubmissionService:
             "workflow_step": initial_step,
             "workflow_stage": initial_step,
         }
-        self.submission_repository.create(submission)
+        if self.access_token_service.hashed_storage:
+            raw_token, token_record = self.access_token_service.new_record(purpose="submission")
+            self.submission_repository.create(submission, access_token_record=token_record)
+            # Raw token lives only in this in-memory dict (redirect URL), never in the row.
+            submission["access_token"] = raw_token
+        elif self.access_token_service.row_storage:
+            raw_token, tokens = self.access_token_service.new_row_tokens(purpose="submission")
+            self.submission_repository.create({**submission, "access_tokens": tokens})
+            submission.pop("access_tokens", None)
+            submission["access_token"] = raw_token
+        else:
+            self.submission_repository.create(submission)
         if initialize_operations:
             self._initialize_submission_operations(submission_id, form_config)
         logger.info(
@@ -788,7 +803,7 @@ class SubmissionService:
                 "result": None,
             }
 
-        submission_data = apply_pesel_derived_values(
+        submission_data = finalize_submission_data(
             form_config,
             extract_submission_data(form_config, request_form),
         )
@@ -908,7 +923,7 @@ class SubmissionService:
                 "values": submission_data,
                 "submission": refreshed,
                 "result": self._build_submission_result(
-                    submission=refreshed,
+                    submission={**refreshed, "access_token": access_token or refreshed.get("access_token", "")},
                     form_config=form_config,
                     pdf_filename="",
                     qualification=qualification,
@@ -930,11 +945,11 @@ class SubmissionService:
             "submission": refreshed,
             "result": {
                 "submission_id": submission_id,
-                "access_token": refreshed.get("access_token", ""),
+                "access_token": access_token or refreshed.get("access_token", ""),
                 "form_slug": form_slug,
                 "form_title": form_config.get("title", form_slug),
                 "pdf_filename": pdf_filename,
-                "pdf_url": self.document_service.build_download_url(refreshed, pdf_filename) if self.document_service else "",
+                "pdf_url": self.document_service.build_download_url(refreshed, pdf_filename, access_token=access_token) if self.document_service else "",
                 "upload_url": url_for("documents.upload_signed_pdf", slug=form_slug, submission_id=submission_id),
                 "signed_pdf_url": None,
                 "verification": None,

@@ -845,8 +845,10 @@ class _DocxClassifier:
 
 def parse_docx_import(content: bytes, filename: str) -> ParsedImport:
     xml = read_docx_document_xml(content)
+    if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:  # Word never writes a DTD; refuses entity expansion.
+        raise ImportFormatError("Treść dokumentu DOCX jest uszkodzona.")
     try:
-        root = ElementTree.fromstring(xml)
+        root = ElementTree.fromstring(xml)  # nosec B314
     except ElementTree.ParseError as exc:
         raise ImportFormatError("Treść dokumentu DOCX jest uszkodzona.") from exc
     body = root.find(f"{_W}body")

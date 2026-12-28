@@ -301,7 +301,7 @@ def test_office_signed_check_rejects_same_filename_in_another_submission():
         assert db.query(SubmissionFile).filter_by(document_type="agreement_signed_by_office").count() == 0
 
 
-def test_office_assignment_verifies_signature_without_comparing_source(signed_pdf_factory):
+def test_office_assignment_skips_source_comparison_when_it_is_disabled(signed_pdf_factory):
     participant = b"%PDF-1.7 participant"
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
@@ -426,6 +426,8 @@ def test_automatic_checker_registers_once_with_required_audit(admin_app, monkeyp
     writer.write(output)
     office_pdf = signed_pdf_factory(output.getvalue(), 'other')
     storage.write_bytes(f"{folder}/{filename}", office_pdf)
+    # The office signs the participant's file: the service compares both (SEC-001).
+    storage.write_bytes("participant/office-auto.pdf", output.getvalue())
     with create_session_factory(admin_app.config["DATABASE_URL"])() as db:
         submission = FormSubmission(submission_id="office-auto-public",
             form_slug="office-auto", form_name="Office", access_token="token",
@@ -447,6 +449,21 @@ def test_automatic_checker_registers_once_with_required_audit(admin_app, monkeyp
             status="agreement_waiting_for_office_signature", is_locked=True))
         db.commit()
     monkeypatch.setattr(app_module, "create_app", lambda: admin_app)
+    # A file that differs from the participant's agreement waits, however often the checker runs.
+    participant_pdf = storage.read_bytes("participant/office-auto.pdf")
+    storage.write_bytes("participant/office-auto.pdf", signed_pdf_factory(b"".join([participant_pdf]), "other").replace(b"200", b"300"))
+    for _ in range(2):
+        manage.check_office_agreements()
+        with create_session_factory(admin_app.config["DATABASE_URL"])() as db:
+            held = db.query(SubmissionFile).filter_by(document_type="agreement_signed_by_office").one()
+            assert (held.signed, held.signature_status) == (False, "pending_review")
+            assert db.query(SubmissionTraining).one().status == "agreement_waiting_for_office_signature"
+    with create_session_factory(admin_app.config["DATABASE_URL"])() as db:
+        held = db.query(SubmissionFile).filter_by(document_type="agreement_signed_by_office").one()
+        result = held.signature_validation_result
+        held.signature_validation_result = {**result, "manual_review": {**result["manual_review"], "status": "confirmed"}}
+        held.signature_status = "review_confirmed"
+        db.commit()
     deliveries = []
     def smtp_sender(**kwargs):
         deliveries.append(kwargs)
@@ -473,10 +490,10 @@ def test_automatic_checker_registers_once_with_required_audit(admin_app, monkeyp
     assert deliveries[1]["attachments"][0]["content"] == office_pdf
     assert deliveries[1]["attachments"][0]["filename"] == filename
     with create_session_factory(admin_app.config["DATABASE_URL"])() as db:
-        assert db.query(SubmissionFile).filter_by(document_type="agreement_signed_by_office").count() == 1
+        assert db.query(SubmissionFile).filter_by(document_type="agreement_signed_by_office", signed=True).count() == 1
         model = db.query(FormSubmission).filter_by(submission_id="office-auto-public").one()
         assert "_audit_pending" not in (model.data_json or {})
-        final = db.query(SubmissionFile).filter_by(document_type="agreement_signed_by_office").one()
+        final = db.query(SubmissionFile).filter_by(document_type="agreement_signed_by_office", signed=True).one()
         assert final.signature_validation_result["office_signed_email_sent"] is True
         logs = db.query(EmailLog).filter_by(event_type="agreement_signed_by_office").all()
         assert [item.status for item in logs] == ["failed", "sent"]

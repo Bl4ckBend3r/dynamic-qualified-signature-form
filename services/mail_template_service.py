@@ -633,7 +633,9 @@ def quiet_missing_variables():
 
 
 def _jinja_env(*, escape_html: bool = False) -> SandboxedEnvironment:
-    return SandboxedEnvironment(
+    from services.template_sandbox import LimitedSandboxedEnvironment
+
+    return LimitedSandboxedEnvironment(
         autoescape=escape_html,
         undefined=_MailUndefined,
         finalize=lambda value: "" if value is None else value,

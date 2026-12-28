@@ -1,9 +1,10 @@
 from pathlib import Path
 import re
+from source_helpers import read_css
 
 
 def read(path: str) -> str:
-    return Path(path).read_text(encoding="utf-8")
+    return read_css(path) if path.endswith(".css") else Path(path).read_text(encoding="utf-8")
 
 
 def test_required_field_note_is_present_in_public_and_configuration_forms():

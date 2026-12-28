@@ -204,6 +204,7 @@ def test_legacy_participant_document_upload_uses_allocated_name_and_rolls_back(m
     ))
     app.config["TEMP_DIR"] = "tmp"
     app.config["DATABASE_URL"] = ""
+    app.config["DOCUMENT_SOURCE_MATCH_REQUIRED"] = False
     upload = SimpleNamespace(filename="original.pdf", mimetype="application/pdf",
                              read=lambda: b"%PDF-1.4\nsigned")
     with app.app_context():
@@ -1154,7 +1155,7 @@ def test_document_signing_service_rejects_unreadable_signature(tmp_path):
         read=lambda: b"%PDF-1.4\nsigned",
     )
 
-    with pytest.raises(ValueError, match="odczytać"):
+    with pytest.raises(ValueError, match="Nie udało się ustalić obecności podpisu"):
         signing_service.upload_signed_submission_pdf(
             slug="sample", submission_id="abc", uploaded_file=uploaded_file, temp_dir=tmp_path
         )
@@ -1535,13 +1536,6 @@ def test_agreement_flow_blocks_generation_until_declaration_is_signed():
 
 def test_agreement_flow_generates_only_new_training_and_preserves_previous_agreement():
     document_service = FakeDocumentService()
-    updates = []
-    document_service.submission_repository = SimpleNamespace(
-        update=lambda submission_id, values: updates.append((submission_id, values)) or True
-    )
-    document_service.generate_documents_for_collection = lambda *args, **kwargs: [
-        {"id": "excel", "training_id": "excel", "filename": "excel.pdf"}
-    ]
     previous = {
         "id": "python",
         "training_id": "python",
@@ -1561,6 +1555,11 @@ def test_agreement_flow_generates_only_new_training_and_preserves_previous_agree
             "training_agreements": json.dumps([previous]),
         },
     }
+    # DocumentService keeps existing agreements itself (test_training_agreement_persistence).
+    document_service.generate_documents_for_collection = lambda source, *args, **kwargs: (
+        document_service.generated_collections.append(source)
+        or [previous, {"id": "excel", "training_id": "excel", "filename": "excel.pdf"}]
+    )
 
     result = AgreementFlowService().generate_training_agreements(
         submission=submission,
@@ -1570,17 +1569,12 @@ def test_agreement_flow_generates_only_new_training_and_preserves_previous_agree
 
     assert [item["id"] for item in result.agreements] == ["python", "excel"]
     assert result.agreements[0]["signed_filename"] == "python-signed.pdf"
-    assert updates[0][0] == "abc"
-    assert [item["id"] for item in json.loads(updates[0][1]["training_agreements"])] == ["python", "excel"]
+    assert result.message == "Wygenerowano umowy: 1."
+    assert document_service.generated_collections == [submission]
 
 
 def test_agreement_flow_uses_nested_training_id_for_pending_generation():
     document_service = FakeDocumentService()
-    document_service.submission_repository = SimpleNamespace(update=lambda *_: True)
-    document_service.generate_documents_for_collection = lambda *args, **kwargs: (
-        document_service.generated_collections.append((args, kwargs))
-        or [{"id": "excel", "training_id": "excel", "filename": "excel.pdf"}]
-    )
     previous = {"id": "agreement-python", "training": {"id": "python"},
                 "filename": "python.pdf", "number": "A/1", "generated_at": "2026-01-01"}
     submission = {"submission_id": "abc", "form_slug": "sample", "row": {
@@ -1592,9 +1586,12 @@ def test_agreement_flow_uses_nested_training_id_for_pending_generation():
     result = AgreementFlowService().generate_training_agreements(
         submission=submission, form_config={"documents": []}, document_service=document_service)
 
-    generated_submission = document_service.generated_collections[0][0][0]
-    assert [item["id"] for item in json.loads(generated_submission["row"]["selected_trainings"])] == ["excel"]
-    assert result.agreements == [previous, {"id": "excel", "training_id": "excel", "filename": "excel.pdf"}]
+    assert result.message == "Wygenerowano umowy: 1."
+    submission["row"]["selected_trainings"] = json.dumps([{"id": "python", "name": "Python"}])
+    result = AgreementFlowService().generate_training_agreements(
+        submission=submission, form_config={"documents": []}, document_service=document_service)
+    assert result.agreements == [previous]
+    assert len(document_service.generated_collections) == 1
 
 
 def _agreement_view_for(items, *, process_status="AGREEMENT_READY", selected_trainings=None, row_extra=None):
@@ -1662,30 +1659,30 @@ def test_training_agreement_view_distinguishes_generated_downloaded_uploaded_and
     generated = _agreement_view_for([
         {"id": "generated", "filename": "generated.pdf", "participant_status": "agreement_generated"}
     ])["training_agreements"][0]
-    assert generated["state_title"] == "Umowa do podpisania"
+    assert generated["state_title"] == "Oczekuje na podpis uczestnika"
     assert generated["download_label"] == "Pobierz umowę PDF"
     assert generated["can_upload"] is False
 
     downloaded = _agreement_view_for([
         {"id": "downloaded", "filename": "downloaded.pdf", "participant_status": "agreement_waiting_for_beneficiary_signature", "agreement_downloaded": True}
     ], process_status="AGREEMENT_WAITING_FOR_BENEFICIARY_SIGNATURE")["training_agreements"][0]
-    assert downloaded["state_title"] == "Umowa oczekuje na podpis"
-    assert downloaded["status_label"] == "Umowa oczekuje na podpis beneficjenta"
+    assert downloaded["state_title"] == "Oczekuje na podpis uczestnika"
+    assert downloaded["status_label"] == "Oczekuje na podpis uczestnika"
     assert downloaded["download_label"] == "Pobierz ponownie umowę PDF"
     assert downloaded["can_upload"] is True
 
     uploaded = _agreement_view_for([
         {"id": "uploaded", "filename": "uploaded.pdf", "signed_filename": "uploaded-signed.pdf", "participant_status": "agreement_waiting_for_office_signature", "signature_valid": True, "is_locked": True}
     ], process_status="AGREEMENT_WAITING_FOR_OFFICE_SIGNATURE")["training_agreements"][0]
-    assert uploaded["state_title"] == "Podpisana umowa została wgrana"
-    assert uploaded["status_label"] == "Umowa oczekuje na podpis urzędu"
+    assert uploaded["state_title"] == "Oczekuje na podpis urzędu"
+    assert uploaded["status_label"] == "Oczekuje na podpis urzędu"
     assert uploaded["can_upload"] is False
     assert uploaded["signed_url"] == "/signed/uploaded-signed.pdf"
 
     office = _agreement_view_for([
         {"id": "office", "filename": "office.pdf", "signed_filename": "office-beneficiary.pdf", "office_signed_filename": "office-final.pdf", "participant_status": "agreement_signed_by_office", "signature_valid": True, "is_locked": True}
     ], process_status="AGREEMENT_SIGNED_BY_OFFICE")["training_agreements"][0]
-    assert office["state_title"] == "Umowa została podpisana przez urząd"
+    assert office["state_title"] == "Umowa podpisana przez urząd"
     assert office["status_label"] == "Umowa podpisana przez urząd"
     assert office["final_url"] == "/signed/office-final.pdf"
 
@@ -1699,9 +1696,9 @@ def test_multiple_training_agreements_keep_independent_actions():
 
     assert states["locked"]["can_upload"] is False
     assert states["locked"]["beneficiary_uploaded"] is True
-    assert states["locked"]["status_label"] == "Podpisana umowa wgrana"
+    assert states["locked"]["status_label"] == "Oczekuje na podpis urzędu"
     assert states["open"]["can_upload"] is True
-    assert states["open"]["state_title"] == "Umowa oczekuje na podpis"
+    assert states["open"]["state_title"] == "Oczekuje na podpis uczestnika"
     assert [item["id"] for item in result["uploadable_training_agreements"]] == ["open"]
 
 
@@ -1732,7 +1729,7 @@ def test_signed_training_does_not_hide_generation_for_new_selected_training():
     assert result["can_generate_agreement"] is True
     assert states["python"]["beneficiary_uploaded"] is True
     assert states["excel"]["state"] == "selected"
-    assert states["excel"]["state_title"] == "Umowa do wygenerowania"
+    assert states["excel"]["state_title"] == "Oczekuje na wygenerowanie umowy"
     assert states["excel"]["can_generate"] is True
 
 
@@ -1838,6 +1835,9 @@ def test_document_view_model_exposes_backend_status_flags():
 
 
 def test_legacy_training_filename_wrapper_delegates(monkeypatch):
+    monkeypatch.setenv("NEXTCLOUD_BASE_URL", "https://nextcloud.test")
+    monkeypatch.setenv("NEXTCLOUD_USERNAME", "tester")
+    monkeypatch.setenv("NEXTCLOUD_APP_PASSWORD", "secret")
     import legacy_app
 
     calls = []
@@ -1944,6 +1944,9 @@ def test_training_agreement_orchestration_generates_many_agreements_and_updates_
 
 
 def test_legacy_declaration_and_agreement_wrappers_delegate(monkeypatch):
+    monkeypatch.setenv("NEXTCLOUD_BASE_URL", "https://nextcloud.test")
+    monkeypatch.setenv("NEXTCLOUD_USERNAME", "tester")
+    monkeypatch.setenv("NEXTCLOUD_APP_PASSWORD", "secret")
     import legacy_app
 
     declaration_calls = []
@@ -1973,6 +1976,9 @@ def test_legacy_declaration_and_agreement_wrappers_delegate(monkeypatch):
 
 
 def test_legacy_declaration_form_definition_wrapper_delegates(monkeypatch):
+    monkeypatch.setenv("NEXTCLOUD_BASE_URL", "https://nextcloud.test")
+    monkeypatch.setenv("NEXTCLOUD_USERNAME", "tester")
+    monkeypatch.setenv("NEXTCLOUD_APP_PASSWORD", "secret")
     import legacy_app
 
     calls = []
@@ -1995,6 +2001,9 @@ def test_legacy_declaration_form_definition_wrapper_delegates(monkeypatch):
 
 
 def test_legacy_pdf_adapter_respects_generate_document_pdf_bytes_monkeypatch(monkeypatch):
+    monkeypatch.setenv("NEXTCLOUD_BASE_URL", "https://nextcloud.test")
+    monkeypatch.setenv("NEXTCLOUD_USERNAME", "tester")
+    monkeypatch.setenv("NEXTCLOUD_APP_PASSWORD", "secret")
     import legacy_app
 
     calls = []

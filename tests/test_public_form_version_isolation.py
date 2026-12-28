@@ -199,7 +199,7 @@ def test_catalog_permissions_and_archived_training_keep_historical_participation
         assert version.status == "published"
         assert [item["id"] for item in TrainingCatalogService.get_training_field(version.definition_json)["catalog"]] == ["course-a"]
         row = db.execute(select(SubmissionTraining).where(SubmissionTraining.training_id == "course-a")).scalar_one()
-        assert row.training_name_snapshot == "Published training" and row.status == "selected"
+        assert row.training_name_snapshot == "Published training" and row.status == "unselected"  # 2d7ccfd: unsigned enrolment
 
 
 def test_document_generation_uses_submission_version_not_editor_draft(versioned_case, monkeypatch):

@@ -112,7 +112,8 @@ class DocumentViewService:
                 download_url=str(download_url), office_signed=office_signed)
 
         if not result.get("document_step"):
-            if result.get("declaration_enabled") or result.get("declaration_filename") or result.get("declaration_url"):
+            if (result.get("declaration_enabled") or result.get("can_fill_declaration")
+                    or result.get("declaration_filename") or result.get("declaration_url")):
                 completed = bool(result.get("declaration_completed") or result.get("declaration_signature_valid"))
                 add("legacy", "declaration", "", result,
                     label=str(result.get("declaration_label") or "Deklaracja"), kind="Deklaracja PDF",

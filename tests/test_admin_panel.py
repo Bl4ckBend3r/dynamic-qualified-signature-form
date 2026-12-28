@@ -63,6 +63,7 @@ from services.admin_form_service import build_definition_from_html, sync_form_fi
 from services.training_catalog_service import TrainingCatalogService
 from services.admin_submission_service import format_business_datetime
 from form_loader import normalize_form_definition, validate_form_definition
+from source_helpers import csrf_token, read_css
 
 
 class AdminTestConfig(Config):
@@ -137,7 +138,7 @@ def create_form(app, slug="sample_form", name="Sample", user_id=None, **kwargs):
 def login(client, email="admin@example.com", password="secret"):
     response = client.get("/admin/")
     html = response.get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     return client.post("/admin/", data={"email": email, "password": password, "csrf_token": token})
 
 
@@ -189,6 +190,28 @@ def test_forms_list_shows_standalone_training_action_only_for_training_forms(adm
     assert f'/admin/forms/{training_form_id}/training-management' in html
     assert f'/admin/forms/{ordinary_form_id}/training-management' not in html
     assert f'/admin/forms/{training_form_id}/edit?tab=trainings' not in html
+
+
+def test_forms_list_filters_keep_sorting_permissions_and_filter_row(admin_app, admin_client):
+    user_id = create_user(admin_app, email="manager@example.com", role="form_manager")
+    create_form(admin_app, slug="alpha", user_id=user_id)
+    create_form(admin_app, slug="beta", user_id=user_id)
+    create_form(admin_app, slug="alpha_foreign")
+    login(admin_client, email="manager@example.com")
+
+    html = admin_client.get("/admin/forms?slug=alpha&sort=name&direction=desc").get_data(as_text=True)
+    assert "<code>alpha</code>" in html
+    assert "<code>beta</code>" not in html
+    assert "alpha_foreign" not in html  # a filter never widens access
+    assert 'name="slug" value="alpha"' in html
+    assert re.search(r'name="sort"\s+value="name"', html)
+    assert re.search(r'name="direction"\s+value="desc"', html)
+    assert "/admin/forms?slug=alpha&amp;sort=slug&amp;direction=asc" in html
+
+    empty = admin_client.get("/admin/forms?slug=missing").get_data(as_text=True)
+    assert "Nie znaleziono formularzy." in empty
+    assert 'name="slug" value="missing"' in empty
+    assert 'href="/admin/forms">Wyczyść filtry</a>' in empty
 
 
 def _inline_training_payload(**overrides):
@@ -2600,7 +2623,7 @@ def test_return_for_correction_action_is_visible_and_uses_application_prefix(adm
     assert 'class="admin-modal__checks"' in html
     assert 'class="admin-modal__footer"' in html
     assert 'name="reason" rows="3" required maxlength="5000" autofocus' in html
-    assert 'document.body.classList.toggle("admin-modal-open"' in html
+    assert 'document.body.classList.toggle( "admin-modal-open"' in " ".join(html.split())
     assert 'if (event.key === "Escape")' in html
     assert 'dialog.returnFocusTarget?.focus()' in html
 
@@ -2973,8 +2996,8 @@ def test_super_admin_unblocks_agreement_and_preserves_audit_history(admin_app, a
 
     monkeypatch.setattr(
         admin_app.extensions["services"].audit_log_service,
-        "log_event",
-        lambda *args, **kwargs: captured.update({"args": args, "kwargs": kwargs}),
+        "write_pending",
+        lambda marker: captured.update(marker["event"]),
     )
     response = admin_client.post(
         f"/admin/submissions/{submission_id}/agreement/unblock",
@@ -2999,7 +3022,7 @@ def test_super_admin_unblocks_agreement_and_preserves_audit_history(admin_app, a
         assert event.previous_status == "AGREEMENT_BLOCKED"
         assert event.new_status == "AGREEMENT_READY"
         assert event.reason == "Potwierdzono wyjątek po dodatkowej weryfikacji."
-    assert captured["args"][0] == "AGREEMENT_UNBLOCKED"
+    assert captured["event_type"] == "AGREEMENT_UNBLOCKED"
 
     public_status = admin_client.get(
         f"/api/submissions/{submission_id}/acceptance-status?token=blocked-access-token"
@@ -3305,7 +3328,8 @@ def test_qualification_recheck_auto_rejects_selected_submission(
     monkeypatch.setattr(
         services.mail_dispatch_service,
         "dispatch_auto_rejected_by_condition",
-        lambda submission_id, evaluation: sent.append(submission_id),
+        lambda submission_id, evaluation, operation_id="": sent.append(submission_id)
+        or SimpleNamespace(status="sent", error_message=""),
     )
 
     login(admin_client)
@@ -3601,7 +3625,8 @@ def test_qualification_recheck_reopens_only_qualification_auto_rejection(
     monkeypatch.setattr(
         services.mail_dispatch_service,
         "dispatch_auto_rejected_by_condition",
-        lambda submission_id, evaluation: sent.append(submission_id),
+        lambda submission_id, evaluation, operation_id="": sent.append(submission_id)
+        or SimpleNamespace(status="sent", error_message=""),
     )
 
     login(admin_client)
@@ -3799,7 +3824,8 @@ def test_qualification_recheck_does_not_resend_auto_rejection_mail(
     monkeypatch.setattr(
         services.mail_dispatch_service,
         "dispatch_auto_rejected_by_condition",
-        lambda submission_id, evaluation: sent.append(submission_id),
+        lambda submission_id, evaluation, operation_id="": sent.append(submission_id)
+        or SimpleNamespace(status="sent", error_message=""),
     )
 
     login(admin_client)
@@ -4051,7 +4077,7 @@ def test_admin_login(admin_app, admin_client):
 def test_admin_login_allows_only_local_next(admin_app, admin_client, next_target, expected_suffix):
     create_user(admin_app)
     login_page = admin_client.get(f"/admin/?next={next_target}")
-    token = login_page.get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(login_page.get_data(as_text=True))
 
     response = admin_client.post(
         f"/admin/?next={next_target}",
@@ -4073,7 +4099,10 @@ def test_admin_login_clears_anonymous_session_state(admin_app, admin_client):
 
     assert response.status_code == 302
     with admin_client.session_transaction() as session:
-        assert set(session) == {"admin_user_id", "admin_csrf_token", "admin_session_version"}
+        assert set(session) == {
+            "admin_user_id", "admin_csrf_token", "admin_session_version", "admin_session_id",
+            "admin_session_started_at", "admin_session_seen_at",
+        }
 
 
 def test_admin_login_rate_limit_is_database_backed(admin_app, admin_client):
@@ -4159,7 +4188,7 @@ def test_regular_admin_cannot_delete_form(admin_app, admin_client):
     admin_id = create_user(admin_app, email="regular@example.com", role="admin")
     form_id = create_form(admin_app, slug="owned", name="Owned", user_id=admin_id)
     login(admin_client, email="regular@example.com")
-    token = admin_client.get("/admin/forms").get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(admin_client.get("/admin/forms").get_data(as_text=True))
 
     response = admin_client.post(f"/admin/forms/{form_id}/delete", data={"csrf_token": token})
 
@@ -4177,7 +4206,7 @@ def test_super_admin_delete_removes_form_from_database(admin_app, admin_client):
     create_user(admin_app)
     form_id = create_form(admin_app, slug="delete_me", name="Delete me", is_active=True, is_public=True)
     login(admin_client)
-    token = admin_client.get("/admin/forms").get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(admin_client.get("/admin/forms").get_data(as_text=True))
 
     response = admin_client.post(f"/admin/forms/{form_id}/delete", data={"csrf_token": token})
 
@@ -4198,7 +4227,7 @@ def test_super_admin_delete_blocks_form_with_submissions(admin_app, admin_client
         db.add(FormSubmission(submission_id="abc", form_slug="with_submission", form_name="With submission"))
         db.commit()
     login(admin_client)
-    token = admin_client.get("/admin/forms").get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(admin_client.get("/admin/forms").get_data(as_text=True))
 
     response = admin_client.post(f"/admin/forms/{form_id}/delete", data={"csrf_token": token})
 
@@ -4210,7 +4239,7 @@ def test_super_admin_delete_blocks_form_with_submissions(admin_app, admin_client
 def test_logo_upload_rejects_invalid_image_content(admin_app, admin_client):
     create_user(admin_app)
     login(admin_client)
-    token = admin_client.get("/admin/logos").get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(admin_client.get("/admin/logos").get_data(as_text=True))
 
     response = admin_client.post(
         "/admin/logos",
@@ -4307,7 +4336,7 @@ def test_form_edit_saves_logo_alignment(admin_app, admin_client):
     form_id = create_form(admin_app, slug="alignment_form", name="Alignment Form")
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/edit").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/edit",
@@ -4336,7 +4365,7 @@ def test_form_edit_saves_validates_and_resets_logo_width(admin_app, admin_client
     login(admin_client)
     url = f"/admin/forms/{form_id}/edit?tab=appearance"
     page = admin_client.get(url).get_data(as_text=True)
-    token = page.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(page)
     assert 'name="logo_width_px"' in page
     assert "Przywróć domyślny rozmiar" in page
     payload = {"csrf_token": token, "active_tab": "appearance", "name": "Logo Width",
@@ -4364,7 +4393,7 @@ def test_form_description_editor_persists_and_renders_in_preview(admin_app, admi
     editor_html = admin_client.get(edit_url).get_data(as_text=True)
     assert 'contenteditable="true" role="textbox"' in editor_html
     assert 'data-description-toolbar' in editor_html
-    token = editor_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(editor_html)
     description = '<p class="form-description-align-justify"><strong>Opis</strong></p><ul><li>Punkt</li></ul>'
     response = admin_client.post(edit_url, data={
         "csrf_token": token, "name": "Opis", "slug": "rich_description", "title": "Opis",
@@ -4431,7 +4460,7 @@ def test_upload_form_detects_fields(admin_app, admin_client):
             {"type": "select", "name": "status", "label": "Status", "options": ["A", "B"]},
         ],
     }
-    token = admin_client.get("/admin/forms/upload").get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(admin_client.get("/admin/forms/upload").get_data(as_text=True))
 
     response = admin_client.post(
         "/admin/forms/upload",
@@ -4458,7 +4487,7 @@ def test_upload_form_preserves_polish_characters_and_workflow(admin_app, admin_c
             "steps": [{"id": "submission", "type": "end", "triggers": ["application_submitted"]}],
         },
     }
-    token = admin_client.get("/admin/forms/upload").get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(admin_client.get("/admin/forms/upload").get_data(as_text=True))
 
     response = admin_client.post(
         "/admin/forms/upload",
@@ -4483,7 +4512,7 @@ def test_upload_html_form_redirects_to_fields(admin_app, admin_client):
     create_user(admin_app)
     login(admin_client)
     html_form = b'<form><input name="email" type="email" required><textarea name="opis"></textarea></form>'
-    token = admin_client.get("/admin/forms/upload").get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(admin_client.get("/admin/forms/upload").get_data(as_text=True))
 
     response = admin_client.post(
         "/admin/forms/upload",
@@ -4508,7 +4537,7 @@ def test_upload_html_form_redirects_to_fields(admin_app, admin_client):
         assert all(field.required for field in form.fields)
         assert form.name == "HTML Form"
         assert form.title == "Publiczny formularz HTML"
-        assert form.description == "Opis z kreatora"
+        assert form.description == "<p>Opis z kreatora</p>"
         assert form.label_text == "PROJEKT TEST"
 
 
@@ -4556,7 +4585,7 @@ def test_upload_form_saves_basic_mail_and_appearance_settings_for_public_views(a
         form = db.query(Form).filter_by(slug="ustawienia_importu").one()
         assert form.name == "Nazwa administratora"
         assert form.title == "Tytuł publiczny administratora"
-        assert form.description == "Opis publiczny administratora"
+        assert form.description == "<p>Opis publiczny administratora</p>"
         assert form.sort_order == 17
         assert form.label_text == "PROJEKT IMPORT"
         assert form.label_color == "#123456"
@@ -4648,7 +4677,7 @@ def test_super_admin_manages_import_instruction_and_download_is_protected(admin_
     create_user(admin_app, email="manager-instruction@example.com", role="form_manager")
     login(admin_client)
     documents_page = admin_client.get("/admin/site/documents")
-    token = documents_page.get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(documents_page.get_data(as_text=True))
 
     response = admin_client.post(
         "/admin/site/documents",
@@ -4697,7 +4726,7 @@ def test_html_import_instruction_is_downloaded_as_attachment(admin_app, admin_cl
     create_user(admin_app)
     login(admin_client)
     page = admin_client.get("/admin/site/documents").get_data(as_text=True)
-    token = page.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(page)
     response = admin_client.post(
         "/admin/site/documents",
         data={
@@ -4734,7 +4763,7 @@ def test_workflow_can_be_edited_after_json_import(admin_app, admin_client):
     form_id = create_form(admin_app, slug="workflow_form", name="Workflow Form", definition_json=definition)
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/edit").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/edit",
@@ -4794,7 +4823,7 @@ def test_new_submission_notification_editor_saves_draft_and_requires_form_permis
     assert len(step_ids) >= 2
     assert f'value="{step_ids[0]}"' in page.get_data(as_text=True)
     assert "Formularz zgłoszeniowy" in page.get_data(as_text=True)
-    token = page.get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(page.get_data(as_text=True))
     payload = {"csrf_token": token, "active_tab": "emails", "name": "Wniosek",
                "slug": "admin-notice-settings", "title": "Wniosek",
                "new_submission_notification_present": "1",
@@ -4835,7 +4864,7 @@ def test_new_submission_notification_editor_saves_draft_and_requires_form_permis
     assert limited.get(f"/admin/forms/{form_id}/edit?tab=emails").status_code == 403
     workflow_page = limited.get(f"/admin/forms/{form_id}/edit?tab=workflow")
     assert workflow_page.status_code == 200
-    workflow_token = workflow_page.get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    workflow_token = csrf_token(workflow_page.get_data(as_text=True))
     denied = limited.post(f"/admin/forms/{form_id}/edit", data={
         **payload, "csrf_token": workflow_token, "active_tab": "workflow",
         "new_submission_notification_email": "stolen@example.org"})
@@ -4941,7 +4970,7 @@ def test_form_fields_can_be_edited(admin_app, admin_client):
     html = admin_client.get(f"/admin/forms/{form_id}/fields").get_data(as_text=True)
     assert "Dostępność w procesie" in html
     assert f'field_' in html and "_availability_0_visible" in html
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     with session_factory() as db:
         field = db.query(FormField).filter_by(form_id=form_id, name="email").one()
         field_id = field.id
@@ -5002,7 +5031,7 @@ def test_visual_form_builder_saves_layout_and_reopens_it(admin_app, admin_client
     assert "Dostępność w etapach" in html
     assert "Użyj w deklaracji" in html
     assert "data-builder-workflow-steps" in html
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     response = admin_client.post(
         f"/admin/forms/{form_id}/fields",
         data={"csrf_token": token, "action": "builder_save", "builder_state": json.dumps(state)},
@@ -5042,7 +5071,7 @@ def test_form_field_availability_uses_configured_workflow_steps(admin_app, admin
         field_id = field.id
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/fields").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     response = admin_client.post(
         f"/admin/forms/{form_id}/fields",
         data={
@@ -5081,7 +5110,7 @@ def test_form_field_can_be_added_and_deactivated_without_removing_history(admin_
         db.commit()
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/fields").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/fields",
@@ -5103,7 +5132,7 @@ def test_form_field_can_be_added_and_deactivated_without_removing_history(admin_
         assert field.options == ["Python", "Excel"]
 
     html = admin_client.get(f"/admin/forms/{form_id}/fields").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     response = admin_client.post(
         f"/admin/forms/{form_id}/fields",
         data={"csrf_token": token, "action": f"delete:{field_id}"},
@@ -5172,7 +5201,7 @@ def test_officer_decision_visible_and_quick_update(admin_app, admin_client):
         submission_pk = submission.id
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/submissions").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/submissions/{submission_pk}/decision",
@@ -5381,7 +5410,7 @@ def test_form_manager_can_edit_arbitrary_instruction_stages(admin_app, admin_cli
     assert payload["instruction"]["next_action"] == "Wykonaj własną czynność."
 
     edit_html = admin_client.get(f"/admin/forms/{form_id}/edit").get_data(as_text=True)
-    token = edit_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(edit_html)
     response = admin_client.post(
         f"/admin/forms/{form_id}/edit",
         data={
@@ -5423,7 +5452,7 @@ def test_officer_decision_does_not_send_automatic_mail(admin_app, admin_client):
     admin_app.extensions["services"].mail_dispatch_service.dispatch_decision_email = lambda submission_id, decision: calls.append((submission_id, decision))
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/submissions").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     first = admin_client.post(
         f"/admin/forms/{form_id}/submissions/{submission_pk}/decision",
@@ -5464,7 +5493,7 @@ def test_officer_decision_update_rolls_back_when_decision_audit_table_is_missing
     admin_app.extensions["services"].mail_dispatch_service.dispatch_decision_email = lambda submission_id, decision: calls.append((submission_id, decision))
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/submissions").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     path = (f"/admin/forms/{form_id}/submissions/decisions" if bulk
             else f"/admin/forms/{form_id}/submissions/{submission_pk}/decision")
@@ -5510,7 +5539,7 @@ def test_bulk_officer_decision_update_saves_all_rows(admin_app, admin_client):
     admin_app.extensions["services"].mail_dispatch_service.dispatch_decision_email = lambda submission_id, decision: calls.append((submission_id, decision))
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/submissions").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/submissions/decisions",
@@ -5555,7 +5584,7 @@ def test_bulk_officer_decision_update_requires_reason_for_rejection_or_correctio
         submission_pk = submission.id
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/submissions").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/submissions/decisions",
@@ -5894,7 +5923,7 @@ def test_send_mail_logs_email(admin_app, admin_client, monkeypatch):
     sent = []
     admin_app.extensions["notification_service"].smtp_sender = lambda **kwargs: sent.append(kwargs)
     login(admin_client)
-    token = admin_client.get(f"/admin/forms/{form_id}/submissions/{submission_pk}/mail").get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(admin_client.get(f"/admin/forms/{form_id}/submissions/{submission_pk}/mail").get_data(as_text=True))
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/submissions/{submission_pk}/mail",
@@ -5946,7 +5975,7 @@ def test_manual_mail_attachments_are_selected_per_submission(admin_app, admin_cl
     admin_app.extensions["notification_service"].smtp_sender = lambda **kwargs: sent.append(kwargs)
     login(admin_client)
     page = admin_client.get(f"/admin/forms/{form_id}/submissions/{first_pk}/mail").get_data(as_text=True)
-    token = page.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(page)
     assert "one.pdf" in page and "two.pdf" in page and "other.pdf" not in page
     assert f'value="{oversized_file}" disabled' in page
 
@@ -6070,7 +6099,7 @@ def test_send_mail_uses_first_template_when_manual_fields_are_empty(admin_app, a
     sent = []
     admin_app.extensions["notification_service"].smtp_sender = lambda **kwargs: sent.append(kwargs)
     login(admin_client)
-    token = admin_client.get(f"/admin/forms/{form_id}/submissions/{submission_pk}/mail").get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(admin_client.get(f"/admin/forms/{form_id}/submissions/{submission_pk}/mail").get_data(as_text=True))
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/submissions/{submission_pk}/mail",
@@ -6106,7 +6135,7 @@ def test_send_mail_without_template_is_skipped(admin_app, admin_client):
     admin_app.extensions["notification_service"].smtp_sender = lambda **kwargs: sent.append(kwargs)
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/submissions/{submission_pk}/mail").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     assert "Mail systemowy" in html
 
     response = admin_client.post(
@@ -6143,7 +6172,7 @@ def test_send_mail_failure_flash_includes_error_reason(admin_app, admin_client):
 
     admin_app.extensions["notification_service"].smtp_sender = fail_smtp
     login(admin_client)
-    token = admin_client.get(f"/admin/forms/{form_id}/submissions/{submission_pk}/mail").get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(admin_client.get(f"/admin/forms/{form_id}/submissions/{submission_pk}/mail").get_data(as_text=True))
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/submissions/{submission_pk}/mail",
@@ -6202,7 +6231,7 @@ def test_send_bulk_mail_to_selected_submissions_uses_matching_template(admin_app
     admin_app.extensions["notification_service"].smtp_sender = lambda **kwargs: sent.append(kwargs)
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/submissions").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     missing_csrf = admin_client.post(
         f"/admin/forms/{form_id}/submissions/mail-selected",
@@ -6250,14 +6279,14 @@ def test_pending_required_audit_blocks_manual_and_bulk_mail(admin_app, admin_cli
     admin_app.extensions["notification_service"].smtp_sender = lambda **kwargs: sent.append(kwargs)
     login(admin_client)
     detail = admin_client.get(f"/admin/forms/{form_id}/submissions/{submission_pk}/mail")
-    detail_token = detail.get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    detail_token = csrf_token(detail.get_data(as_text=True))
 
     manual = admin_client.post(
         f"/admin/forms/{form_id}/submissions/{submission_pk}/mail",
         data={"csrf_token": detail_token, "to_email": "jan@example.com"},
     )
     list_html = admin_client.get(f"/admin/forms/{form_id}/submissions").get_data(as_text=True)
-    list_token = list_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    list_token = csrf_token(list_html)
     bulk = admin_client.post(
         f"/admin/forms/{form_id}/submissions/mail-selected",
         data={"csrf_token": list_token, "submission_ids": ["audit-pending-mail"]},
@@ -6284,7 +6313,7 @@ def test_bulk_mail_opens_composer_with_preview_variables_and_missing_addresses(a
         db.commit()
     login(admin_client)
     list_html = admin_client.get(f"/admin/forms/{form_id}/submissions").get_data(as_text=True)
-    token = list_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(list_html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/submissions/mail-selected",
@@ -6329,7 +6358,7 @@ def test_mail_template_delete_allowed_for_all_managing_roles(admin_app, admin_cl
         template_id = template.id
     login(admin_client, email=email)
     html = admin_client.get(f"/admin/forms/{form_id}/mail-templates").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(f"/admin/forms/{form_id}/mail-templates/{template_id}/delete", data={"csrf_token": token})
 
@@ -6375,7 +6404,7 @@ def test_mail_template_delete_requires_manage_permission(admin_app, admin_client
         db.commit()
         template_id = template.id
     login(admin_client, email="viewer@example.com")
-    token = admin_client.get("/admin/forms").get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(admin_client.get("/admin/forms").get_data(as_text=True))
     response = admin_client.post(f"/admin/forms/{form_id}/mail-templates/{template_id}/delete", data={"csrf_token": token})
 
     assert response.status_code == 403
@@ -6397,7 +6426,7 @@ def test_zip_mail_template_import_reads_content_text_and_assets(admin_app, admin
         archive.writestr("images/logo.png", b"png-bytes")
     zip_buffer.seek(0)
     html = admin_client.get(f"/admin/forms/{form_id}/mail-templates/import-zip").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/mail-templates/import-zip",
@@ -6434,7 +6463,7 @@ def test_html_mail_template_import_is_primary_path(admin_app, admin_client):
     assert "Import ZIP (zaawansowane)" in list_html
 
     html = admin_client.get(f"/admin/forms/{form_id}/mail-templates/import-html").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     response = admin_client.post(
         f"/admin/forms/{form_id}/mail-templates/import-html",
         data={
@@ -6662,7 +6691,7 @@ def test_mail_template_submission_details_toggle_persists_and_updates_preview(ad
     login(admin_client)
     editor_url = f"/admin/forms/{form_id}/mail-templates/new"
     editor_html = admin_client.get(editor_url).get_data(as_text=True)
-    token = editor_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(editor_html)
     editor = lxml_html.fromstring(editor_html)
     checkbox = editor.xpath('//input[@type="checkbox" and @name="include_submission_details"]')[0]
     assert checkbox.get("checked") is not None
@@ -6784,7 +6813,7 @@ def test_mail_template_live_preview_endpoint_uses_fallback_context_without_submi
     login(admin_client)
     editor_response = admin_client.get(f"/admin/forms/{form_id}/mail-templates/new")
     editor_html = editor_response.get_data(as_text=True)
-    token = editor_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(editor_html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/mail-templates/preview",
@@ -6830,7 +6859,7 @@ def test_mail_template_preview_omits_empty_optional_sections(
     form_id = create_form(admin_app, slug="mail_preview_optional", name="Formularz")
     login(admin_client)
     editor_html = admin_client.get(f"/admin/forms/{form_id}/mail-templates/new").get_data(as_text=True)
-    token = editor_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(editor_html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/mail-templates/preview",
@@ -6965,7 +6994,7 @@ def test_mail_variables_follow_form_and_submission_version(admin_app, admin_clie
     assert admin_client.get(f"/admin/forms/{first_id}/mail-variables?submission_id={foreign_pk}").status_code == 404
     assert admin_client.get(f"/admin/forms/{first_id}/mail-variables?submission_id=invalid").status_code == 400
     editor = admin_client.get(f"/admin/forms/{first_id}/mail-templates/new").get_data(as_text=True)
-    token = editor.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(editor)
     preview = admin_client.post(f"/admin/forms/{first_id}/mail-templates/preview", data={
         "csrf_token": token, "preview_submission_id": str(old_pk),
         "body_html": "<p>{{ old_field }} | {{ current_field }} | {{ participant.first_name }}</p>",
@@ -6982,7 +7011,7 @@ def test_mail_preview_reports_unknown_variable_without_server_error(admin_app, a
     form_id = create_form(admin_app, slug="unknown_mail_variable", name="Nieznana zmienna")
     login(admin_client)
     editor_html = admin_client.get(f"/admin/forms/{form_id}/mail-templates/new").get_data(as_text=True)
-    token = editor_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(editor_html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/mail-templates/preview",
@@ -7080,7 +7109,7 @@ def test_mail_template_live_preview_renders_available_training_formats_from_form
         db.commit()
     login(admin_client)
     editor_html = admin_client.get(f"/admin/forms/{form_id}/mail-templates/new").get_data(as_text=True)
-    token = editor_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(editor_html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/mail-templates/preview",
@@ -7237,7 +7266,7 @@ def test_super_admin_can_upload_logo(admin_app, admin_client):
     create_user(admin_app)
     login(admin_client)
     html = admin_client.get("/admin/logos").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     png_bytes = (
         b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
         b"\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00"
@@ -7265,7 +7294,7 @@ def test_super_admin_can_upload_logo(admin_app, admin_client):
         logo_id = logo.id
 
     edit_html = admin_client.get(f"/admin/logos/{logo_id}/edit").get_data(as_text=True)
-    edit_token = edit_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    edit_token = csrf_token(edit_html)
     response = admin_client.post(
         f"/admin/logos/{logo_id}/edit",
         data={"csrf_token": edit_token, "name": "Logo po zmianie"},
@@ -7299,7 +7328,7 @@ def test_super_admin_can_toggle_logo_and_fetch_asset(admin_app, admin_client):
         logo_id = logo.id
 
     html = admin_client.get("/admin/logos").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     assert "Logo" in html
     assert admin_client.get(f"/admin/logos/{logo_id}/asset").status_code == 200
 
@@ -7381,7 +7410,7 @@ def test_regular_admin_can_select_existing_logo_but_not_upload(admin_app, admin_
         logo_id = logo.id
     login(admin_client, email="manager@example.com")
     html = admin_client.get(f"/admin/forms/{form_id}/edit").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/edit",
@@ -7439,7 +7468,7 @@ def test_mail_footer_uses_logo_library_instead_of_manual_path(admin_app, admin_c
     assert "Brak logo" in html
     assert "Logo UMWL" in html
     assert "Logo można dodać tylko z poziomu konta super_admin." in html
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/mail-footers/new",
@@ -7491,7 +7520,7 @@ def test_mail_footer_rejects_inactive_logo(admin_app, admin_client):
     html = admin_client.get(f"/admin/forms/{form_id}/mail-footers/new").get_data(as_text=True)
     assert "Aktywne logo" in html
     assert "Nieaktywne logo" not in html
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/mail-footers/new",
@@ -7552,7 +7581,7 @@ def test_super_admin_can_block_user(admin_app, admin_client):
     create_user(admin_app)
     user_id = create_user(admin_app, email="blocked@example.com", role="form_manager")
     login(admin_client)
-    token = admin_client.get("/admin/users").get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(admin_client.get("/admin/users").get_data(as_text=True))
 
     response = admin_client.post(f"/admin/users/{user_id}/toggle-block", data={"csrf_token": token})
 
@@ -7570,7 +7599,7 @@ def test_super_admin_can_change_user_password(admin_app, admin_client):
     user_id = create_user(admin_app, email="password@example.com", role="form_manager")
     login(admin_client)
     html = admin_client.get(f"/admin/users/{user_id}/password").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/users/{user_id}/password",
@@ -7593,7 +7622,7 @@ def test_super_admin_can_delete_user(admin_app, admin_client):
     user_id = create_user(admin_app, email="delete@example.com", role="form_manager")
     form_id = create_form(admin_app, slug="delete_user_form", name="Delete User Form", user_id=user_id)
     login(admin_client)
-    token = admin_client.get("/admin/users").get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(admin_client.get("/admin/users").get_data(as_text=True))
 
     response = admin_client.post(f"/admin/users/{user_id}/delete", data={"csrf_token": token})
 
@@ -7633,7 +7662,7 @@ def test_training_settings_stay_in_form_editor_and_catalog_is_managed_standalone
     form_id = create_form(admin_app, slug="training_form", name="Training Form", definition_json=definition)
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/edit").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/edit",
@@ -7878,10 +7907,7 @@ def test_training_settings_stay_in_form_editor_and_catalog_is_managed_standalone
     assert "12,00 zł" in training_html
     assert "Przynieś własny laptop." in training_html
     assert "Dostępne" in training_html
-    assert "Zajęte" in training_html
-    assert "Limit" in training_html
-    assert ">10</dd>" in training_html
-    assert ">5</dd>" in training_html
+    assert "Dostępne miejsca: 5" in training_html
     assert "Zostało niewiele miejsc." in training_html
     assert "Tego komentarza nie pokazuj." not in training_html
     assert "01.09.2026, 09:00–12:00" in training_html
@@ -7900,7 +7926,7 @@ def test_training_settings_stay_in_form_editor_and_catalog_is_managed_standalone
         db.commit()
 
     management_html = admin_client.get(f"/admin/forms/{form_id}/training-management").get_data(as_text=True)
-    token = management_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(management_html)
     lower_limit_response = admin_client.post(
         f"/admin/forms/{form_id}/training-management/s1/catalog",
         data=_inline_training_payload(
@@ -7923,8 +7949,7 @@ def test_training_settings_stay_in_form_editor_and_catalog_is_managed_standalone
         assert [item.training_id for item in selected] == ["s1", "s2"]
         assert all(item.is_locked for item in selected)
 
-    edit_html = admin_client.get(f"/admin/forms/{form_id}/edit?tab=trainings").get_data(as_text=True)
-    token = edit_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = admin_csrf(admin_client)
     close_response = admin_client.post(
         f"/admin/forms/{form_id}/training-selection/toggle",
         data={"csrf_token": token},
@@ -8033,7 +8058,7 @@ def test_workflow_editor_can_preserve_catalog_without_can_edit_form(admin_app, a
     )
     login(admin_client, email="training-workflow-editor@example.com")
     page = admin_client.get(f"/admin/forms/{form_id}/edit?tab=workflow")
-    token = page.get_data(as_text=True).split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(page.get_data(as_text=True))
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/edit",
@@ -8091,6 +8116,7 @@ def test_declaration_download_disabled_before_declaration_form_is_completed(admi
                 submission_id="decl-1",
                 form_slug="declaration_flow",
                 form_name="Declaration Flow",
+                process_status="DECLARATION_READY",
                 officer_decision="accepted",
                 acceptance_required="Tak",
                 declaration_required="Tak",
@@ -8333,7 +8359,7 @@ def test_submission_bulk_menu_layout_and_selection_in_browser(admin_app, admin_c
         assert confirm.is_visible()
         assert "trwale usunąć to zgłoszenie" in confirm.inner_text()
         confirm.locator("[data-admin-modal-close]").click()
-        page.locator("[data-admin-action-toggle]").focus()
+        page.locator("tbody [data-admin-action-toggle]").focus()
         page.keyboard.press("Enter")
         assert page.get_by_role("menuitem", name="Archiwizuj zgłoszenie").is_visible()
         page.get_by_role("menuitem", name="Archiwizuj zgłoszenie").click()
@@ -8341,7 +8367,7 @@ def test_submission_bulk_menu_layout_and_selection_in_browser(admin_app, admin_c
         assert "BULK-LAYOUT" in confirm.inner_text()
         confirm.locator("[data-admin-modal-close]").click()
         page.keyboard.press("Escape")
-        assert page.locator("[data-admin-action-toggle]").get_attribute("aria-expanded") == "false"
+        assert page.locator("tbody [data-admin-action-toggle]").get_attribute("aria-expanded") == "false"
         assert not errors
         browser.close()
 
@@ -8408,7 +8434,7 @@ def test_form_regulation_upload_and_public_link(admin_app, admin_client):
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/edit").get_data(as_text=True)
     assert "Ten formularz nie ma wgranego regulaminu" in html
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/edit",
@@ -8478,7 +8504,7 @@ def test_super_admin_can_edit_contact_page_and_regular_admin_cannot(admin_app, a
     create_user(admin_app)
     login(admin_client)
     html = admin_client.get("/admin/site/contact").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         "/admin/site/contact",
@@ -8512,7 +8538,7 @@ def test_contact_menu_footer_and_multiple_phones(admin_app, admin_client):
     assert "Dodaj telefon" in html
     assert "Usuń telefon" in html
     assert "Podgląd" in html
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         "/admin/site/contact",
@@ -8549,7 +8575,7 @@ def test_contact_menu_footer_and_multiple_phones(admin_app, admin_client):
         assert [item["number"] for item in page.phones] == ["111", "222", "333"]
 
     html = admin_client.get("/admin/site/contact").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     response = admin_client.post(
         "/admin/site/contact",
         data={
@@ -8574,7 +8600,7 @@ def test_service_documents_show_links_in_footer(admin_app, admin_client):
     create_user(admin_app)
     login(admin_client)
     html = admin_client.get("/admin/site/documents").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         "/admin/site/documents",
@@ -8676,7 +8702,7 @@ def test_global_and_form_footer_editors_render_preview_and_sanitize_html(admin_a
     assert 'name="logo_position"' in global_html
     assert "{{ footer_logo }}" in global_html
     assert "Logo w stopce jest niezależne od logo formularza i logo platformy." in global_html
-    token = global_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(global_html)
     response = admin_client.post(
         "/admin/mail-footer",
         data={
@@ -8724,7 +8750,7 @@ def test_mail_footer_rejects_invalid_logo_layout(admin_app, admin_client, field,
     create_user(admin_app)
     login(admin_client)
     html = admin_client.get("/admin/mail-footer").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     data = {
         "csrf_token": token,
         "name": "Stopka",
@@ -8750,7 +8776,7 @@ def test_form_admin_can_save_footer_logo_size_and_position(admin_app, admin_clie
     form_id = create_form(admin_app, slug="footer_layout", user_id=manager_id)
     login(admin_client, email="footer-manager@example.com")
     html = admin_client.get(f"/admin/forms/{form_id}/mail-footers/new").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/mail-footers/new",
@@ -8781,7 +8807,7 @@ def test_form_manager_saves_custom_smtp_with_encrypted_hidden_password(admin_app
     form_id = create_form(admin_app, slug="mail_form", name="Mail form", user_id=manager_id)
     login(admin_client, email="manager@example.com")
     edit_html = admin_client.get(f"/admin/forms/{form_id}/edit").get_data(as_text=True)
-    token = edit_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(edit_html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/edit",
@@ -8838,7 +8864,7 @@ def test_system_mail_settings_are_superadmin_only_and_password_is_hidden(admin_a
     assert 'href="/admin/mail-settings/layout"' in html
     assert 'href="/admin/mail-settings/system-templates/submission_received"' in html
     assert "Położenie logo w mailu" not in html
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         "/admin/mail-settings",
@@ -8909,7 +8935,7 @@ def test_superadmin_deletes_used_logo_with_safe_detach_and_regular_admin_is_bloc
     html = admin_client.get("/admin/logos").get_data(as_text=True)
     assert "Przypisane formularze: 1" in html
     assert f"/admin/logos/{logo_id}/delete" in html
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     response = admin_client.post(f"/admin/logos/{logo_id}/delete", data={"csrf_token": token, "detach": "1"})
     assert response.status_code == 302
     with create_session_factory(admin_app.config["DATABASE_URL"])() as db:
@@ -9598,7 +9624,7 @@ def test_workflow_builder_saves_order_and_generates_user_instructions(admin_app,
     form_id = create_form(admin_app, slug="save_visual_workflow", definition_json=readable_workflow_definition())
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/edit").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     workflow = readable_workflow_definition()["workflow"]
     workflow["steps"] = [workflow["steps"][1], workflow["steps"][0], workflow["steps"][2]]
     workflow["initial_step"] = "submission"
@@ -9652,7 +9678,7 @@ def test_workflow_builder_preserves_manual_diagram_layout_after_save(admin_app, 
     )
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/edit?tab=workflow").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     workflow = readable_workflow_definition()["workflow"]
     workflow["diagram_layout"] = {
         "nodes": {
@@ -9938,7 +9964,7 @@ def test_workflow_instruction_html_is_sanitized_before_save_and_returned_as_safe
     form_id = create_form(admin_app, slug="safe_instruction", definition_json=readable_workflow_definition())
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/edit").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     workflow = readable_workflow_definition()["workflow"]
     workflow["steps"][0]["description"] = '<p onclick="bad()"><strong>Ważny etap</strong><script>bad()</script></p>'
     workflow["steps"][0]["next_action"] = '<a href="https://example.com" onclick="bad()">Czytaj dalej</a><img src=x>'
@@ -10012,7 +10038,7 @@ def test_workflow_builder_rejects_missing_initial_stage(admin_app, admin_client)
     form_id = create_form(admin_app, slug="invalid_visual_workflow", definition_json=readable_workflow_definition())
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/edit").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/edit",
@@ -10066,7 +10092,7 @@ def test_workflow_builder_repairs_office_confirmation_path_before_save(admin_app
     form_id = create_form(admin_app, slug="repair_confirmation_path", definition_json=definition)
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/edit?tab=workflow").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/edit",
@@ -10556,7 +10582,7 @@ def test_agreement_template_test_selects_training_and_opens_preview_in_browser(a
             css_path = static_root / relative_path
 
             if css_path.is_file() and css_path.suffix == ".css":
-                page.add_style_tag(path=str(css_path))
+                page.add_style_tag(content=read_css(css_path))
         page.locator("[data-agreement-template-test]").evaluate("element => { element.dataset.previewUrl = 'https://preview.test/preview'; element.dataset.pdfUrl = 'https://preview.test/example.pdf'; }")
         assert page.locator("[data-agreement-preview-training-field]").is_hidden()
         assert page.locator("[data-agreement-preview-open]").is_enabled()
@@ -10568,7 +10594,7 @@ def test_agreement_template_test_selects_training_and_opens_preview_in_browser(a
         assert "training_id=kadry" in page.locator("[data-agreement-preview-pdf]").get_attribute("href")
         page.locator("[data-agreement-preview-open]").click()
         assert page.locator("#agreement-preview-dialog").evaluate("dialog => dialog.open") is True
-        page.wait_for_function("document.querySelector('[data-agreement-preview-frame]').srcdoc.includes('Kadry')")
+        page.wait_for_function("() => document.querySelector('[data-agreement-preview-frame]').srcdoc.includes('Kadry')")
         assert page.locator("[data-agreement-preview-page]").is_visible()
         dialog_box = page.locator("#agreement-preview-dialog").bounding_box()
         footer_box = page.locator(".agreement-preview-dialog__footer").bounding_box()
@@ -10586,13 +10612,13 @@ def test_agreement_template_test_selects_training_and_opens_preview_in_browser(a
         page.unroute("https://preview.test/**")
         page.route("https://preview.test/**", lambda route: route.fulfill(status=422, content_type="application/json", body=json.dumps({"ok": False, "error": "Brak danych wymaganych przez szablon.", "reason": "missing_context_variables", "missing_variables": ["participant_address"]})))
         page.locator("[data-agreement-preview-refresh]").click()
-        page.wait_for_function("document.querySelector('[data-agreement-preview-state]').textContent.includes('{{ participant_address }}')")
+        page.wait_for_function("() => document.querySelector('[data-agreement-preview-state]').textContent.includes('{{ participant_address }}')")
         assert "Brakujące zmienne" in page.locator("[data-agreement-preview-state]").inner_text()
         assert page.locator("[data-agreement-preview-state]").is_visible()
         assert page.locator("[data-agreement-preview-page]").is_hidden()
         current_url = page.url
         page.locator("[data-agreement-preview-modal-pdf]").click()
-        page.wait_for_function("document.querySelector('[data-agreement-preview-state]').textContent.includes('{{ participant_address }}')")
+        page.wait_for_function("() => document.querySelector('[data-agreement-preview-state]').textContent.includes('{{ participant_address }}')")
         assert page.url == current_url
         page.locator(".agreement-preview-dialog__footer [data-admin-modal-close]").click()
         assert page.locator("#agreement-preview-dialog").evaluate("dialog => dialog.open") is False
@@ -10938,7 +10964,7 @@ def test_main_form_save_merges_stale_workflow_without_replacing_newer_builder_do
     edit_html = admin_client.get(f"/admin/forms/{form_id}/edit").get_data(as_text=True)
     assert '"contract_builder_document"' in edit_html
     assert ".forEach((key) => delete workflow[key])" in edit_html
-    edit_csrf = edit_html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    edit_csrf = csrf_token(edit_html)
     newer_document = {
         "version": 1,
         "blocks": [{"type": "paragraph", "content": "Wersja B {{ participant_name }}"}],
@@ -11155,7 +11181,7 @@ def test_agreement_builder_browser_inserts_blocks_variables_and_debounces_previe
         assert page.locator("[data-builder-close-dialog]").evaluate("dialog => dialog.open") is True
         page.locator("[data-builder-close-cancel]").click()
         assert page.locator("[data-builder-close-dialog]").evaluate("dialog => dialog.open") is False
-        page.wait_for_function("document.querySelector('[data-agreement-builder-preview]').srcdoc.includes('Jan Kowalski')")
+        page.wait_for_function("() => document.querySelector('[data-agreement-builder-preview]').srcdoc.includes('Jan Kowalski')")
         preview_requests = [request for request in requests if request.url.endswith("/documents/agreement/preview")]
         assert preview_requests
         assert len(preview_requests) < 5
@@ -11163,7 +11189,7 @@ def test_agreement_builder_browser_inserts_blocks_variables_and_debounces_previe
         preview_error["active"] = True
         request_count_before_error = len(preview_requests)
         page.locator("[data-builder-preview-now]").click()
-        page.wait_for_function("document.querySelector('[data-agreement-builder-preview-state]').textContent.includes('{{ participant_address }}')")
+        page.wait_for_function("() => document.querySelector('[data-agreement-builder-preview-state]').textContent.includes('{{ participant_address }}')")
         assert "Brakujące zmienne" in page.locator("[data-agreement-builder-preview-state]").inner_text()
         requests_after_error = [request for request in requests if request.url.endswith("/documents/agreement/preview")]
         assert len(requests_after_error) == request_count_before_error + 1
@@ -11173,7 +11199,7 @@ def test_agreement_builder_browser_inserts_blocks_variables_and_debounces_previe
         assert len(requests_after_blocked_retry) == len(requests_after_error)
         preview_error["active"] = False
         page.locator('[data-builder-save="draft"]').first.click()
-        page.wait_for_function("document.querySelector('[data-agreement-builder-status]').textContent.includes('zapisany')")
+        page.wait_for_function("() => document.querySelector('[data-agreement-builder-status]').textContent.includes('zapisany')")
         saved_format = page.evaluate("JSON.parse(document.querySelector('[data-agreement-builder-json]').value).blocks.at(-1).format")
         saved_runs = page.evaluate("JSON.parse(document.querySelector('[data-agreement-builder-json]').value).blocks.at(-1).runs")
         assert saved_format == {"alignment": "justify"}
@@ -11283,7 +11309,7 @@ def test_agreement_builder_initialization_prefers_backend_and_handles_local_draf
         assert "Wartość z backendu: 42" in page.locator("[data-agreement-builder-blocks]").inner_text()
         assert page.locator("[data-agreement-builder-status]").inner_text() == "Wczytano zapisany szablon."
         assert page.evaluate("key => localStorage.getItem(key)", storage_key) is None
-        page.wait_for_function("document.querySelector('[data-agreement-builder-preview]').srcdoc.includes('Podgląd działa')")
+        page.wait_for_function("() => document.querySelector('[data-agreement-builder-preview]').srcdoc.includes('Podgląd działa')")
         assert console_errors == []
         page.close()
 
@@ -11339,7 +11365,7 @@ def test_agreement_builder_initialization_prefers_backend_and_handles_local_draf
             },
         })
         page.locator("[data-builder-preview-now]").click()
-        page.wait_for_function("document.querySelector('[data-agreement-builder-preview-state]').textContent.includes('{{ participant_address }}')")
+        page.wait_for_function("() => document.querySelector('[data-agreement-builder-preview-state]').textContent.includes('{{ participant_address }}')")
         preview_error = page.locator("[data-agreement-builder-preview-state]").inner_text()
         assert "Nie udało się wygenerować podglądu." in preview_error
         assert "Brak danych wymaganych przez zapisany szablon." in preview_error
@@ -11347,14 +11373,14 @@ def test_agreement_builder_initialization_prefers_backend_and_handles_local_draf
         preview_response.update({"status": 500, "payload": {"ok": False, "error": "Kontrolowany błąd serwera."}})
         requests_before_change = len(preview_requests)
         page.locator("[data-builder-block] [contenteditable=true]").first.fill("Nowszy lokalny szkic po zmianie")
-        page.wait_for_function("document.querySelector('[data-agreement-builder-preview-state]').textContent.includes('Kontrolowany błąd serwera.')")
+        page.wait_for_function("() => document.querySelector('[data-agreement-builder-preview-state]').textContent.includes('Kontrolowany błąd serwera.')")
         assert len(preview_requests) == requests_before_change + 1
         assert "Nie udało się wygenerować podglądu." in page.locator("[data-agreement-builder-preview-state]").inner_text()
 
         console_errors.clear()
         preview_response.update({"status": 200, "payload": {"ok": True, "html": "<main>Podgląd po błędzie działa</main>"}})
         page.locator("[data-builder-preview-now]").click()
-        page.wait_for_function("document.querySelector('[data-agreement-builder-preview]').srcdoc.includes('Podgląd po błędzie działa')")
+        page.wait_for_function("() => document.querySelector('[data-agreement-builder-preview]').srcdoc.includes('Podgląd po błędzie działa')")
         assert page.locator("[data-agreement-builder-preview-state]").is_hidden()
         preview_request = preview_requests[-1]
         preview_body = preview_request.post_data or ""
@@ -11425,8 +11451,8 @@ def test_agreement_builder_browser_keeps_long_document_inside_independent_scroll
         page.route("https://preview.test/**", route_request)
         page.goto("https://preview.test/workspace")
         page.set_content(html, wait_until="domcontentloaded")
-        page.wait_for_function("document.querySelector('[data-agreement-builder-preview]').srcdoc.includes('render-1')")
-        page.wait_for_function("document.querySelector('[data-agreement-builder-preview]').contentDocument?.body?.textContent.includes('Akapit testowy 99')")
+        page.wait_for_function("() => document.querySelector('[data-agreement-builder-preview]').srcdoc.includes('render-1')")
+        page.wait_for_function("() => document.querySelector('[data-agreement-builder-preview]').contentDocument?.body?.textContent.includes('Akapit testowy 99')")
         assert page.locator("[data-agreement-builder-preview]").evaluate(
             "frame => frame.contentDocument.documentElement.classList.contains('agreement-preview-document')"
         ) is True
@@ -11899,7 +11925,7 @@ def test_form_save_returns_to_active_tab(admin_app, admin_client):
     form_id = create_form(admin_app, slug="return_tab_form", definition_json=readable_workflow_definition())
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/edit?tab=appearance").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/edit",
@@ -11923,7 +11949,7 @@ def test_workflow_validation_opens_agreement_tab(admin_app, admin_client):
     form_id = create_form(admin_app, slug="error_tab_form", definition_json=readable_workflow_definition())
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/edit").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/edit",
@@ -11952,7 +11978,7 @@ def test_invalid_full_json_opens_advanced_tab(admin_app, admin_client):
     form_id = create_form(admin_app, slug="json_error_tab", definition_json=readable_workflow_definition())
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/edit?tab=advanced").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         f"/admin/forms/{form_id}/edit",
@@ -12043,7 +12069,7 @@ def test_form_upload_validation_returns_to_fields_tab_and_preserves_values(admin
     create_user(admin_app)
     login(admin_client)
     html = admin_client.get("/admin/forms/upload").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
 
     response = admin_client.post(
         "/admin/forms/upload",
@@ -12070,7 +12096,7 @@ def test_super_admin_can_import_full_form_definition_json(admin_app, admin_clien
     form_id = create_form(admin_app, slug="full_json_form", definition_json=readable_workflow_definition())
     login(admin_client)
     html = admin_client.get(f"/admin/forms/{form_id}/edit?tab=advanced").get_data(as_text=True)
-    token = html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(html)
     imported = readable_workflow_definition()
     imported["fields"] = [{"name": "imported_field", "type": "text", "label": "Pole z importu"}]
 
@@ -12095,7 +12121,7 @@ def test_super_admin_can_import_full_form_definition_json(admin_app, admin_clien
 
 
 def test_form_tabs_have_mobile_css():
-    css = (Path(__file__).parents[1] / "static" / "css" / "admin.css").read_text(encoding="utf-8")
+    css = read_css(Path(__file__).parents[1] / "static" / "css" / "admin.css")
 
     assert ".admin-form-tab-mobile" in css
     assert "@media (max-width: 720px)" in css
@@ -12168,7 +12194,7 @@ def test_document_source_selection_persists_after_form_save(admin_app, admin_cli
     form_id = create_form(admin_app, slug=f"document-source-{source}", name="Dokumenty", definition_json=definition)
     login(admin_client)
     edit = admin_client.get(f"/admin/forms/{form_id}/edit?tab=agreement").get_data(as_text=True)
-    token = edit.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    token = csrf_token(edit)
 
     saved = admin_client.post(
         f"/admin/forms/{form_id}/edit",
@@ -12270,7 +12296,7 @@ def test_document_configuration_uses_shared_source_and_variable_partials():
     template = (Path(__file__).resolve().parents[1] / "templates" / "admin" / "forms" / "edit.html").read_text(encoding="utf-8")
     source_partial = (Path(__file__).resolve().parents[1] / "templates" / "admin" / "documents" / "_template_source_selector.html").read_text(encoding="utf-8")
     variable_partial = (Path(__file__).resolve().parents[1] / "templates" / "admin" / "documents" / "_variable_catalog.html").read_text(encoding="utf-8")
-    css = (Path(__file__).resolve().parents[1] / "static" / "css" / "admin.css").read_text(encoding="utf-8")
+    css = read_css(Path(__file__).resolve().parents[1] / "static" / "css" / "admin.css")
 
     assert template.count('{% include "admin/documents/_template_source_selector.html" %}') == 2
     assert template.count('{% include "admin/documents/_variable_catalog.html" %}') == 2
@@ -12463,7 +12489,7 @@ def test_document_builder_browser_preserves_selection_and_toggles_inline_runs(ad
         page.route("https://inline.test/**", route_request)
         page.goto("https://inline.test/workspace")
         page.set_content(html, wait_until="domcontentloaded")
-        page.wait_for_function("document.querySelector('[data-agreement-builder-preview]').srcdoc.includes('Podgląd')")
+        page.wait_for_function("() => document.querySelector('[data-agreement-builder-preview]').srcdoc.includes('Podgląd')")
         preview_count_before_formatting = len(preview_requests)
         page.locator('[data-builder-add="paragraph"]').first.click()
         editable = page.locator("[data-builder-block]").last.locator("[contenteditable=true]")
@@ -12519,8 +12545,8 @@ def test_document_builder_browser_preserves_selection_and_toggles_inline_runs(ad
         assert page.evaluate("JSON.parse(document.querySelector('[data-agreement-builder-json]').value).blocks.at(-1).runs[1].underline") is False
         page.locator('[data-builder-action="redo"]').click()
         assert page.evaluate("JSON.parse(document.querySelector('[data-agreement-builder-json]').value).blocks.at(-1).runs[1].underline") is True
-        page.wait_for_function("document.querySelector('[data-agreement-builder-preview]').srcdoc.includes('document-text-underline')")
-        page.wait_for_function("getComputedStyle(document.querySelector('[data-agreement-builder-preview]').contentDocument.querySelector('strong')).fontWeight === '700'")
+        page.wait_for_function("() => document.querySelector('[data-agreement-builder-preview]').srcdoc.includes('document-text-underline')")
+        page.wait_for_function("() => getComputedStyle(document.querySelector('[data-agreement-builder-preview]').contentDocument.querySelector('strong')).fontWeight === '700'")
         assert page.evaluate("getComputedStyle(document.querySelector('[data-agreement-builder-preview]').contentDocument.querySelector('strong')).fontWeight") == "700"
         assert len(preview_requests) > preview_count_before_formatting
         before_collapsed_click = page.locator("[data-agreement-builder-json]").input_value()

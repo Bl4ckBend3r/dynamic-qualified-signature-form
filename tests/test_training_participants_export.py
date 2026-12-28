@@ -110,7 +110,7 @@ def test_active_training_csv_has_polish_headers_snapshot_values_and_no_writes(ex
     first = next(row for row in rows[1:] if row[1] == "SUB-1")
     assert first[2:8] == ["Żaneta Kowalska", "zaneta@example.org", "'+48123456789",
                           "Excel historyczny", "excel", "12.10.2026–13.10.2026"]
-    assert first[8:] == ["Umowa podpisana przez urząd", "01.09.2026", "Podpisana",
+    assert first[8:] == ["Umowa podpisana przez urząd", "01.09.2026", "Umowa podpisana przez urząd",
                           "Obecny", "Tak", "Wypełniona"]
     assert next(row for row in rows[1:] if row[1] == "SUB-2")[2].startswith("'=FORMULA")
     assert response.mimetype == "text/csv"

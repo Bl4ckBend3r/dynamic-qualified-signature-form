@@ -96,6 +96,153 @@ def expire_form_drafts(database_url: str | None = None) -> int:
     return 0
 
 
+def purge_participant_tokens(database_url: str | None = None, *, retention_days: int = 30, dry_run: bool = False) -> int:
+    selected_url = str(database_url or get_database_url() or "").strip()
+    if not selected_url:
+        print("DATABASE_URL jest wymagany.", file=sys.stderr)
+        return 2
+    from database import create_session_factory
+    from services.access_token_service import AccessTokenService
+
+    count = AccessTokenService(session_factory=create_session_factory(selected_url)).purge(
+        retention_days=retention_days, dry_run=dry_run)
+    print(f"{'Do usunięcia' if dry_run else 'Usunięto'} nieważne tokeny uczestników: {count}")
+    return 0
+
+
+PLAINTEXT_TOKENS_BASE = "20261224_0059"
+PLAINTEXT_TOKENS_CLEARED = "20261224_0058"
+
+
+def check_participant_tokens(database_url: str | None = None, *, after: bool = False) -> int:
+    """Read-only checks before and after revision 20261224_0058 (SEC-021); prints counts only."""
+    selected_url = str(database_url or get_database_url() or "").strip()
+    if not selected_url:
+        print("DATABASE_URL jest wymagany.", file=sys.stderr)
+        return 2
+    from sqlalchemy import func, select, text
+
+    from database import create_session_factory
+    from models import FormSubmission, ParticipantAccessToken
+    from services.access_token_service import AccessTokenService
+
+    counts = {"plaintext": 0, "missing": 0, "shared": 0}
+    seen: set[str] = set()
+    with create_session_factory(selected_url)() as db:
+        revision = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
+        digests = db.scalar(select(func.count()).select_from(ParticipantAccessToken))
+        orphans = db.scalar(select(func.count()).select_from(ParticipantAccessToken).where(
+            ParticipantAccessToken.submission_id.not_in(select(FormSubmission.id))))
+        last_id = 0
+        while True:
+            rows = db.execute(select(FormSubmission.id, FormSubmission.access_token).where(
+                FormSubmission.id > last_id, FormSubmission.access_token != "").order_by(FormSubmission.id).limit(500)).all()
+            if not rows:
+                break
+            last_id = rows[-1].id
+            hashes = {row.id: AccessTokenService.hash_token(row.access_token) for row in rows}
+            owners = dict(db.execute(select(ParticipantAccessToken.token_hash, ParticipantAccessToken.submission_id).where(
+                ParticipantAccessToken.token_hash.in_(set(hashes.values())))).all())
+            for row_id, digest in hashes.items():
+                counts["plaintext"] += 1
+                if digest in seen or owners.get(digest, row_id) != row_id:
+                    counts["shared"] += 1
+                elif digest not in owners:
+                    counts["missing"] += 1
+                seen.add(digest)
+    print(f"Rewizja bazy: {', '.join(revision) or 'brak'}")
+    print(f"Skróty tokenów: {digests}, bez zgłoszenia: {orphans}")
+    print(f"Jawne tokeny: {counts['plaintext']}, bez skrótu (uzupełni je migracja): {counts['missing']}, "
+          f"wspólne dla kilku zgłoszeń (drugi link przestanie działać): {counts['shared']}")
+    expected = PLAINTEXT_TOKENS_CLEARED if after else PLAINTEXT_TOKENS_BASE
+    problems = []
+    if revision != [expected]:
+        problems.append(f"oczekiwana rewizja to {expected}")
+    if orphans:
+        problems.append("są skróty bez zgłoszenia")
+    if after and counts["plaintext"]:
+        problems.append("w bazie zostały jawne tokeny")
+    if not after and counts["shared"]:
+        problems.append("są tokeny wspólne dla kilku zgłoszeń")
+    print("WYNIK: " + ("OK" if not problems else "; ".join(problems)))
+    return 1 if problems else 0
+
+
+def revoke_participant_links(submission_id: str, storage=None) -> int:
+    """Revoke every link of one submission; the only way in the mode without a database (SEC-021)."""
+    from services.access_token_service import AccessTokenService
+
+    database_url = str(get_database_url() or "").strip() if storage is None else ""
+    if database_url:
+        from database import create_session_factory
+
+        service = AccessTokenService(session_factory=create_session_factory(database_url))
+        with service.session_factory() as db:
+            from models import FormSubmission
+            from sqlalchemy import select
+
+            found = db.scalar(select(FormSubmission.id).where(FormSubmission.submission_id == submission_id))
+    else:
+        from repositories.submission_repository import CsvSubmissionRepository
+
+        if storage is None:
+            from services.nextcloud_storage import create_nextcloud_storage_from_env
+
+            storage = create_nextcloud_storage_from_env()
+        repository = CsvSubmissionRepository(storage, [Path(name).stem for name in storage.list_form_files()])
+        service = AccessTokenService(row_store=repository)
+        found = repository.get_by_id(submission_id)
+    if not found:
+        print("Nie znaleziono zgłoszenia.", file=sys.stderr)
+        return 1
+    print(f"Unieważnione linki: {service.revoke({'submission_id': submission_id})}")
+    return 0
+
+
+def reencrypt_mail_passwords(database_url: str | None = None, *, dry_run: bool = False) -> int:
+    """Move stored SMTP passwords to the first key of MAIL_ENCRYPTION_KEYS (SEC-023)."""
+    selected_url = str(database_url or get_database_url() or "").strip()
+    if not selected_url:
+        print("DATABASE_URL jest wymagany.", file=sys.stderr)
+        return 2
+    from config import Config
+    from database import create_session_factory
+    from services.mail_settings_service import MailSettingsService
+
+    try:
+        service = MailSettingsService(Config.SECRET_KEY, Config.MAIL_ENCRYPTION_KEYS, require_dedicated_key=True)
+        with create_session_factory(selected_url).begin() as db:
+            counts = service.reencrypt_passwords(db, dry_run=dry_run)
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(f"{'Do zaszyfrowania' if dry_run else 'Zaszyfrowano'} nowym kluczem: {counts['reencrypted']}, "
+          f"już aktualne: {counts['current']}, nieczytelne: {counts['unreadable']}")
+    return 1 if counts["unreadable"] else 0
+
+
+def split_csv_stores(storage=None, *, slug: str | None = None, confirm: bool = False) -> int:
+    """Separate the data from the spreadsheet export in the mode without a database (SEC-022)."""
+    if storage is None:
+        from services.nextcloud_storage import create_nextcloud_storage_from_env
+
+        storage = create_nextcloud_storage_from_env()
+    slugs = [slug] if slug else sorted(Path(name).stem for name in storage.list_form_files())
+    labels = {"empty": "brak danych", "already": "już rozdzielone", "ready": "do rozdzielenia",
+              "converted": "rozdzielono (kopia oryginału w katalogu formularze-kopie-csv)", "export_stale": "do odświeżenia eksportu",
+              "repaired": "odświeżono eksport"}
+    failed = 0
+    for name in slugs:
+        try:
+            print(f"{name}: {labels[storage.split_csv_store(name, dry_run=not confirm)]}")
+        except Exception as exc:
+            failed += 1
+            print(f"{name}: błąd ({type(exc).__name__}), dane bez zmian: {exc}", file=sys.stderr)
+    if not confirm:
+        print("Tryb próbny. Zatrzymaj aplikację i dodaj --confirm, aby rozdzielić pliki.")
+    return 1 if failed else 0
+
+
 def process_workflow_deadlines() -> int:
     from scripts.process_deadlines import process_deadlines
 
@@ -170,6 +317,8 @@ def check_office_agreements() -> int:
                         db, form, submission,
                         actor=SimpleNamespace(id=None, email="system", role="system"),
                         email_requested=True)
+                    if result.held_filenames and not result.found:
+                        db.commit()
                     if result.found:
                         decision = result.decision_record
                         marker = audit.stage_pending(
@@ -263,6 +412,21 @@ def main() -> int:
     upgrade_parser.add_argument("--database-url")
     expire_parser = subparsers.add_parser("drafts-expire")
     expire_parser.add_argument("--database-url")
+    tokens_parser = subparsers.add_parser("participant-tokens-purge")
+    tokens_parser.add_argument("--database-url")
+    tokens_parser.add_argument("--retention-days", type=int, default=30)
+    tokens_parser.add_argument("--dry-run", action="store_true")
+    check_tokens = subparsers.add_parser("participant-tokens-check")
+    check_tokens.add_argument("--database-url")
+    check_tokens.add_argument("--after", action="store_true")
+    revoke_parser = subparsers.add_parser("participant-links-revoke")
+    revoke_parser.add_argument("submission_id")
+    mail_parser = subparsers.add_parser("mail-passwords-reencrypt")
+    mail_parser.add_argument("--database-url")
+    mail_parser.add_argument("--dry-run", action="store_true")
+    csv_parser = subparsers.add_parser("csv-store-split")
+    csv_parser.add_argument("--slug")
+    csv_parser.add_argument("--confirm", action="store_true")
     subparsers.add_parser("process-deadlines")
     subparsers.add_parser("check-office-agreements")
     args = parser.parse_args()
@@ -278,6 +442,17 @@ def main() -> int:
         return db_upgrade(args.database_url)
     if args.command == "drafts-expire":
         return expire_form_drafts(args.database_url)
+    if args.command == "participant-tokens-purge":
+        return purge_participant_tokens(
+            args.database_url, retention_days=args.retention_days, dry_run=args.dry_run)
+    if args.command == "participant-tokens-check":
+        return check_participant_tokens(args.database_url, after=args.after)
+    if args.command == "participant-links-revoke":
+        return revoke_participant_links(args.submission_id)
+    if args.command == "mail-passwords-reencrypt":
+        return reencrypt_mail_passwords(args.database_url, dry_run=args.dry_run)
+    if args.command == "csv-store-split":
+        return split_csv_stores(slug=args.slug, confirm=args.confirm)
     if args.command == "process-deadlines":
         return process_workflow_deadlines()
     if args.command == "check-office-agreements":

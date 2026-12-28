@@ -7,10 +7,10 @@ def test_participant_correction_preserves_history_and_returns_to_submission_stag
     live_server,
     e2e_environment,
     submit_participant_form,
+    participant_token,
 ):
     submission_id = submit_participant_form(participant_page)
-    submission = e2e_environment.submission_snapshot(submission_id)
-    access_token = submission["access_token"]
+    access_token = participant_token(participant_page)
 
     second_context = chromium_browser.new_context()
     try:

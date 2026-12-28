@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import unicodedata
 from copy import deepcopy
@@ -625,6 +626,16 @@ def values_for_rerender(
             values[name] = request_data.get(name, "")
     return values
 
+def _is_finite_number(value: Any) -> bool:
+    # float() also accepts "nan", "inf" and "1e999"; those break sorting,
+    # CSV/PDF output and integer conversion downstream (SEC-019).
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: float() of a huge int, e.g. from JSON repeatable records.
+        return False
+
+
 def _get(request_data, key: str, default: Any = None) -> Any:
     if hasattr(request_data, "get"):
         return request_data.get(key, default)
@@ -718,6 +729,102 @@ def evaluate_visible_if(rule: Any, current_data: Dict[str, Any]) -> bool:
     return False
 
 
+_NON_VALUE_FIELD_TYPES = {"section", "static_text", "file"}
+
+
+def _inactive_field_value(field: Dict[str, Any], *, in_record: bool = False) -> Any:
+    """Value a hidden control submits in the browser (cleared input), per field type."""
+    field_type = field.get("type")
+    if field_type == "repeatable_group":
+        return []
+    if field_type == "checkbox":
+        if in_record:
+            return []
+        options = field.get("options") or []
+        if options and (len(options) > 1 or field.get("multiple") is True) and field.get("consent") is not True:
+            return []
+        return "Nie"
+    if field_type == "select" and field.get("multiple"):
+        return []
+    return ""
+
+
+def _server_owned(field: Dict[str, Any]) -> bool:
+    return bool(field.get("readonly") or field.get("hidden") or field.get("system") or field.get("technical"))
+
+
+def _prune_record(group: Dict[str, Any], record: Dict[str, Any], root_data: Dict[str, Any]) -> Dict[str, Any]:
+    record = dict(record)
+    children = [
+        child for child in group.get("fields") or []
+        if isinstance(child, dict) and child.get("name") and child.get("visible_if") is not None
+        and child.get("type") not in _NON_VALUE_FIELD_TYPES and not _server_owned(child)
+    ]
+    for _ in range(len(children) + 1):
+        changed = False
+        for child in children:
+            name = child["name"]
+            if name not in record:
+                continue
+            if evaluate_scoped_condition(child.get("visible_if"), root_data=root_data, current_data=record):
+                continue
+            empty = _inactive_field_value(child, in_record=True)
+            if record[name] != empty:
+                record[name] = empty
+                changed = True
+        if not changed:
+            break
+    return record
+
+
+def prune_inactive_values(form_definition: Dict[str, Any], data: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of ``data`` without values of fields hidden by ``visible_if`` (SEC-019).
+
+    Visibility is computed on the server only, never taken from the client. A field
+    hidden by its condition gets the value its cleared browser control would submit,
+    and conditions are re-evaluated until stable, so a field controlled by another
+    hidden field is hidden too (multi-level). Repeatable-group children are pruned per
+    record (``current`` scope) against the pruned root data (``root`` scope).
+    Server-owned fields (readonly/hidden/system/technical) and keys absent from
+    ``data`` are left untouched, so stored historical values are never removed here.
+    """
+    if not isinstance(data, dict):
+        return data
+    result = dict(data)
+    fields = [
+        field for field in (form_definition or {}).get("fields") or []
+        if isinstance(field, dict) and field.get("name")
+        and field.get("type") not in _NON_VALUE_FIELD_TYPES and not _server_owned(field)
+    ]
+    conditional = [field for field in fields if field.get("visible_if") is not None]
+    for _ in range(len(conditional) + 1):
+        changed = False
+        for field in conditional:
+            name = field["name"]
+            if name not in result or evaluate_visible_if(field.get("visible_if"), result):
+                continue
+            empty = _inactive_field_value(field)
+            if result[name] != empty:
+                result[name] = empty
+                changed = True
+        if not changed:
+            break
+    for field in fields:
+        name = field["name"]
+        if field.get("type") == "repeatable_group" and isinstance(result.get(name), list):
+            result[name] = [
+                _prune_record(field, record, result) if isinstance(record, dict) else record
+                for record in result[name]
+            ]
+    return result
+
+
+def finalize_submission_data(form_definition: Dict[str, Any], data: Dict[str, Any]) -> Dict[str, Any]:
+    """Prune inactive values, derive PESEL values from active data only, prune again."""
+    pruned = prune_inactive_values(form_definition, data)
+    return prune_inactive_values(form_definition, apply_pesel_derived_values(form_definition, pruned))
+
+
 def evaluate_scoped_condition(
     rule: Any,
     *,
@@ -749,9 +856,7 @@ def _validate_repeatable_child(field: Dict[str, Any], value: Any, *, required: b
     if field_type in {"tel", "phone"} and not TEL_REGEX.fullmatch(str(value).strip()):
         return "Podaj poprawny numer telefonu."
     if field_type == "number":
-        try:
-            float(value)
-        except (TypeError, ValueError):
+        if not _is_finite_number(value):
             return "Podaj poprawną wartość liczbową."
     if field_type in {"date", "time"}:
         try:
@@ -811,6 +916,9 @@ def validate_submission(
     submission_data: Dict[str, Any],
 ) -> Dict[str, str]:
     errors: Dict[str, str] = {}
+    # Evaluate conditions on server-computed active data only: a value left in a
+    # hidden controlling field must not activate (or deactivate) dependants.
+    submission_data = prune_inactive_values(form_definition, submission_data)
 
     for field in form_definition["fields"]:
         field_type = field["type"]
@@ -863,9 +971,7 @@ def validate_submission(
             errors[field_name] = PESEL_ERROR_MESSAGE
 
         if field_type == "number":
-            try:
-                float(value)
-            except ValueError:
+            if not _is_finite_number(value):
                 errors[field_name] = "Podaj poprawną wartość liczbową."
 
         if field_type == "date":

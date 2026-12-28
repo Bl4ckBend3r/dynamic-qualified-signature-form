@@ -69,7 +69,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
       - run: sudo apt-get update && sudo apt-get install -y libcairo2-dev libpango1.0-dev pkg-config
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install -r requirements-dev.txt
       - run: python -m pytest -q tests/test_alembic_graph.py
       - name: Require exactly one Alembic head
         shell: bash
@@ -94,6 +94,7 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 15
     env:
       DATABASE_URL: mysql+pymysql://forms:test-only-password@127.0.0.1:3306/forms_ci
+      P0_MIGRATED_DATABASE_URL: mysql+pymysql://forms:test-only-password@127.0.0.1:3306/forms_ci
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -101,7 +102,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
       - run: sudo apt-get update && sudo apt-get install -y libcairo2-dev libpango1.0-dev pkg-config
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install -r requirements-dev.txt
       - run: alembic upgrade head
       - run: python manage.py db-check
       - run: python -m pytest -q tests/test_submission_assignment_migration.py -k upgraded_database
@@ -124,6 +125,7 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 12
     env:
       DATABASE_URL: postgresql+psycopg://forms:test-only-password@127.0.0.1:5432/forms_ci
+      P0_MIGRATED_DATABASE_URL: postgresql+psycopg://forms:test-only-password@127.0.0.1:5432/forms_ci
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -131,7 +133,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
       - run: sudo apt-get update && sudo apt-get install -y libcairo2-dev libpango1.0-dev pkg-config
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install -r requirements-dev.txt
       - run: alembic upgrade head
       - run: python manage.py db-check
       - run: python -m pytest -q tests/test_submission_assignment_migration.py -k upgraded_database

@@ -180,13 +180,9 @@ endblock %} {% block extra_js %}
     "section" %}
     <section class="form-section">
       {% set section_label = field.label|striptags|trim|lower|replace(' / ',
-      '/') %} {% if section_label in ['dane kandydata', 'dane kandydatki', 'dane
-      kandydata/kandydatki'] %}
+      '/') %} {% if section_label in ['dane kandydata', 'dane kandydatki', 'dane kandydata/kandydatki'] %}
       <h3>Twoje dane</h3>
-      {% elif section_label in ['status kandydata', 'status kandydatki', 'status
-      kandydata/kandydatki', 'status kandydata i dane dodatkowe', 'status
-      kandydatki i dane dodatkowe', 'status kandydata/kandydatki i dane
-      dodatkowe'] %}
+      {% elif section_label in ['status kandydata', 'status kandydatki', 'status kandydata/kandydatki', 'status kandydata i dane dodatkowe', 'status kandydatki i dane dodatkowe', 'status kandydata/kandydatki i dane dodatkowe'] %}
       <h3>Twój status</h3>
       {% else %}
       <h3>{{ field.label|trusted_html }}</h3>
@@ -705,7 +701,7 @@ endblock %} {% block extra_js %}
 <script src="{{ url_for('static', filename='js/field_conditions.js') }}"></script>
 <script src="{{ url_for('static', filename='js/conditional_field_layout.js') }}"></script>
 {% if builder_preview_mode %}
-<script>
+<script nonce="{{ csp_nonce() }}">
   (() => {
     const result = () => document.querySelector("[data-builder-preview-result]");
     const check = (event) => {
@@ -730,7 +726,7 @@ endblock %} {% block extra_js %}
   })();
 </script>
 {% endif %}
-<script>
+<script nonce="{{ csp_nonce() }}">
         document.addEventListener("DOMContentLoaded", function () {
             const reviewForm = document.querySelector("#public-submission-form[data-review-url]");
             const reviewPanel = document.querySelector("[data-form-review]");

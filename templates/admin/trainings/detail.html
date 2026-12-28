@@ -605,7 +605,7 @@
 </div>
 
 <template data-training-question-template><div class="training-question-card" data-training-question><div class="training-question-card__heading"><h3>Pytanie <span data-question-number></span></h3><button class="admin-link-button admin-link-danger" type="button" data-remove-question>Usuń pytanie</button></div><label><span>Treść</span><input name="question_text" required></label><label><span>Typ</span><select name="question_type"><option value="scale">Skala 1–5</option><option value="single_choice">Jednokrotny wybór</option><option value="multiple_choice">Wielokrotny wybór</option><option value="text">Tekst</option></select></label><label class="training-field-wide"><span>Opcje, po jednej w wierszu</span><textarea name="question_options" rows="3"></textarea></label></div></template>
-<script>
+<script nonce="{{ csp_nonce() }}">
 (() => {
     const form = document.querySelector("[data-training-survey-form]");
     const list = form?.querySelector("[data-training-question-list]");

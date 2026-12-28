@@ -1,2 +1,11 @@
 -r requirements.txt
+coverage==7.13.5
+iniconfig==2.3.0
+pluggy==1.6.0
+Pygments==2.20.0
+pytest==9.0.3
+pytest-cov==7.1.0
+# Test fixtures only; the application does not use them (SEC-038).
+reportlab==4.4.10
+pillow==13.0.0
 locust==2.46.3

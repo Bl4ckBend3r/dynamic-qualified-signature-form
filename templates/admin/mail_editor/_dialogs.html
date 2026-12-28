@@ -94,7 +94,7 @@
       </div>
       <div class="mte-test-preview">
         <p><span class="mle-help">Temat:</span> <strong data-test-subject></strong></p>
-        <iframe title="Treść wiadomości testowej" sandbox data-test-frame></iframe>
+        {{ csp_allow_previews() }}<iframe title="Treść wiadomości testowej" sandbox data-test-frame></iframe>
       </div>
     </div>
     <p class="mte-test-result" data-test-result role="status" aria-live="polite"></p>

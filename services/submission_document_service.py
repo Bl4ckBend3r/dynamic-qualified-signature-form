@@ -273,7 +273,7 @@ class SubmissionDocumentService:
             )
             return False
         if (dispatch_notification and recorded and uploaded_by_source == "participant" and file_bytes is not None
-                and status in {"uploaded", "signed"} and has_app_context()):
+                and (status in {"uploaded", "signed"} or signature_status == "pending_review") and has_app_context()):
             try:
                 current_app.extensions["services"].mail_dispatch_service.dispatch_document_received_notification(
                     submission_id, document_id=document_id, filename=filename,

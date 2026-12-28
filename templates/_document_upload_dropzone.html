@@ -8,5 +8,6 @@
         <span class="upload-dropzone__filename" data-upload-filename aria-live="polite">{{ 'Nie wybrano plików' if multiple else 'Nie wybrano pliku' }}</span>
     </span>
 </label>
+<p><small>{{ signature_detection_notice }}</small></p>
 <p class="upload-dropzone__error" data-upload-error role="alert" hidden></p>
 {% endmacro %}

@@ -8,6 +8,7 @@ from models import Form, Logo, SiteFooter, User
 from services.footer_logo_service import build_site_footer_view, normalize_social_links, resolve_footer_logo_url
 from test_admin_panel import admin_app, admin_client  # noqa: F401
 from werkzeug.security import generate_password_hash
+from source_helpers import read_css
 
 
 def create_form(app, *, slug: str, name: str) -> int:
@@ -157,7 +158,8 @@ def test_site_footer_without_logo_has_no_lubuskie_or_broken_image(admin_app, adm
 
     assert "Stopka bez logo" in footer_html
     assert "<img" not in footer_html
-    assert "LUBUSKIEGO" not in footer_html.upper()
+    # The office name in the bottom credit line is intended; the footer body has no fallback branding.
+    assert "LUBUSKIEGO" not in footer_html.split("site-footer__bottom", 1)[0].upper()
     assert "logo-lubuskie" not in footer_html.lower()
 
 
@@ -279,7 +281,7 @@ def test_social_links_render_in_configured_slot(position, slot):
 
 
 def test_site_footer_css_pushes_right_column_to_container_edge_and_stacks_on_mobile():
-    css = (Path(__file__).parents[1] / "static" / "css" / "style.css").read_text(encoding="utf-8")
+    css = read_css(Path(__file__).parents[1] / "static" / "css" / "style.css")
     columns_css = css.split(".site-footer__columns {", 1)[1].split("}", 1)[0]
     right_column_css = css.split(".site-footer__column--right {", 1)[1].split("}", 1)[0]
 

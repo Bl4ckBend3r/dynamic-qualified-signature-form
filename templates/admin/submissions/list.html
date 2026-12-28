@@ -282,23 +282,7 @@
         {% if pagination_urls.next %}<a class="admin-button-secondary compact" href="{{ pagination_urls.next }}">Następna</a>{% endif %}
     </div>
 </nav>
-{% if can_make_decision or can_return_for_correction %}
-<dialog class="admin-modal admin-modal-backdrop" id="quick-decision-dialog" role="dialog" aria-modal="true" aria-labelledby="quick-decision-title" data-admin-modal>
-    <form method="post" class="admin-modal__surface admin-form" id="quick-decision-form">
-        <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
-        <input type="hidden" name="next" value="{{ request.full_path }}">
-        <input type="hidden" name="officer_decision" id="quick-decision-value">
-        <input type="hidden" name="send_email" value="on" id="quick-decision-send-email" disabled>
-        <header class="admin-modal__header"><h2 id="quick-decision-title">Potwierdź decyzję</h2></header>
-        <div class="admin-modal__body">
-            <p id="quick-decision-message"></p>
-            <label id="quick-decision-reason-wrap"><span>Uzasadnienie <span class="required-marker">*</span></span><textarea name="officer_decision_reason" id="quick-decision-reason" rows="4"></textarea></label>
-        </div>
-        <footer class="admin-modal__footer"><button type="button" class="admin-button-secondary" data-admin-modal-close>Anuluj</button><button type="submit" class="admin-button" id="quick-decision-submit">Potwierdź</button></footer>
-    </form>
-</dialog>
-{% endif %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 document.addEventListener("DOMContentLoaded", function () {
     document.getElementById("admin-global-confirm-dialog")?.classList.add("admin-submission-confirm");
     const selectAll = document.getElementById("select-all-submissions");
@@ -485,26 +469,6 @@ document.addEventListener("DOMContentLoaded", function () {
         select.addEventListener("change", function () {
             syncReason(select);
             syncDecisionButton();
-        });
-    });
-
-    const quickDialog = document.getElementById("quick-decision-dialog");
-    const quickForm = document.getElementById("quick-decision-form");
-    document.querySelectorAll("[data-quick-decision]").forEach(button => {
-        button.addEventListener("click", function () {
-            const decision = button.dataset.quickDecision;
-            const needsReason = decision === "rejected" || decision === "correction";
-            quickForm.action = button.dataset.action;
-            document.getElementById("quick-decision-value").value = decision;
-            document.getElementById("quick-decision-reason-wrap").hidden = !needsReason;
-            document.getElementById("quick-decision-reason").required = needsReason;
-            document.getElementById("quick-decision-reason").name = decision === "correction" ? "reason" : "officer_decision_reason";
-            document.getElementById("quick-decision-value").disabled = decision === "correction";
-            document.getElementById("quick-decision-send-email").disabled = decision !== "correction";
-            document.getElementById("quick-decision-reason").value = "";
-            document.getElementById("quick-decision-message").textContent = `Zgłoszenie ${button.dataset.submissionId}: ${button.textContent.trim()}?`;
-            document.getElementById("quick-decision-title").textContent = button.textContent.trim();
-            quickDialog.showModal();
         });
     });
 });

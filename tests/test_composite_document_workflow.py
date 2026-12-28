@@ -635,11 +635,11 @@ def test_participant_stage_generated_and_own_pdf_bulk_flow(composite_env):
     assert 'name="document_ids" value="statement_a"' in " ".join(card_a.split())
     assert 'name="document_files"' in card_a
     assert '<select' not in card_a
-    assert 'Podpisany PDF' in card_a
+    assert 'Wybierz podpisany dokument' in card_a
     assert 'name="document_ids" value="statement_b"' in " ".join(card_b.split())
     assert 'name="document_files"' in card_b
     assert '<select' not in card_b
-    assert 'Podpisany PDF' in card_b
+    assert 'Wybierz podpisany dokument' in card_b
     csrf = page.text.split('name="csrf_token" value="')[1].split('"')[0]
     generate_url = f"/document-steps/{row['form_slug']}/{env.public_id}/paper/generate/statement_a?token={row['access_token']}"
     # When: the first document is generated and downloaded.
@@ -655,7 +655,7 @@ def test_participant_stage_generated_and_own_pdf_bulk_flow(composite_env):
     assert '<select' not in first_card
     assert "Oświadczenie uczestnika" in first_card
     assert "Oświadczenie A" not in first_card
-    assert 'Pobierz PDF' in first_card and 'Podpisany PDF' in first_card
+    assert 'Pobierz PDF' in first_card and 'Wybierz podpisany dokument' in first_card
     assert env.document.view(env.row(), env.definition, signer="office")["files"][0]["label"] == "Oświadczenie uczestnika"
     bulk_url = f"/document-steps/{row['form_slug']}/{env.public_id}/paper/bulk-upload?token={row['access_token']}"
     without_csrf = client.post(bulk_url, data={"access_token": row["access_token"],
@@ -1316,7 +1316,7 @@ def test_real_document_signature_raw_bytes_idempotency_transition(composite_env,
         "verifier_backend=pypdf_structure",
         "provider_allowed=None",
         "byte_range_valid=True",
-        "source_revision_match=None",
+        "source_revision_match=True",
     ]:
         assert expected in caplog.text
     with env.repo.session_factory() as db:
@@ -1933,7 +1933,7 @@ def test_composite_generic_builder_and_historical_workflow(composite_env):
         assert version.definition_json == env.definition
 
 
-def test_composite_verifier_failure_and_no_source_binding(composite_env, monkeypatch):
+def test_composite_verifier_failure_and_other_document_is_held(composite_env, monkeypatch):
     env = composite_env()
     env.enter()
     verifier = env.services.document_signing_service.verifier
@@ -1945,8 +1945,9 @@ def test_composite_verifier_failure_and_no_source_binding(composite_env, monkeyp
     monkeypatch.setattr(env.services.document_signing_service, 'verifier', verifier)
     unrelated = FileStorage(stream=BytesIO(env.pdf.replace(b'200', b'201') + b'\n% signed'), filename='other.pdf', content_type='application/pdf')
     env.definition['documents'][0]['allowed_signatures'] = ['profil_zaufany']
-    assert env.document.upload(env.row(), env.definition, 'paper', unrelated)['completed']
-    assert env.row()['workflow_step'] == 'review'
+    held = env.document.upload(env.row(), env.definition, 'paper', unrelated)
+    assert held['pending_review'] and not held['is_valid']
+    assert env.row()['workflow_step'] == 'paper'
 
 
 def test_composite_training_agreements_keep_separate_locks(composite_env):
@@ -2010,7 +2011,7 @@ def _office_agreement_env(composite_env):
     return env
 
 
-def test_manual_office_upload_ignores_stale_source_hash_and_completes(composite_env):
+def test_manual_office_upload_with_stale_source_hash_is_held(composite_env):
     from models import SubmissionFile
 
     env = _office_agreement_env(composite_env)
@@ -2024,11 +2025,11 @@ def test_manual_office_upload_ignores_stale_source_hash_and_completes(composite_
         env.row(), env.definition, 'paper',
         env.file(b'\n% participant signature\n\n% office signature\n'),
         signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'})
-    assert result['is_valid'] and result['completed']
-    assert env.row()['workflow_step'] == 'review'
+    assert result['pending_review'] and not result['completed']
+    assert env.row()['workflow_step'] == 'paper'
     final = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
-                 if file['uploaded_by_source'] == 'office' and file['status'] == 'signed')
-    assert final['signature_validation_result']['source_revision_match'] is None
+                 if file['uploaded_by_source'] == 'office' and file['signature_status'] == 'pending_review')
+    assert final['signature_validation_result']['document_reason_code'] == 'DOCUMENT_SOURCE_HASH_MISMATCH'
     with env.repo.session_factory() as db:
         assert db.get(SubmissionFile, source['id']).checksum_sha256 == '0' * 64
         model = db.execute(select(FormSubmission).where(
@@ -2383,12 +2384,12 @@ def test_training_agreement_upload_keeps_explicit_instance_when_generated_file_c
 
     result = env.document.upload(env.row(), env.definition, 'paper', env.file(), instance='b')
 
-    assert result['result'] == 'SIGNATURE_PRESENT'
-    assert env.state()['instances']['b']['uploaded_filename']
-    accepted = [item for item in env.services.submission_document_service.list_documents(env.public_id)
-                if item['status'] == 'signed' and item['training_key'] == 'b']
-    assert len(accepted) == 1
-    assert accepted[0]['signature_validation_result']['source_revision_match'] is None
+    assert result['result'] == 'SIGNATURE_REVIEW_REQUIRED'
+    assert not env.state()['instances']['b'].get('uploaded_filename')
+    held = [item for item in env.services.submission_document_service.list_documents(env.public_id)
+            if item['signature_status'] == 'pending_review']
+    assert [item['training_key'] for item in held] == ['b']
+    assert held[0]['signature_validation_result']['source_revision_match'] is False
 
 
 def test_agreement_uses_trusted_profile_backend_through_shared_upload_pipeline(
@@ -2438,7 +2439,7 @@ def test_agreement_uses_trusted_profile_backend_through_shared_upload_pipeline(
     assert verification['provider_allowed'] is None
 
 
-def test_valid_signature_on_different_pdf_is_accepted_for_agreement(
+def test_valid_signature_on_different_pdf_is_held_for_agreement(
     composite_env, signed_pdf_factory, monkeypatch,
 ):
     from services.signatures.diagnostics import verify_signed_pdf
@@ -2458,16 +2459,17 @@ def test_valid_signature_on_different_pdf_is_accepted_for_agreement(
     result = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(signed), filename='signed.pdf', content_type='application/pdf'))
 
-    assert result['result'] == 'SIGNATURE_PRESENT'
-    assert env.state()['completed'] and env.row()['workflow_step'] == 'review'
+    assert result['result'] == 'SIGNATURE_REVIEW_REQUIRED'
+    assert not env.state().get('completed') and env.row()['workflow_step'] == 'paper'
     signed_file = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
-                       if file['status'] == 'signed')
+                       if file['signature_status'] == 'pending_review')
     verification = signed_file['signature_validation_result']
-    assert verification['source_revision_match'] is None
+    assert verification['source_revision_match'] is False
+    assert verification['reason_code'] == 'DOCUMENT_REVISION_MISMATCH'
     assert verification['cryptographic_valid'] is None
 
 
-def test_previous_generated_revision_can_be_signed_and_uploaded(composite_env):
+def test_previous_generated_revision_is_held_for_the_officer(composite_env):
     env = composite_env('agreement', participant_signature=True, upload_required=True)
     env.enter()
     old_pdf = env.pdf
@@ -2483,8 +2485,8 @@ def test_previous_generated_revision_can_be_signed_and_uploaded(composite_env):
     assert env.services.document_service.storage.read_bytes(source['storage_path']) == new_pdf
     assert env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(old_pdf + b'\n% signature'), filename='old.pdf',
-                    content_type='application/pdf'))['result'] == 'SIGNATURE_PRESENT'
-    assert env.state()['completed']
+                    content_type='application/pdf'))['result'] == 'SIGNATURE_REVIEW_REQUIRED'
+    assert not env.state().get('completed')
 
 
 def test_real_office_countersignature_keeps_participant_revision(
@@ -2566,7 +2568,7 @@ def test_office_agreement_accepts_two_signatures_with_source_or_404(
     final = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
                  if file['uploaded_by_source'] == 'office' and file['status'] == 'signed')
     assert final['size_bytes'] == len(office)
-    assert final['signature_validation_result']['source_revision_match'] is None
+    assert final['signature_validation_result']['source_revision_match'] is True
     assert env.document.download(env.row(), env.definition, 'paper', final['filename']) == office
 
 
@@ -2587,7 +2589,7 @@ def test_profile_and_qualified_office_signatures_survive_source_404(
     final = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
                  if file['uploaded_by_source'] == 'office' and file['status'] == 'signed')
     verification = final['signature_validation_result']
-    assert verification['source_revision_match'] is None
+    assert verification['source_revision_match'] is True
     assert verification.get('mixed_signature_validation') is None
     assert verification['is_signed'] is True
 
@@ -2615,7 +2617,7 @@ def test_office_accepts_mixed_detected_signatures_regardless_of_form_list(
     {'checksum_sha256': '0' * 64},
     {'size_bytes': None},
 ])
-def test_office_accepts_valid_signature_when_source_metadata_is_incomplete(
+def test_office_signature_is_held_when_source_cannot_be_identified(
     composite_env, signed_pdf_factory, monkeypatch, metadata_change,
 ):
     env, _, office, source = _real_office_training_agreement(
@@ -2634,13 +2636,13 @@ def test_office_accepts_valid_signature_when_source_metadata_is_incomplete(
     result = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(office), filename='office.pdf', content_type='application/pdf'),
         signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'})
-    assert result['is_valid'] and env.state()['instances']['a'].get('office_filename')
+    assert result['pending_review'] and not env.state()['instances']['a'].get('office_filename')
     final = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
-                 if file['uploaded_by_source'] == 'office' and file['status'] == 'signed')
-    assert final['signature_validation_result']['source_revision_match'] is None
+                 if file['uploaded_by_source'] == 'office' and file['signature_status'] == 'pending_review')
+    assert final['signature_validation_result']['source_revision_match'] is False
 
 
-def test_office_accepts_different_signed_pdf_without_source_comparison(
+def test_office_signature_on_different_pdf_is_held(
     composite_env, signed_pdf_factory, monkeypatch,
 ):
     env, participant, _, source = _real_office_training_agreement(
@@ -2668,8 +2670,8 @@ def test_office_accepts_different_signed_pdf_without_source_comparison(
     result = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(tampered), filename='office.pdf', content_type='application/pdf'),
         signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'})
-    assert result['is_valid'] is True
-    assert env.state()['instances']['a'].get('office_filename')
+    assert result['pending_review'] and result['is_valid'] is False
+    assert not env.state()['instances']['a'].get('office_filename')
 
 
 def test_office_404_accepts_signature_presence_without_crypto(
@@ -2696,7 +2698,7 @@ def test_office_404_accepts_signature_presence_without_crypto(
     assert env.state()['instances']['a'].get('office_filename')
 
 
-def test_office_source_read_error_does_not_block_verified_upload(
+def test_office_source_read_error_holds_the_upload_for_review(
     composite_env, signed_pdf_factory, monkeypatch,
 ):
     env, _, office, source = _real_office_training_agreement(
@@ -2712,11 +2714,12 @@ def test_office_source_read_error_does_not_block_verified_upload(
     accepted = env.document.upload(env.row(), env.definition, 'paper',
         FileStorage(stream=BytesIO(office), filename='office.pdf', content_type='application/pdf'),
         signer='office', instance='a', actor={'id': 17, 'email': 'office@example.org'})
-    assert accepted['result'] == 'SIGNATURE_PRESENT'
-    assert env.row()['workflow_step'] == 'review'
+    assert accepted['result'] == 'SIGNATURE_REVIEW_REQUIRED'
+    assert env.row()['workflow_step'] == 'paper'
     files = [file for file in env.services.submission_document_service.list_documents(env.public_id)
              if file['uploaded_by_source'] == 'office']
-    assert {file['status'] for file in files} == {'signed'}
+    assert {file['status'] for file in files} == {'rejected'}
+    assert [file['signature_status'] for file in files] == ['pending_review']
     monkeypatch.setattr(env.services.document_service, 'compare_office_signed_revision', original_compare)
 
 
@@ -2784,7 +2787,7 @@ def test_historical_form_version_bulk_upload_preserves_signed_agreement_status(
     assert env.state()['completed']
     signed_file = next(file for file in env.services.submission_document_service.list_documents(env.public_id)
                        if file['status'] == 'signed')
-    assert signed_file['signature_validation_result']['document_reason_code'] == 'NOT_REQUIRED'
+    assert signed_file['signature_validation_result']['document_reason_code'] == 'OK'
 
 
 def test_composite_office_route_permissions_and_csrf(composite_env):
@@ -3227,3 +3230,12 @@ def test_composite_uses_real_document_builder_pdf_and_metadata(composite_env, mo
     assert data.startswith(b'%PDF-')
     assert 'Deklaracja uczestnika testowego' in ''.join(p.extract_text() for p in PdfReader(BytesIO(data)).pages)
 
+
+
+def test_participant_api_shows_the_instruction_of_the_current_document_state(composite_env):
+    env = composite_env()
+    env.enter()
+    row = env.row()
+    payload = env.app.test_client().get(
+        f"/api/submissions/{env.public_id}/acceptance-status?token={row['access_token']}").get_json()
+    assert 'Pobierz swój plik.' in payload['instruction']['current_stage_description']

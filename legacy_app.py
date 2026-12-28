@@ -1292,4 +1292,5 @@ def download_signed_pdf(slug: str, filename: str):
 
 
 if __name__ == "__main__":
-    app.run(debug=app.config["DEBUG"], host="127.0.0.1", port=5000)
+    # SEC-029: these routes have no access control; the module stays only for its helper functions.
+    raise SystemExit("legacy_app.py nie służy do uruchamiania serwera. Użyj aplikacji z app.py.")

@@ -864,7 +864,7 @@
     <div class="admin-section">
         <h2>Regulamin</h2>
         {% if form.regulation %}
-            <p>Aktualny plik: <a href="{{ url_for('public_forms.form_regulation_file', slug=form.slug) }}" target="_blank" rel="noopener noreferrer">{{ form.regulation.original_filename }}</a></p>
+            <p>Aktualny plik: <a href="{{ url_for('admin.form_regulation_download', form_id=form.id) }}" target="_blank" rel="noopener noreferrer">{{ form.regulation.original_filename }}</a></p>
         {% else %}
             <div class="admin-validation-errors">
                 <p>Ten formularz nie ma wgranego regulaminu. W publicznym formularzu nie zostanie pokazany link przy checkboxie akceptacji.</p>
@@ -874,6 +874,12 @@
             <span>Plik regulaminu (PDF, DOC albo DOCX)</span>
             <input type="file" name="regulation_file" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
         </label>
+        <input type="hidden" name="regulation_confidential_present" value="1">
+        <label class="admin-check">
+            <input type="checkbox" name="regulation_is_confidential" {% if form.regulation_is_confidential %}checked{% endif %} aria-describedby="regulation-confidential-help">
+            <span>Regulamin poufny</span>
+        </label>
+        <p class="admin-help" id="regulation-confidential-help">Plik otworzą tylko osoby, które mają dostęp do strony formularza, uczestnicy i uprawnieni pracownicy. Wcześniej wysłane bezpośrednie adresy pliku przestaną działać. Ukrycie formularza na liście nie czyni regulaminu poufnym. Zmiana działa od razu po zapisaniu.</p>
     </div>
     </section>
     {% if g.admin_user.role == "super_admin" %}
@@ -955,7 +961,7 @@
                             <label><span>Status techniczny</span><select data-step-status required title="Status zapisywany przez silnik workflow; niezależny od tekstu widocznego dla użytkownika.">{% for status in workflow_statuses %}<option value="{{ status.value }}" {% if status.value == step.get('status') %}selected{% endif %}>{{ status.label }}</option>{% endfor %}</select></label>
                             <label><span>Typ etapu</span><select data-step-stage-type><option value="system" {% if step.get('stage_type') == 'system' %}selected{% endif %}>Etap automatyczny</option><option value="user_action" {% if step.get('stage_type') == 'user_action' %}selected{% endif %}>Akcja użytkownika</option><option value="officer_action" {% if step.get('stage_type') == 'officer_action' %}selected{% endif %}>Akcja urzędnika / decyzja</option><option
     value="documents"
-    {% if step.get('stage_type') in ['documents', 'document', 'declaration', 'agreement'] %}selected{% endif %}
+    {% if step.get('stage_type') in ['documents', 'document', 'declaration', 'agreement'] %}selected{% endif %}>
     Etap dokumentowy
 </option><option value="final" {% if step.get('stage_type') == 'final' %}selected{% endif %}>Etap końcowy</option></select></label>
                             <label><span>Kolejny etap</span><select data-step-next><option value="">Brak — koniec ścieżki</option></select></label>
@@ -1159,7 +1165,7 @@
                     <dialog class="admin-modal admin-modal-backdrop agreement-preview-dialog" id="agreement-preview-dialog" role="dialog" aria-modal="true" aria-labelledby="agreement-preview-title" data-admin-modal>
                         <div class="admin-modal__surface agreement-preview-dialog__surface">
                             <header class="admin-modal__header agreement-preview-dialog__header"><h2 id="agreement-preview-title">Podgląd generowanej umowy</h2><button type="button" class="agreement-preview-dialog__close" aria-label="Zamknij podgląd" data-admin-modal-close>×</button></header>
-                            <div class="admin-modal__body agreement-preview-dialog__body"><div class="agreement-preview-state" data-agreement-preview-state>Wybierz dane i kliknij „Odśwież podgląd”.</div><div class="document-preview" data-agreement-preview-page hidden><div class="document-preview__page agreement-preview-page"><iframe title="Podgląd generowanej umowy" data-agreement-preview-frame></iframe></div></div></div>
+                            <div class="admin-modal__body agreement-preview-dialog__body"><div class="agreement-preview-state" data-agreement-preview-state>Wybierz dane i kliknij „Odśwież podgląd”.</div><div class="document-preview" data-agreement-preview-page hidden><div class="document-preview__page agreement-preview-page">{{ csp_allow_previews() }}<iframe title="Podgląd generowanej umowy" data-agreement-preview-frame></iframe></div></div></div>
                             <footer class="admin-modal__footer agreement-preview-dialog__footer"><button type="button" class="admin-button-secondary" data-agreement-preview-refresh>Odśwież podgląd</button><a class="admin-button-secondary" data-agreement-preview-modal-pdf href="{{ url_for('admin.agreement_template_example_pdf', form_id=form.id) }}">Pobierz PDF</a><button type="button" class="admin-button-secondary" data-admin-modal-close>Zamknij</button></footer>
                         </div>
                     </dialog>
@@ -1360,7 +1366,7 @@
 <template data-workflow-decisions-json>{{ workflow_decision_catalog|default([])|tojson }}</template>
 <template data-workflow-mail-choices-json>[{% for item in form.mail_templates if item.is_active %}{{ [item.template_type, item.name]|tojson }}{{ ',' if not loop.last }}{% endfor %}]</template>
 <template data-workflow-source-json>{{ workflow_builder|tojson }}</template>
-<script>
+<script nonce="{{ csp_nonce() }}">
 function readWorkflowEditorJson(selector) {
     return JSON.parse(document.querySelector(selector).content.textContent);
 }
@@ -1463,7 +1469,7 @@ window.workflowDocuments = readWorkflowEditorJson('[data-workflow-documents-json
         });
         cards.forEach(card => {
             const section = stageSection(card);
-            section.hidden = !participantCard(card) || card.querySelector('[data-step-stage-type]')?.value !== 'document';
+            section.hidden = !participantCard(card) || card.querySelector('[data-step-stage-type]')?.value !== 'documents';
             if (section.hidden) return;
             const stageId = card.querySelector('[data-step-id]')?.value.trim();
             const assigned = window.workflowDocuments.filter(item => item.enabled !== false && item.workflow_step === stageId);
@@ -1535,7 +1541,7 @@ window.workflowDecisionCatalog = readWorkflowEditorJson('[data-workflow-decision
 window.workflowMailChoices = readWorkflowEditorJson('[data-workflow-mail-choices-json]');
 </script>
 <script src="{{ url_for('static', filename='js/workflow_stage_editor.js') }}"></script>
-<script>
+<script nonce="{{ csp_nonce() }}">
 document.querySelectorAll("[data-legacy-editor] input, [data-legacy-editor] select, [data-legacy-editor] textarea, [data-legacy-editor] button").forEach((control) => {
     control.disabled = true;
 });

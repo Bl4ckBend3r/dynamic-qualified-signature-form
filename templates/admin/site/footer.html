@@ -79,7 +79,7 @@
         <button type="button" class="admin-button admin-button--secondary" data-remove-social>Usuń</button>
     </div>
 </template>
-<script>
+<script nonce="{{ csp_nonce() }}">
 (() => {
     const rows = document.querySelector("[data-social-rows]");
     const template = document.querySelector("[data-social-row-template]");

@@ -4,6 +4,7 @@ import logging
 import tempfile
 from hashlib import sha256
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Mapping
 
@@ -14,7 +15,21 @@ from services.submission_document_service import SubmissionDocumentService, Subm
 from services.process_service import has_pending_pdf_generation
 from services.audit_log_service import pending_audit_state
 from services.upload_validation import UploadValidationError, validate_pdf_upload
-from services.signatures.detector import resolve_signature_policy, signature_verification_result, verify_signed_pdf
+from services.signature_review_service import (
+    ALREADY_PENDING_MESSAGE,
+    PENDING_SIGNATURE_STATUS,
+    REVIEW_OUTCOME,
+    finish_verification,
+    has_pending_review,
+    pending_review,
+    review_of,
+)
+from services.signatures.detector import (
+    detect_pdf_signature,
+    detection_message,
+    resolve_signature_policy,
+    signature_verification_result,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +50,7 @@ class DocumentSigningService:
         document_service=None,
         document_storage_service: DocumentStorageService | None = None,
         submission_document_service: SubmissionDocumentService | None = None,
-        verifier: Callable[[Path], Mapping[str, object]] = verify_signed_pdf,
+        verifier: Callable[[Path], Mapping[str, object]] = detect_pdf_signature,
     ) -> None:
         self.storage = storage
         self.submission_repository = submission_repository
@@ -66,6 +81,9 @@ class DocumentSigningService:
                 raise ValueError("Dokument PDF nie jest jeszcze gotowy do podpisania.")
             if pending_audit_state(submission):
                 raise ValueError("Poprzednia operacja oczekuje na zapis obowiązkowego audytu.")
+            if isinstance(submission, dict) and str(submission.get("signed_pdf_filename") or "").strip():
+                # Podpisany plik jest dowodem w sprawie: bez nadpisywania po przesłaniu.
+                raise ValueError("Podpisany plik został już przesłany. Zmiana wymaga kontaktu z biurem projektu.")
 
         signed_pdf_filename = self.submission_service.build_signed_pdf_filename(slug, submission_id)
         uploaded_bytes = uploaded_file.read()
@@ -74,15 +92,26 @@ class DocumentSigningService:
         except UploadValidationError as exc:
             raise ValueError(str(exc)) from exc
 
+        if review_of(uploaded_file) is None and has_pending_review(
+            self.submission_document_service.list_documents(submission_id), document_id="form_submission",
+        ):
+            raise ValueError(ALREADY_PENDING_MESSAGE)
         verification = self.verify_uploaded_pdf(uploaded_bytes, temp_dir)
-        outcome = signature_verification_result(verification)
-        if outcome != "SIGNATURE_PRESENT":
+        outcome = finish_verification(
+            verification, uploaded_file=uploaded_file,
+            source_check=self._submission_source_check(slug, submission_id, uploaded_bytes),
+        )
+        held = outcome == REVIEW_OUTCOME and self.can_hold
+        if held:
+            verification["manual_review"] = pending_review("submission_pdf")
+            verification["result_code"] = outcome
+        elif outcome != "SIGNATURE_PRESENT":
             self._record_verification_rejection(str(verification.get("reason_code") or outcome).lower())
             if outcome == "VERIFICATION_ERROR":
-                raise ValueError("Nie udało się odczytać struktury podpisu PDF.")
+                raise ValueError(detection_message(outcome))
             if outcome == "NO_SIGNATURE":
-                raise ValueError("Przeslany plik nie zawiera podpisu PDF.")
-            raise ValueError("Nie wykryto wypełnionego pola podpisu PDF.")
+                raise ValueError(detection_message(outcome))
+            raise ValueError(str(verification.get("reason")))  # Another document, and nobody could decide.
 
         with self.document_storage_service.transactional_pdf_write(
             storage=self.storage,
@@ -92,7 +121,7 @@ class DocumentSigningService:
             document_type=None,
             signed=True,
         ) as storage_path:
-            recorded = self.submission_document_service.record_signed_document(
+            recorded = self.submission_document_service.record_document_metadata(
                 submission_id=submission_id,
                 form_slug=slug,
                 filename=signed_pdf_filename,
@@ -100,7 +129,11 @@ class DocumentSigningService:
                 document_id="form_submission",
                 document_type=SubmissionDocumentType.SIGNED_FORM_PDF,
                 original_filename=str(uploaded_file.filename or ""),
-                signature_status=str(verification.get("validation_status") or "INDETERMINATE").lower(),
+                signed=not held,
+                status="rejected" if held else "signed",
+                signed_at=datetime.now(timezone.utc),
+                signature_status=PENDING_SIGNATURE_STATUS if held else str(
+                    verification.get("validation_status") or "INDETERMINATE").lower(),
                 signature_validation_result=verification,
                 storage_path=storage_path,
                 storage=self.storage,
@@ -108,12 +141,31 @@ class DocumentSigningService:
             )
             if getattr(self.submission_repository, "supports_file_metadata", False) and not recorded:
                 raise RuntimeError("Nie udalo sie zapisac metadanych podpisanego dokumentu.")
+        if held:
+            return SignedSubmissionPdfUpload(signed_filename="", verification=verification)
         logger.info("document_signature_verified", extra={"event": "document_signature_verified", "operation": "signature_verification"})
         self.submission_repository.update(submission_id, {"signed_pdf_filename": signed_pdf_filename})
         return SignedSubmissionPdfUpload(
             signed_filename=signed_pdf_filename,
             verification=verification,
         )
+
+    @property
+    def can_hold(self) -> bool:
+        """Files can wait for an officer only where their metadata is stored in the database."""
+        return bool(getattr(self.submission_repository, "supports_file_metadata", False)
+                    and getattr(self.submission_repository, "session_factory", None))
+
+    def _submission_source_check(self, slug, submission_id, uploaded_bytes):
+        repository = self.submission_repository
+        if (not self.document_service or not hasattr(repository, "get_by_id")
+                or not has_app_context() or not current_app.config.get("DOCUMENT_SOURCE_MATCH_REQUIRED", True)):
+            return None
+        row = repository.get_by_id(submission_id)
+        source = str((row or {}).get("pdf_filename") or "").strip() if isinstance(row, dict) else ""
+        if not source:
+            return None
+        return lambda: self.document_service.compare_signed_revision(row, source, uploaded_bytes, signed=False)
 
     def upload_signed_document(
         self,
@@ -149,7 +201,7 @@ class DocumentSigningService:
         return verification
 
     def verify_uploaded_pdf(self, pdf_bytes, temp_dir):
-        """Detect a filled signature field in the uploaded PDF."""
+        """Run the configured verifier on the uploaded PDF and classify its result."""
         try:
             verification = dict(self._verify_pdf(pdf_bytes, temp_dir))
         except Exception:

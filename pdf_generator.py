@@ -1,4 +1,5 @@
 import base64
+import html
 import mimetypes
 import re
 from pathlib import Path
@@ -115,11 +116,50 @@ def read_nextcloud_logo_as_data_uri(footer_image_url: str | None) -> str | None:
     return f"data:{mime_type};base64,{encoded}"
 
 
+_SAFE_FOOTER_IMAGE = re.compile(r"^(data:image/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+|https?://\S+)$", re.IGNORECASE)
+
+
+def _is_blocked_render_host(host: str) -> bool:
+    """Adresy, których renderer PDF nie może odpytywać (metadane chmury, link-local)."""
+    import ipaddress
+    import socket
+
+    host = (host or "").strip("[]").lower()
+    if not host or host in {"metadata.google.internal", "metadata"}:
+        return True
+    try:
+        addresses = {info[4][0] for info in socket.getaddrinfo(host, None)}
+    except OSError:
+        return False
+    for address in addresses:
+        try:
+            ip = ipaddress.ip_address(address.split("%", 1)[0])
+        except ValueError:
+            continue
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+            return True
+    return False
+
+
+def _filter_render_request(route) -> None:
+    """Renderer: tylko data:/blob: oraz http(s) poza adresami link-local; bez file: i innych schematów."""
+    url = route.request.url
+    parsed = urlparse(url)
+    if parsed.scheme in {"data", "blob"}:
+        route.continue_()
+        return
+    if parsed.scheme in {"http", "https"} and not _is_blocked_render_host(parsed.hostname or ""):
+        route.continue_()
+        return
+    route.abort()
+
+
 def build_footer_template(footer_image_url: str | None) -> str:
     footer_image_url = read_nextcloud_logo_as_data_uri(footer_image_url)
 
-    if not footer_image_url:
+    if not footer_image_url or not _SAFE_FOOTER_IMAGE.match(str(footer_image_url)):
         return "<div></div>"
+    footer_image_url = html.escape(str(footer_image_url), quote=True)
 
     return f"""
     <div style="
@@ -157,7 +197,9 @@ def write_pdf_from_html(
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page()
+        # Szablony dokumentów nie wymagają JS; ruch sieciowy ograniczony (SSRF, file:).
+        page = browser.new_page(java_script_enabled=False)
+        page.route("**/*", _filter_render_request)
 
         page.set_content(html_string, wait_until="load")
         page.emulate_media(media="screen")
@@ -210,7 +252,9 @@ def generate_pdf_from_html(app, template_html: str, context: dict, output_path: 
 
 def create_document_environment(app) -> SandboxedEnvironment:
     """Build the sandbox for document templates, which are untrusted input."""
-    environment = SandboxedEnvironment(
+    from services.template_sandbox import LimitedSandboxedEnvironment
+
+    environment = LimitedSandboxedEnvironment(
         autoescape=app.jinja_env.autoescape,
         loader=app.jinja_env.loader,
     )

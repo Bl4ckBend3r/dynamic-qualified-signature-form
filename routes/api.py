@@ -156,15 +156,19 @@ def get_form_instruction_context(form_slug: str, form_version_id: int | str | No
 def instruction_payload(submission: dict) -> dict:
     form_context = get_form_instruction_context(submission["form_slug"], submission.get("form_version_id"))
     instruction = form_context["instruction"]
-    from services.documents.document_workflow_service import document_step_state
+    from services.documents.document_workflow_service import document_step_state, document_step_status
     row = submission.get("row") or submission
     step_id = row.get("workflow_step") or row.get("workflow_stage")
+    # A step with several documents keeps the substates per document; the status combines them.
+    document_substate = (
+        document_step_status(row, {"id": step_id})["substate"] if document_step_state(row, step_id) else None
+    )
     process_view = build_process_instruction_view(
         submission.get("process_status"),
         instruction_config=form_context["instruction_config"],
         legacy_description=instruction,
         workflow=form_context["form_config"].get("workflow"), step_id=step_id,
-        document_substate=document_step_state(row, step_id).get("substate"),
+        document_substate=document_substate,
     )
     version_source = "\0".join(
         [

@@ -41,15 +41,17 @@ def test_pdf_html_sanitizes_link_values_before_chromium(app, form_definition, va
     pdf_generator.generate_pdf(app, "pdf_template.html", context, tmp_path / "form.pdf")
 
     html = captured["html"]
-    assert '<a href="https://example.com">Dokument</a>' in html
+    # SEC-020: links from participant answers are inert escaped text; links in
+    # trusted admin-authored consent text (pdf_text) stay clickable.
+    assert '<a href="https://example.com">' not in html
     assert '<a href="https://example.com/dokument">Dokument</a>' in html
     assert "Imię" in html and "Jan" in html
-    assert "&lt;a href=" not in html
-    assert "<script" not in html and "alert(2)" not in html
+    assert "&lt;a href=&#34;https://example.com&#34;" in html
+    assert "<script" not in html
     assert "<style>body{display:none}</style>" not in html
-    assert "<img" not in html and "onerror" not in html
-    assert "onclick" not in html and "title=\"bad\"" not in html
-    assert "javascript:" not in html and "data:text/html" not in html
+    assert "<img" not in html and 'onerror="' not in html
+    assert 'onclick="' not in html and 'title="bad"' not in html
+    assert 'href="javascript:' not in html and 'href="data:' not in html
     assert "Zły link" in html and "Zakodowany" in html and "Dane" in html
 
 
@@ -131,9 +133,9 @@ def test_chromium_pdf_contains_clickable_link(app, form_definition, valid_form_d
         for page in reader.pages
         for annotation in page.get("/Annots", [])
     ]
-    assert "https://example.com" in {uri.rstrip("/") for uri in uris}
+    # SEC-020: only the trusted consent link is an annotation, not the participant's.
+    assert "https://example.com" not in {str(uri).rstrip("/") for uri in uris}
     assert "https://example.com/dokument" in uris
-    assert all("<a href" not in (page.extract_text() or "") for page in reader.pages)
 
 
 def test_submit_valid_form_creates_pdf_file(app, client, valid_form_data, monkeypatch):

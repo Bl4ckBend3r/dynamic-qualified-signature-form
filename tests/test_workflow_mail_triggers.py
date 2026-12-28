@@ -20,8 +20,12 @@ WORKFLOW = {
         "steps": [
             {"id": "start", "admin_label": "Początek", "status": "FORM_SUBMITTED", "next": "review"},
             {"id": "review", "admin_label": "Weryfikacja zgłoszenia", "status": "REVIEW",
-             "decisions": {"accepted": "done", "correction": "start"}},
+             "stage_type": "decision"},
             {"id": "done", "admin_label": "Zakończenie", "status": "COMPLETED", "final": True},
+        ],
+        "decision_types": [
+            {"code": "accepted", "label": "Akceptacja", "step_id": "review", "target_step": "done"},
+            {"code": "correction", "label": "Do poprawy", "step_id": "review", "target_step": "start"},
         ],
     },
 }

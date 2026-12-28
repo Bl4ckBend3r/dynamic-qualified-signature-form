@@ -30,8 +30,18 @@ from services.documents.signed_document_service import SignedDocumentService
 from services.documents.pdf_revision_service import compare_pdf_revision, compare_hashed_signed_prefix
 from services.file_metadata import resolve_pdf_storage_path
 from services.process_service import ProcessStatus
+from services.signature_review_service import (
+    ALREADY_PENDING_MESSAGE,
+    PENDING_MESSAGE,
+    PENDING_SIGNATURE_STATUS,
+    REVIEW_OUTCOME,
+    finish_verification,
+    has_pending_review,
+    pending_review,
+    review_of,
+)
 from services.submission_document_service import SubmissionDocumentService, SubmissionDocumentType
-from services.training_service import format_price_pln, parse_decimal_price, parse_training_snapshots
+from services.training_service import format_price_pln, parse_decimal_price, parse_training_snapshots, training_key
 from services.upload_validation import UploadValidationError, validate_pdf_upload
 from services.workflow_service import workflow_document_action, workflow_step_document_id
 
@@ -477,6 +487,10 @@ class DocumentService:
                  revision_metadata["form_version_id"])}
         previous_agreements = normalize_selected_items(row.get("training_agreements"))
         previous_by_id = {str(item.get("id")): item for item in previous_agreements}
+        if not composite:
+            # Records may carry their own id ("agreement-x"); a signed one wins over a draft.
+            previous_by_id.update({training_key(item): item for item in sorted(
+                previous_agreements, key=lambda item: bool(item.get("signed_filename")))})
         if not items:
             raise RuntimeError("Nie wybrano elementów do wygenerowania dokumentów.")
 
@@ -572,7 +586,7 @@ class DocumentService:
                 continue
             if composite and str(item_id) in existing_files:
                 existing = existing_files[str(item_id)]
-                record.update(previous_by_id.get(str(item_id), {}))
+                record.update(previous)
                 record.update(filename=existing["filename"], agreement_number=existing.get("agreement_number") or agreement_number)
                 generated_documents.append(record)
                 continue
@@ -704,16 +718,30 @@ class DocumentService:
         except UploadValidationError as exc:
             raise ValueError(str(exc)) from exc
         source_filename, signed_filename, update_target = self._signed_document_target(row, document_id, instance_id)
+        if review_of(uploaded_file) is None and has_pending_review(
+            self.submission_document_service.list_documents(self._submission_id(submission)),
+            document_id=document_id, training_key=str(instance_id or ""),
+        ):
+            raise ValueError(ALREADY_PENDING_MESSAGE)
 
         verification = current_app.extensions["services"].document_signing_service.verify_uploaded_pdf(
             uploaded_bytes,
             current_app.config["TEMP_DIR"],
         )
         is_signed = bool(verification.get("is_signed"))
-        is_valid = verification.get("result") == "SIGNATURE_PRESENT"
         verification["source_revision_match"] = None
         verification["document_validation_status"] = "SKIPPED"
         verification["document_reason_code"] = "NOT_REQUIRED"
+        outcome = finish_verification(
+            verification, uploaded_file=uploaded_file,
+            source_check=(lambda: self.compare_signed_revision(row, source_filename, uploaded_bytes, signed=False))
+            if source_filename and current_app.config.get("DOCUMENT_SOURCE_MATCH_REQUIRED", True) else None,
+        )
+        is_valid = outcome == "SIGNATURE_PRESENT"
+        if outcome == REVIEW_OUTCOME:
+            return self._hold_signed_document(
+                submission, document_id, uploaded_file, uploaded_bytes, verification, str(instance_id or ""),
+            )
         current_app.logger.info(
             "signed_document_verification document_id=%s result=%s reason_code=%s source_revision_match=%s",
             document_id, verification.get("result"), verification.get("reason_code"),
@@ -759,13 +787,13 @@ class DocumentService:
                     document_id=document_id,
                     document_type=self._document_metadata_type(document_id, signed=True),
                     original_filename=str(uploaded_file.filename or ""),
-                    signature_status="present" if is_valid else "absent",
+                    signature_status=str(verification.get("validation_status") or "present").lower(),
                     signature_validation_result=verification,
                     training_key=str(instance_id or ""),
                     storage_path=storage_path,
                     storage=self.storage,
                     uploaded_by_source="participant",
-                    dispatch_notification=not coordinated_training_upload,
+                    dispatch_notification=not coordinated_training_upload and review_of(uploaded_file) is None,
                 )
                 self._require_metadata_record(recorded, signed_filename)
             except Exception:
@@ -818,6 +846,44 @@ class DocumentService:
             "requires_audit_finalize": coordinated_training_upload,
         }
 
+    def _hold_signed_document(self, submission, document_id, uploaded_file, content, verification, instance_id) -> dict:
+        """Store a file that differs from the document handed out; nothing in the submission changes until an officer decides."""
+        if not current_app.extensions["services"].document_signing_service.can_hold:
+            raise ValueError(f"{verification.get('reason') or 'Dokument wymaga sprawdzenia.'} Skontaktuj się z urzędem.")
+        row = self._row(submission)
+        verification["manual_review"] = pending_review("document")
+        verification["result_code"] = REVIEW_OUTCOME
+        receipt = self.document_storage_service.save_pdf_recoverable(
+            storage=self.storage, slug=self._slug(submission),
+            filename=naming.build_uploaded_document_filename(
+                row, document_id,
+                self.document_workflow._uploaded_training_names(
+                    row, document_id, {"training_key": instance_id} if instance_id else None),
+            ),
+            document_bytes=content, document_type=self._storage_document_type(document_id), signed=True, unique=True,
+        )
+        try:
+            recorded = self.submission_document_service.record_document_metadata(
+                submission_id=self._submission_id(submission), form_slug=self._slug(submission),
+                filename=receipt.filename, file_bytes=content, document_id=document_id,
+                document_type=self._document_metadata_type(document_id, signed=True),
+                original_filename=str(uploaded_file.filename or ""), signed=False, status="rejected",
+                signature_status=PENDING_SIGNATURE_STATUS, signature_validation_result=verification,
+                training_key=instance_id, storage_path=receipt.storage_path, storage=self.storage,
+                uploaded_by_source="participant",
+            )
+            self._require_metadata_record(recorded, receipt.filename)
+        except Exception:
+            self.document_storage_service.rollback_pdf_write(storage=self.storage, receipt=receipt)
+            raise
+        self._audit("SIGNATURE_REVIEW_REQUIRED", submission, metadata={
+            "document_id": document_id, "reason_code": verification.get("reason_code")})
+        return {
+            "source_filename": "", "signed_filename": "", "verification": verification, "is_signed": True,
+            "is_valid": False, "pending_review": True, "message": PENDING_MESSAGE, "updates": {},
+            "checksum_sha256": "", "requires_audit_finalize": False,
+        }
+
     def build_download_url(
         self,
         submission: dict,
@@ -838,6 +904,9 @@ class DocumentService:
         token = str(row.get("access_token") or "").strip()
         if token:
             return token
+        if self.access_token_service.hashed_storage or self.access_token_service.row_storage:
+            # SEC-021: issue a hashed link token; never write plaintext to the row.
+            return self.access_token_service.link_token(row) if row.get("submission_id") else ""
         token = self.access_token_service.generate_token()
         row["access_token"] = token
         if self.submission_repository and row.get("submission_id"):
@@ -845,10 +914,8 @@ class DocumentService:
         return token
 
     def verify_download_token(self, submission: dict, token: str | None) -> bool:
-        expected = self.ensure_access_token(submission)
-        if not expected:
-            return False
-        return self.access_token_service.verify_required_token({"access_token": expected}, token)
+        # SEC-021: verify against stored digests (expiry, revocation); never mint here.
+        return self.access_token_service.verify_required_token(self._row(submission), token)
 
     def read_document_bytes_for_download(self, submission: dict, filename: str, *, signed: bool) -> bytes:
         clean_filename = Path(filename).name
@@ -1021,13 +1088,15 @@ class DocumentService:
             audit.clear_pending(submission, marker["operation_id"])
             db.commit()
 
-    def build_documents_view(self, submission: dict, form_config: dict, available_actions: list[dict] | None = None) -> dict:
+    def build_documents_view(self, submission: dict, form_config: dict, available_actions: list[dict] | None = None,
+                             *, access_token: str | None = None) -> dict:
         row = self._row(submission)
         document_files = self.available_document_files(submission)
         view = self.document_view_service.build_documents_view(
             row=row,
             documents_config=self.get_documents_config(form_config),
-            download_url_builder=lambda filename, signed=False: self.build_download_url(submission, filename, signed=signed),
+            download_url_builder=lambda filename, signed=False: self.build_download_url(
+                submission, filename, signed=signed, access_token=access_token),
             available_actions=available_actions,
             document_files=document_files,
             allow_legacy_fallback=not getattr(self.submission_repository, "supports_file_metadata", False),
@@ -1111,6 +1180,8 @@ class DocumentService:
         normalized_path = str(template_path or "").replace("\\", "/").strip().strip("/")
         if not normalized_path:
             return None
+        if any(part in {"", ".", ".."} for part in normalized_path.split("/")):
+            raise RuntimeError("Nieprawidłowa ścieżka szablonu dokumentu.")
         forms_dir = current_app.config["NEXTCLOUD_FORMS_DIR"].strip("/")
         output_dir = current_app.config["NEXTCLOUD_OUTPUT_DIR"].strip("/")
         if not normalized_path.startswith((f"{forms_dir}/", f"{output_dir}/")):

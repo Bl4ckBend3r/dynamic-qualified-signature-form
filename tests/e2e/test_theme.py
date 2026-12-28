@@ -286,12 +286,12 @@ def test_agreement_builder_tracks_shared_theme_and_keeps_a4_white(
         assert background(".agreement-builder__toolbar") != dark_toolbar
         assert background(".agreement-preview-page") == "rgb(255, 255, 255)"
         admin_page.wait_for_function(
-            "document.documentElement.dataset.theme === 'light'"
+            "() => document.documentElement.dataset.theme === 'light'"
         )
 
         admin_page.locator("[data-theme-toggle]").click()
         builder.wait_for_function(
-            "document.documentElement.dataset.theme === 'dark'"
+            "() => document.documentElement.dataset.theme === 'dark'"
         )
         assert builder.locator(".agreement-builder-list-config-collapse").last.is_visible()
         assert builder.locator("[data-builder-list-item]").last.inner_text() == "Przykładowy punkt"

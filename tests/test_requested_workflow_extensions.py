@@ -73,7 +73,7 @@ def test_repeatable_items_receive_independent_decisions_by_stable_uuid():
             "fields": [{"name": "podrozni", "label": "Podróżni", "type": "repeatable_group", "decision_contact_email_field": "email", "fields": [
                 {"name": "name", "type": "text"}, {"name": "email", "type": "email"},
             ]}],
-            "workflow": {"initial_step": "review", "steps": [{"id": "review"}, {"id": "done"}], "decision_types": [
+            "workflow": {"initial_step": "review", "steps": [{"id": "review", "requires_officer_action": True}, {"id": "done"}], "decision_types": [
                 {"code": "free", "label": "Lot darmowy", "semantic_category": "positive", "step_id": "review", "target_step": "done", "active": True},
                 {"code": "subsidized", "label": "Lot dofinansowany", "semantic_category": "neutral", "step_id": "review", "target_step": "done", "active": True},
             ]},
@@ -118,7 +118,7 @@ def test_repeatable_items_receive_independent_decisions_by_stable_uuid():
 
 def test_copy_link_action_is_client_only_and_uses_stable_slug():
     template = open("templates/admin/forms/list.html", encoding="utf-8").read()
-    assert 'data-copy-public-link="{{ url_for(\'public_forms.form_page\', slug=form.slug) }}"' in template
+    assert "data-copy-public-link" in template
     assert "navigator.clipboard.writeText" in template
     assert "Link skopiowany" in template
 

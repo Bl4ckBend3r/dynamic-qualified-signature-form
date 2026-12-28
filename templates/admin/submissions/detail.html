@@ -76,6 +76,13 @@
     {% endif %}
 </div>
 {% endif %}
+{% if can_return_for_correction %}
+<form method="post" action="{{ url_for('admin.submission_participant_links_revoke', form_id=form.id, submission_pk=submission.id) }}" class="admin-form-inline"
+      data-admin-confirm-message="Unieważnić wszystkie linki uczestnika, także te w wysłanych wiadomościach?">
+    <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+    <button class="admin-button admin-button-secondary" type="submit">Unieważnij linki uczestnika</button>
+</form>
+{% endif %}
 {% set audit_pending = submission.data_json.get('_audit_pending') if submission.data_json else none %}
 {% if audit_pending %}
 <div class="admin-alert admin-alert-danger">
@@ -126,7 +133,7 @@
                         <button class="admin-button" type="submit">Sprawdź wszystkie umowy podpisane przez urząd dla tego zgłoszenia</button>
                     </form>
                 </section>
-                <form method="post" action="{{ url_for('admin.beneficiary_agreement_decision_update', form_id=form.id, submission_pk=submission.id) }}" class="admin-form" onsubmit="return confirm('Potwierdzasz podpisanie umowy przez urząd. Jeśli pozostawisz zaznaczoną opcję, uczestnik otrzyma e-mail.');">
+                <form method="post" action="{{ url_for('admin.beneficiary_agreement_decision_update', form_id=form.id, submission_pk=submission.id) }}" class="admin-form" data-admin-confirm-message="Potwierdzasz podpisanie umowy przez urząd. Jeśli pozostawisz zaznaczoną opcję, uczestnik otrzyma e-mail.">
                     <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
                     <label><span>Umowa podpisana przez urząd</span>
                         <select name="agreement_decision" required>
@@ -159,6 +166,33 @@
 </table></div>
 </details>
 </section>
+{% if signature_reviews %}
+<section class="admin-card admin-section" id="signature-reviews" aria-labelledby="signature-reviews-title">
+    <h2 id="signature-reviews-title">Dokumenty do sprawdzenia</h2>
+    <p>Te pliki różnią się od dokumentów przygotowanych do podpisu. Pobierz plik, sprawdź go i podejmij decyzję. {{ signature_detection_notice }}</p>
+    {% for file in signature_reviews %}
+    <article class="admin-form-stack">
+        <h3>{{ file.original_filename or file.filename }}</h3>
+        <p><strong>Przesłał:</strong> {{ 'urząd' if file.uploaded_by_source == 'office' else 'uczestnik' }}<br>
+           {% set detected = file.signature_validation_result or {} %}
+           <strong>Podpisy:</strong> {{ 'Wykryto podpisy elektroniczne' if (detected.get('signature_count') or 1) > 1 else 'Wykryto podpis elektroniczny' }} (liczba: {{ detected.get('signature_count') or 1 }})</p>
+        {% if detected.get('source_revision_match') is false %}<p class="admin-alert admin-alert-danger">{{ detected.get('reason') }}</p>{% endif %}
+        {% for item in detected.get('signatures') or [] if item.get('declared_name') %}
+        <p><small>Nazwa wpisana w pliku, niezweryfikowana: {{ item.declared_name }}</small></p>
+        {% endfor %}
+        <p><a class="admin-button-secondary" href="{{ url_for('admin.signature_review_file', form_id=form.id, submission_pk=submission.id, file_id=file.id) }}">Pobierz plik do sprawdzenia</a></p>
+        <form method="post" class="admin-form-stack" action="{{ url_for('admin.signature_review_decide', form_id=form.id, submission_pk=submission.id, file_id=file.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+            <label>Uzasadnienie decyzji <textarea name="reason" rows="2" maxlength="1000" required></textarea></label>
+            <div class="admin-actions">
+                <button class="admin-button" name="decision" value="confirm" type="submit">Zatwierdź dokument</button>
+                <button class="admin-button-secondary" name="decision" value="reject" type="submit">Odrzuć dokument</button>
+            </div>
+        </form>
+    </article>
+    {% endfor %}
+</section>
+{% endif %}
 <section class="admin-card admin-section" id="submission-workflow" aria-labelledby="submission-workflow-title">
 <h2 id="submission-workflow-title">Workflow zgłoszenia</h2>
 <ol class="admin-workflow-timeline">
@@ -724,7 +758,7 @@
 </table></div>
 </div>
 </div>
-<script>
+<script nonce="{{ csp_nonce() }}">
 document.querySelectorAll('[data-workflow-toggle]').forEach((toggle) => {
     const panel = document.getElementById(toggle.getAttribute('aria-controls'));
     const setExpanded = (expanded) => {

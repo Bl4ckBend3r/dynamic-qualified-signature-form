@@ -35,6 +35,7 @@ class Config:
     LOG_FORMAT = os.getenv("LOG_FORMAT", "text").strip().lower() or "text"
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO"
     METRICS_ENABLED = _env_bool("METRICS_ENABLED", "true")
+    CSP_REPORT_ONLY = _env_bool("CSP_REPORT_ONLY")
     METRICS_TOKEN = os.getenv("METRICS_TOKEN", "")
     ENV = os.getenv("FLASK_ENV", "development")
     DEBUG = os.getenv("FLASK_DEBUG", "true").lower() == "true"
@@ -60,6 +61,14 @@ class Config:
     )
     SESSION_COOKIE_HTTPONLY = _env_bool("SESSION_COOKIE_HTTPONLY", "true")
     SESSION_COOKIE_SAMESITE = os.getenv("SESSION_COOKIE_SAMESITE", "Lax").strip() or "Lax"
+    # Podpis cookie sesji wygasa po tym czasie od ostatniego zapisu (Flask: max_age).
+    PERMANENT_SESSION_LIFETIME = _env_int("SESSION_LIFETIME_SECONDS", 12 * 3600, minimum=900, maximum=7 * 86400)
+    ADMIN_SESSION_IDLE_SECONDS = _env_int("ADMIN_SESSION_IDLE_SECONDS", 2 * 3600, minimum=300, maximum=86400)
+    ADMIN_SESSION_MAX_SECONDS = _env_int("ADMIN_SESSION_MAX_SECONDS", 12 * 3600, minimum=900, maximum=7 * 86400)
+    # Globalny limit treści żądania; trasy mogą go zawęzić (np. import formularza).
+    MAX_CONTENT_LENGTH = _env_int("MAX_REQUEST_BYTES", 110 * 1024 * 1024, minimum=1024 * 1024, maximum=1024 * 1024 * 1024)
+    # Dozwolone nagłówki Host (Flask TRUSTED_HOSTS); pusta lista = brak kontroli (tylko dev).
+    TRUSTED_HOSTS = _env_list("TRUSTED_HOSTS") or None
 
     BASE_DIR = Path(__file__).resolve().parent
     TEMPLATE_DIR = BASE_DIR / "templates"
@@ -112,10 +121,19 @@ class Config:
     MAIL_FROM = os.getenv("MAIL_FROM", SMTP_USER)
     SMTP_USE_TLS = _env_bool("SMTP_USE_TLS", "true")
     SMTP_USE_SSL = _env_bool("SMTP_USE_SSL", "false")
+    # SEC-006: extra CA for a private mail server; verification cannot be turned off in production.
+    SMTP_CA_FILE = os.getenv("SMTP_CA_FILE", "").strip()
+    SMTP_TLS_VERIFY = _env_bool("SMTP_TLS_VERIFY", "true")
+    # SEC-010: "host" or "host:port"; when set, only these servers (and SMTP_HOST) can be used.
+    SMTP_ALLOWED_HOSTS = _env_list("SMTP_ALLOWED_HOSTS")
+    # SEC-023: optional Fernet keys for stored SMTP passwords, newest first, comma-separated.
+    MAIL_ENCRYPTION_KEYS = os.getenv("MAIL_ENCRYPTION_KEYS", "")
     SMTP_TIMEOUT = _env_int("SMTP_TIMEOUT", 10, minimum=1, maximum=120)
 
     FORM_NOTIFICATION_EMAILS = _env_list("FORM_NOTIFICATION_EMAILS")
     FORM_DRAFT_TTL_DAYS = _env_int("FORM_DRAFT_TTL_DAYS", 30, minimum=1, maximum=365)
+    # SEC-021: participant link lifetime in days; 0 = no expiry (revocation still works).
+    PARTICIPANT_TOKEN_TTL_DAYS = _env_int("PARTICIPANT_TOKEN_TTL_DAYS", 90, minimum=0, maximum=3650)
     FORM_IMPORT_MAX_BYTES = _env_int("FORM_IMPORT_MAX_BYTES", 5 * 1024 * 1024, minimum=65536, maximum=26214400)
     FORM_IMPORT_TTL_MINUTES = _env_int("FORM_IMPORT_TTL_MINUTES", 120, minimum=10, maximum=1440)
     FORM_DRAFT_MAX_DATA_BYTES = _env_int("FORM_DRAFT_MAX_DATA_BYTES", 262144, minimum=4096, maximum=1048576)

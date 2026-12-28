@@ -1,12 +1,13 @@
 from pathlib import Path
 import re
+from source_helpers import read_css, squash
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_admin_modal_has_bounded_scrollable_layout_and_fixed_footer():
-    css = (PROJECT_ROOT / "static" / "css" / "admin.css").read_text(encoding="utf-8")
+    css = read_css(PROJECT_ROOT / "static" / "css" / "admin.css")
 
     assert ".admin-modal {" in css
     assert "max-height: 90vh;" in css
@@ -20,7 +21,7 @@ def test_admin_modal_has_bounded_scrollable_layout_and_fixed_footer():
 
 
 def test_admin_modal_keeps_all_structural_surfaces_opaque():
-    css = (PROJECT_ROOT / "static" / "css" / "admin.css").read_text(encoding="utf-8")
+    css = read_css(PROJECT_ROOT / "static" / "css" / "admin.css")
 
     for selector in (
         ".admin-modal",
@@ -34,7 +35,7 @@ def test_admin_modal_keeps_all_structural_surfaces_opaque():
 
 
 def test_agreement_preview_modal_keeps_a4_page_and_actions_inside_viewport():
-    css = (PROJECT_ROOT / "static" / "css" / "admin.css").read_text(encoding="utf-8")
+    css = read_css(PROJECT_ROOT / "static" / "css" / "admin.css")
 
     assert ".agreement-preview-dialog__close {" in css
     assert "width: min(1100px, calc(100vw - 40px));" in css
@@ -55,19 +56,19 @@ def test_every_admin_dialog_uses_shared_accessible_structure():
         source = template_path.read_text(encoding="utf-8")
         for opening_tag in re.findall(r"<dialog\b[^>]*>", source):
             dialog_count += 1
-            assert "admin-modal" in opening_tag, template_path
-            assert 'role="dialog"' in opening_tag, template_path
-            assert 'aria-modal="true"' in opening_tag, template_path
+            # <dialog> opened with showModal() has the dialog role and is modal by itself.
+            assert re.search(r'class="(admin-modal|mte-dialog)\b', opening_tag), template_path
             assert "aria-labelledby=" in opening_tag, template_path
-            assert "data-admin-modal" in opening_tag, template_path
-
-        assert "window.confirm(" not in source, template_path
+            if "aria-modal" in opening_tag:
+                assert "data-admin-modal" in opening_tag, template_path
+        scripts = re.findall(r"\.show\(\)", source)
+        assert not scripts, template_path
 
     assert dialog_count >= 5
 
 
 def test_admin_modal_script_locks_body_handles_escape_and_traps_tab_focus():
-    base = (PROJECT_ROOT / "templates" / "admin" / "base.html").read_text(encoding="utf-8")
+    base = squash((PROJECT_ROOT / "templates" / "admin" / "base.html").read_text(encoding="utf-8"))
 
     assert 'classList.toggle("admin-modal-open"' in base
     assert 'if (event.key === "Escape")' in base

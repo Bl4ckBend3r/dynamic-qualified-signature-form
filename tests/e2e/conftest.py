@@ -4,10 +4,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from sqlalchemy import select
-from werkzeug.serving import make_server
+from live_server import make_server
 
 from config import Config
 from database import create_session_factory
@@ -61,7 +62,6 @@ class E2EEnvironment:
             return {
                 "id": submission.id,
                 "submission_id": submission.submission_id,
-                "access_token": submission.access_token,
                 "process_status": submission.process_status,
                 "workflow_step": submission.workflow_step,
                 "data_json": dict(submission.data_json or {}),
@@ -216,10 +216,28 @@ def chromium_browser():
 def participant_page(chromium_browser):
     context = chromium_browser.new_context()
     page = context.new_page()
+    # Code or resources the Content-Security-Policy refused, also in preview frames. Chromium reports
+    # handlers in parsed but inert HTML too (pasted text); templates are checked in test_security_stage8.
+    blocked = []
+    page.on("console", lambda message: blocked.append(message.text)
+            if message.type == "error" and "Content Security Policy" in message.text
+            and "inline event handler" not in message.text else None)
     try:
         yield page
     finally:
         context.close()
+    assert not blocked, blocked
+
+
+@pytest.fixture()
+def participant_token():
+    """Token from the address of the confirmation page; the database keeps only its hash."""
+    def read(page) -> str:
+        token = parse_qs(urlsplit(page.url).query)["token"][0]
+        assert len(token) >= 32
+        return token
+
+    return read
 
 
 @pytest.fixture()
@@ -229,7 +247,8 @@ def submit_participant_form(live_server):
         page.locator('[name="imie"]').fill(first_name)
         page.locator('[name="nazwisko"]').fill(last_name)
         page.locator('[name="email"]').fill(email)
-        page.get_by_role("button", name="Wyślij", exact=True).click()
+        page.get_by_role("button", name="Sprawdź dane przed wysłaniem", exact=True).click()
+        page.get_by_role("button", name="Potwierdź i wyślij", exact=True).click()
         page.get_by_test_id("submission-id").wait_for(state="visible")
         return page.get_by_test_id("submission-id").inner_text().strip()
 

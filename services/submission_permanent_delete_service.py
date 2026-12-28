@@ -63,7 +63,7 @@ class SubmissionPermanentDeleteService:
                 continue
             if not clean_path.startswith(prefix):
                 continue
-            if clean_path.startswith(f"{prefix}audit/") or clean_path.endswith("/dane.csv"):
+            if clean_path.startswith(f"{prefix}audit/") or clean_path.endswith(("/dane.csv", "/dane.source.json")):
                 continue
             shared = db.execute(select(SubmissionFile.id).where(
                 SubmissionFile.storage_path == path,

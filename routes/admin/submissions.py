@@ -72,11 +72,14 @@ from services.admin_submission_service import (
     update_submission_answers,
 )
 from services.workflow_service import WorkflowTransitionError, current_workflow_step
+from services.access_token_service import participant_link_token
 from services.process_service import ProcessStatus, has_pending_pdf_generation
 from services.audit_log_service import AuditPendingError, pending_audit_state
 from services.submission_permanent_delete_service import SubmissionPermanentDeleteError
 from services.process_instruction_service import build_process_instruction_view
 from services.office_signed_agreement_service import OfficeSignedAgreementError
+from services.csv_safety import csv_safe as _csv_safe
+from services.signature_review_service import SignatureReviewService, is_pending
 from services.training_agreement_service import get_training_selection_field
 from services.training_availability_service import TrainingAvailabilityService
 from services.training_service import format_price_pln
@@ -105,6 +108,12 @@ from . import (
     role_required,
     parse_int,
 )
+from .auth import safe_local_redirect_target
+
+
+def _safe_next_target() -> str | None:
+    """Tylko lokalne ścieżki jako cel przekierowania (CWE-601)."""
+    return safe_local_redirect_target(request.form.get("next"))
 
 
 def _pagination_urls(endpoint: str, pagination: dict, **route_values) -> dict[str, str]:
@@ -120,11 +129,6 @@ def _pagination_urls(endpoint: str, pagination: dict, **route_values) -> dict[st
 def _require_email_permission(db, form: Form, requested: bool) -> None:
     if requested and not has_permission(db, "can_send_email", form=form):
         abort(403)
-
-
-def _csv_safe(value):
-    text = "" if value is None else str(value)
-    return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
 
 def _submission_sort_urls(endpoint: str, **route_values) -> dict[str, str]:
@@ -215,7 +219,7 @@ def submissions_recheck_qualification(form_id: int):
                 "warning",
             )
             return redirect(
-                request.form.get("next")
+                _safe_next_target()
                 or url_for(
                     "admin.submissions_list",
                     form_id=form_id,
@@ -304,7 +308,7 @@ def submissions_recheck_qualification(form_id: int):
         flash(error, "warning")
 
     return redirect(
-        request.form.get("next")
+        _safe_next_target()
         or url_for(
             "admin.submissions_list",
             form_id=form_id,
@@ -614,9 +618,6 @@ def submissions_export(form_id: int):
             )
 
         writer.writerow(headers)
-        writer.writeheader()
-
-        writer.writerow(headers)
         for submission in submissions:
             row = {
                 "submission_id": _csv_safe(submission.submission_id),
@@ -728,17 +729,17 @@ def submission_detail(form_id: int, submission_pk: int):
             participant_training_view["catalog"] = training_selection_view["catalog"]
             for item in participant_training_view["items"]:
                 item["agreement_url"] = (
-                    url_for("documents.download_pdf", slug=form.slug, filename=item["agreement_filename"], token=submission.access_token)
+                    url_for("documents.download_pdf", slug=form.slug, filename=item["agreement_filename"], token=participant_link_token(submission, purpose='admin_view'))
                     if item.get("agreement_filename") else ""
                 )
                 item["signed_agreement_url"] = (
-                    url_for("documents.download_signed_pdf", slug=form.slug, filename=item["signed_agreement_filename"], token=submission.access_token)
+                    url_for("documents.download_signed_pdf", slug=form.slug, filename=item["signed_agreement_filename"], token=participant_link_token(submission, purpose='admin_view'))
                     if item.get("signed_agreement_filename") and not item.get("office_signed_agreement_filename") else ""
                 )
                 item["office_signed_agreement_url"] = (
                     url_for("documents.download_office_signed_agreement", slug=form.slug,
                             submission_id=submission.submission_id, training_key=item["id"],
-                            token=submission.access_token)
+                            token=participant_link_token(submission, purpose='admin_view'))
                     if item.get("office_signed_agreement_filename") else ""
                 )
             currency = str(training_field.get("currency") or "PLN")
@@ -930,6 +931,8 @@ def submission_detail(form_id: int, submission_pk: int):
             submission=submission,
             detail_view=detail_view,
             files=files,
+            signature_reviews=[file for file in files if is_pending(file)]
+            if services.permission_service.has_permission(db, g.admin_user, "can_make_decision", form=form) else [],
             workflow_history=workflow_history,
             form_version_label=submission.form_version.version_label if submission.form_version else "—",
             form_version_updated_at=submission.form_version.published_at if submission.form_version else None,
@@ -1016,11 +1019,36 @@ def submission_pdf_retry(form_id: int, submission_pk: int):
     return redirect(url_for("admin.submission_detail", form_id=form_id, submission_pk=submission_pk))
 
 
+@bp.post("/forms/<int:form_id>/submissions/<int:submission_pk>/participant-links/revoke")
+@login_required
+def submission_participant_links_revoke(form_id: int, submission_pk: int):
+    """SEC-021: revoke every participant link of a submission (sent e-mails included)."""
+    services = current_app.extensions["services"]
+    if not services.access_token_service.hashed_storage:
+        flash("Unieważnianie linków wymaga bazy danych.", "error")
+        return redirect(url_for("admin.submission_detail", form_id=form_id, submission_pk=submission_pk))
+    with db_session_factory()() as db:
+        form = ensure_form_access(db, form_id, permission="can_return_for_correction")
+        submission = db.get(FormSubmission, submission_pk) or abort(404)
+        if submission.form_slug != form.slug:
+            abort(404)
+        revoked = services.access_token_service.revoke(submission.submission_id, db=db)
+        db.commit()
+        public_submission_id, form_slug = submission.submission_id, submission.form_slug
+    services.audit_log_service.log_event(
+        "PARTICIPANT_LINKS_REVOKED", public_submission_id, form_slug,
+        actor=str(getattr(g.admin_user, "username", "") or getattr(g.admin_user, "id", "admin")),
+        metadata={"revoked_count": revoked},
+    )
+    flash("Linki uczestnika zostały unieważnione. Nowy link trafi do uczestnika z kolejną wiadomością.", "success")
+    return redirect(url_for("admin.submission_detail", form_id=form_id, submission_pk=submission_pk))
+
+
 @bp.post("/forms/<int:form_id>/submissions/<int:submission_pk>/retry-audit")
 @login_required
 def submission_audit_retry(form_id: int, submission_pk: int):
     with db_session_factory()() as db:
-        form = db.get(Form, form_id) or abort(404)
+        form = ensure_form_access(db, form_id)
         submission = db.get(FormSubmission, submission_pk) or abort(404)
         if submission.form_slug != form.slug:
             abort(404)
@@ -1352,7 +1380,7 @@ def submission_assignment_update(form_id: int, submission_pk: int):
             flash(str(exc), "error")
         else:
             flash("Przydział i parametry sprawy zostały zapisane.", "success")
-    return redirect(request.form.get("next") or url_for("admin.submission_detail", form_id=form_id, submission_pk=submission_pk))
+    return redirect(_safe_next_target() or url_for("admin.submission_detail", form_id=form_id, submission_pk=submission_pk))
 
 
 @bp.post("/forms/<int:form_id>/submissions/<int:submission_pk>/claim")
@@ -1379,7 +1407,7 @@ def submission_assignment_claim(form_id: int, submission_pk: int):
             flash(str(exc), "error")
         else:
             flash("Sprawa została przejęta.", "success")
-    return redirect(request.form.get("next") or url_for("admin.submission_detail", form_id=form_id, submission_pk=submission_pk))
+    return redirect(_safe_next_target() or url_for("admin.submission_detail", form_id=form_id, submission_pk=submission_pk))
 
 
 @bp.post("/forms/<int:form_id>/submissions/assign-selected")
@@ -1413,7 +1441,21 @@ def submissions_assignment_update(form_id: int):
             flash(str(exc), "error")
         else:
             flash(f"Zmieniono prowadzącego dla {changed} spraw.", "success")
-    return redirect(request.form.get("next") or url_for("admin.submissions_list", form_id=form_id))
+    return redirect(_safe_next_target() or url_for("admin.submissions_list", form_id=form_id))
+
+
+@bp.get("/forms/<int:form_id>/regulation/download")
+@login_required
+def form_regulation_download(form_id: int):
+    """Current file for the form editor; works also for disabled forms and confidential files."""
+    with db_session_factory()() as db:
+        regulation = ensure_form_access(db, form_id, manage=True).regulation or abort(404)
+        path = Path(regulation.storage_path)
+        if not path.is_file():
+            abort(404)
+        response = send_file(path, mimetype=regulation.mime_type or None, download_name=regulation.original_filename)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
 
 @bp.get("/forms/<int:form_id>/regulations/versions/<int:regulation_version_id>/download")
@@ -1574,7 +1616,7 @@ def submission_stage_rollback(submission_id: str):
             f"Cofnięto etap zgłoszenia do: {admin_status_label(result.new_status, form)}.",
             "success",
         )
-        return redirect(request.form.get("next") or url_for("admin.submission_detail", form_id=form.id, submission_pk=submission.id))
+        return redirect(_safe_next_target() or url_for("admin.submission_detail", form_id=form.id, submission_pk=submission.id))
 
 
 @bp.post("/submissions/<submission_id>/agreement/unblock")
@@ -1875,8 +1917,10 @@ def submission_return_for_correction(submission_id: str):
             abort(404)
         ensure_form_access(db, form.id, permission="can_return_for_correction")
         _require_email_permission(db, form, send_email)
-        if not str(submission.access_token or "").strip():
-            submission.access_token = current_app.extensions["services"].access_token_service.generate_token()
+        token_service = current_app.extensions["services"].access_token_service
+        # SEC-021: with a database the correction mail issues its own hashed token.
+        if not token_service.hashed_storage and not str(submission.access_token or "").strip():
+            submission.access_token = token_service.generate_token()
         submission_form_config = _submission_form_config(db, form, submission)
         previous_step = str(submission.workflow_step or submission.workflow_stage or "")
         try:
@@ -2010,7 +2054,7 @@ def submission_return_for_correction(submission_id: str):
         if send_email and mail_status not in {"sent", "queued"} and not (mail_result and mail_result.skipped_by_policy):
             flash("Zgłoszenie wysłano do poprawy, ale wiadomość e-mail nie została wysłana.", "warning")
         flash("Zgłoszenie zostało wysłane do ponownego uzupełnienia.", "success")
-        return redirect(request.form.get("next") or url_for("admin.submission_detail", form_id=form.id, submission_pk=submission.id))
+        return redirect(_safe_next_target() or url_for("admin.submission_detail", form_id=form.id, submission_pk=submission.id))
 
 
 def _request_bool(payload, key: str, *, default: bool) -> bool:
@@ -2061,11 +2105,11 @@ def _send_stage_rollback_email(db, form, submission, reason: str, target_status:
             "documents_to_sign_url_builder": lambda item: url_for(
                 "documents.documents_to_sign",
                 submission_id=item.submission_id,
-                token=item.access_token,
+                token=participant_link_token(item, purpose='mail'),
                 _external=True,
             ),
             "document_url_builder": lambda item, filename: services.document_service.build_download_url(
-                {"form_slug": item.form_slug, "submission_id": item.submission_id, "access_token": item.access_token},
+                {"form_slug": item.form_slug, "submission_id": item.submission_id, "access_token": participant_link_token(item, purpose='mail')},
                 filename,
             ),
         },
@@ -2285,7 +2329,7 @@ def _notify_beneficiary_agreement_decision(
             {
                 "form_slug": submission.form_slug,
                 "submission_id": submission.submission_id,
-                "access_token": submission.access_token,
+                "access_token": participant_link_token(submission, purpose='mail'),
             },
             signed_filename,
         )
@@ -2308,7 +2352,7 @@ def _notify_beneficiary_agreement_decision(
             {
                 "form_slug": item.form_slug,
                 "submission_id": item.submission_id,
-                "access_token": item.access_token,
+                "access_token": participant_link_token(item, purpose='mail'),
             },
             filename,
         ),
@@ -2378,7 +2422,7 @@ def submission_decision_update(form_id: int, submission_pk: int):
                        "exception_type": type(exc).__name__},
             )
             flash("Nie udało się przejść do kolejnego etapu workflow. Decyzja nie została zapisana.", "error")
-            return redirect(request.form.get("next") or url_for("admin.submissions_list", form_id=form_id))
+            return redirect(_safe_next_target() or url_for("admin.submissions_list", form_id=form_id))
         except SQLAlchemyError as exc:
             db.rollback()
             current_app.logger.error(
@@ -2388,24 +2432,24 @@ def submission_decision_update(form_id: int, submission_pk: int):
                        "exception_type": type(exc).__name__},
             )
             flash("Nie udało się zapisać decyzji. Sprawdź stan bazy danych.", "error")
-            return redirect(request.form.get("next") or url_for("admin.submissions_list", form_id=form_id))
+            return redirect(_safe_next_target() or url_for("admin.submissions_list", form_id=form_id))
         if result.get("checklist_errors"):
             for error in result["checklist_errors"]:
                 flash(error, "error")
-            return redirect(request.form.get("next") or url_for("admin.submissions_list", form_id=form_id))
+            return redirect(_safe_next_target() or url_for("admin.submissions_list", form_id=form_id))
         if result["invalid_stage"]:
             flash("Decyzja o wniosku jest dostępna tylko na etapie jego weryfikacji.", "error")
-            return redirect(request.form.get("next") or url_for("admin.submissions_list", form_id=form_id))
+            return redirect(_safe_next_target() or url_for("admin.submissions_list", form_id=form_id))
         if result["missing_reason"]:
             flash("Podaj powod odrzucenia albo skierowania wniosku do poprawy.", "error")
-            return redirect(request.form.get("next") or url_for("admin.submissions_list", form_id=form_id))
+            return redirect(_safe_next_target() or url_for("admin.submissions_list", form_id=form_id))
         if result.get("audit_pending"):
             flash(
                 "Decyzja została zapisana, ale obowiązkowy audyt oczekuje na ponowienie.",
                 "error",
             )
             return redirect(
-                request.form.get("next")
+                _safe_next_target()
                 or url_for("admin.submission_detail", form_id=form.id, submission_pk=submission.id)
             )
         if result.get("automatic_warning"):
@@ -2413,7 +2457,7 @@ def submission_decision_update(form_id: int, submission_pk: int):
         if result.get("mail_warning"):
             flash("Decyzja została zapisana, ale nie udało się wysłać powiadomienia.", "warning")
         flash("Decyzja urzednika zostala zapisana.", "success")
-    return redirect(request.form.get("next") or url_for("admin.submissions_list", form_id=form_id))
+    return redirect(_safe_next_target() or url_for("admin.submissions_list", form_id=form_id))
 
 
 @bp.post("/forms/<int:form_id>/submissions/<int:submission_pk>/complete-action")
@@ -2458,7 +2502,10 @@ def office_document_step(form_id, submission_pk, step_id):
         result = services.document_service.document_workflow.upload(row, definition, step_id, request.files.get("document_pdf"),
             signer="office", instance=request.form.get("instance", ""), document_id=request.form.get("document_id", ""),
             actor={"id": g.admin_user.id, "email": g.admin_user.email})
-        flash("Podpis urzędu został przyjęty." if result["is_valid"] else "Nie udało się potwierdzić podpisu urzędu.", "success" if result["is_valid"] else "error")
+        if result.get("pending_review"):
+            flash("Plik zapisano. Sprawdź go i zdecyduj w sekcji „Dokumenty do sprawdzenia”.", "warning")
+        else:
+            flash(f"{result['message']} Dokument przyjęto." if result["is_valid"] else result["message"], "success" if result["is_valid"] else "error")
     except ValueError as exc:
         if request.method == "GET":
             abort(404)
@@ -2467,6 +2514,81 @@ def office_document_step(form_id, submission_pk, step_id):
         current_app.logger.exception("Błąd obsługi podpisu urzędu w etapie dokumentowym")
         flash("Nie udało się zakończyć obsługi dokumentu. Spróbuj ponownie.", "error")
     return redirect(url_for("admin.submission_detail", form_id=form_id, submission_pk=submission_pk))
+
+
+def _signature_review_target(db, form_id: int, submission_pk: int):
+    form = ensure_form_access(db, form_id, permission="can_make_decision")
+    ensure_form_access(db, form_id, permission="can_view_sensitive_data")
+    submission = db.get(FormSubmission, submission_pk) or abort(404)
+    if submission.form_slug != form.slug:
+        abort(404)
+    return submission
+
+
+@bp.get("/forms/<int:form_id>/submissions/<int:submission_pk>/signature-reviews/<int:file_id>/file")
+@login_required
+def signature_review_file(form_id: int, submission_pk: int, file_id: int):
+    from io import BytesIO
+    from flask import send_file
+
+    with db_session_factory()() as db:
+        submission = _signature_review_target(db, form_id, submission_pk)
+        file = db.get(SubmissionFile, file_id)
+        if file is None or file.submission_id != submission.id or not is_pending(file):
+            abort(404)
+        storage_path, filename = file.storage_path, file.filename
+    try:
+        content = current_app.extensions["services"].storage.read_bytes(storage_path)
+    except Exception:
+        current_app.logger.warning("signature_review_file_unavailable file_id=%s", file_id)
+        abort(404)
+    response = send_file(BytesIO(content), mimetype="application/pdf", as_attachment=True, download_name=filename)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@bp.post("/forms/<int:form_id>/submissions/<int:submission_pk>/signature-reviews/<int:file_id>")
+@login_required
+def signature_review_decide(form_id: int, submission_pk: int, file_id: int):
+    from routes.documents import accept_reviewed_document
+
+    decision = request.form.get("decision", "")
+    if decision not in {"confirm", "reject"}:
+        abort(400)
+    services = current_app.extensions["services"]
+    detail_url = url_for("admin.submission_detail", form_id=form_id, submission_pk=submission_pk)
+    with db_session_factory()() as db:
+        submission = _signature_review_target(db, form_id, submission_pk)
+        try:
+            services.audit_log_service.require_no_pending(submission)
+        except AuditPendingError as exc:
+            flash(str(exc), "error")
+            return redirect(detail_url)
+        form = db.get(Form, form_id)
+        definition = _submission_form_config(db, form, submission)
+
+    def reopen(row, file, reason):
+        if file["signature_validation_result"]["manual_review"]["flow"] == "workflow":
+            services.document_service.document_workflow.reopen_after_signature_review(row, definition, file, reason)
+
+    try:
+        SignatureReviewService(
+            services.submission_repository, services.storage, services.audit_log_service,
+        ).decide(
+            submission_pk, file_id, confirm=decision == "confirm", reason=request.form.get("reason", ""),
+            actor={"id": g.admin_user.id, "email": g.admin_user.email},
+            accept=accept_reviewed_document, reopen=reopen,
+        )
+        flash("Dokument przyjęto." if decision == "confirm"
+              else "Dokument odrzucono. Trzeba go przesłać ponownie.", "success")
+    except LookupError:
+        abort(404)
+    except ValueError as exc:
+        flash(str(exc), "error")
+    except Exception:
+        current_app.logger.exception("signature_review_failed file_id=%s", file_id)
+        flash("Nie udało się zapisać decyzji o dokumencie. Spróbuj ponownie.", "error")
+    return redirect(detail_url)
 
 
 @bp.post("/forms/<int:form_id>/submissions/<int:submission_pk>/repeatable/<group_key>/<item_id>/decision")
@@ -2655,6 +2777,8 @@ def check_office_signed_agreement(form_id: int, submission_pk: int):
             flash(str(exc), "error")
             return redirect(url_for("admin.submission_detail", form_id=form.id, submission_pk=submission.id))
         if not result.found:
+            if result.held_filenames:
+                db.commit()
             details = f" Oczekiwane nazwy: {', '.join(result.expected_filenames)}. Folder: {result.folder}."
             flash(result.message + details, "warning" if result.missing_filenames or result.errors else "info")
             return redirect(url_for("admin.submission_detail", form_id=form.id, submission_pk=submission.id))
@@ -2709,6 +2833,8 @@ def check_office_signed_agreements_bulk(form_id: int):
                     if result.found
                     else None
                 )
+                if result.held_filenames and not audit_marker:
+                    db.commit()
                 if audit_marker:
                     db.commit()
                     if not _complete_required_audit(db, submission, audit_marker):
@@ -2742,7 +2868,7 @@ def check_office_signed_agreements_bulk(form_id: int):
     )
     for error in errors[:10]:
         flash(error, "warning")
-    return redirect(request.form.get("next") or url_for("admin.submissions_list", form_id=form_id))
+    return redirect(_safe_next_target() or url_for("admin.submissions_list", form_id=form_id))
 
 
 @bp.post("/forms/<int:form_id>/submissions/<int:submission_pk>/send-office-signed-agreements")
@@ -2887,7 +3013,7 @@ def submissions_decisions_update(form_id: int):
                 "error",
             )
         flash(f"Zapisano decyzje: {saved_count}. Bez zmian: {skipped_count}.", "success" if saved_count else "warning")
-    return redirect(request.form.get("next") or url_for("admin.submissions_list", form_id=form_id))
+    return redirect(_safe_next_target() or url_for("admin.submissions_list", form_id=form_id))
 
 
 @bp.post("/forms/<int:form_id>/submissions/<int:submission_pk>/archive", endpoint="submission_archive")
@@ -2900,7 +3026,7 @@ def submissions_delete_selected(form_id: int, submission_pk: int | None = None):
         form = ensure_form_access(db, form_id, manage=True)
         if not submission_ids:
             flash("Zaznacz co najmniej jedno zgłoszenie.", "error")
-            return redirect(request.form.get("next") or url_for("admin.submissions_list", form_id=form_id))
+            return redirect(_safe_next_target() or url_for("admin.submissions_list", form_id=form_id))
         submissions = db.execute(
             select(FormSubmission).where(FormSubmission.id.in_(submission_ids), FormSubmission.form_slug == form.slug)
             .execution_options(include_deleted_submissions=True).with_for_update()
@@ -2908,7 +3034,7 @@ def submissions_delete_selected(form_id: int, submission_pk: int | None = None):
         missing_count = len(submission_ids) - len(submissions)
         if not submissions:
             flash("Nie znaleziono zgłoszeń do archiwizacji albo nie masz uprawnień.", "error")
-            return redirect(request.form.get("next") or url_for("admin.submissions_list", form_id=form_id))
+            return redirect(_safe_next_target() or url_for("admin.submissions_list", form_id=form_id))
         try:
             archived_count = archive_submissions_transactionally(submissions, g.admin_user.id)
             db.commit()
@@ -2916,11 +3042,11 @@ def submissions_delete_selected(form_id: int, submission_pk: int | None = None):
             db.rollback()
             current_app.logger.exception("Nie udało się zarchiwizować zgłoszeń dla formularza %s.", form_id)
             flash("Nie udało się zarchiwizować zgłoszeń. Spróbuj ponownie.", "error")
-            return redirect(request.form.get("next") or url_for("admin.submissions_list", form_id=form_id))
+            return redirect(_safe_next_target() or url_for("admin.submissions_list", form_id=form_id))
     flash(f"Zarchiwizowano zgłoszenia: {archived_count}.", "success")
     if missing_count:
         flash(f"Pominięto {missing_count} nieistniejących zgłoszeń.", "warning")
-    return redirect(request.form.get("next") or url_for("admin.submissions_list", form_id=form_id))
+    return redirect(_safe_next_target() or url_for("admin.submissions_list", form_id=form_id))
 
 
 def archive_submissions_transactionally(submissions: list[FormSubmission], actor_id: int) -> int:

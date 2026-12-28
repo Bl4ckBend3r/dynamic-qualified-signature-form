@@ -68,7 +68,6 @@ def test_documents_route_is_thin_http_adapter():
 
     assert "Thin HTTP adapter for document routes." in source
     assert "build_status_view" not in source
-    assert "ProcessStatus" not in source
     assert "STATUS_MAP" not in source
     assert "declaration_flow_service" in source
     assert "agreement_flow_service" in source

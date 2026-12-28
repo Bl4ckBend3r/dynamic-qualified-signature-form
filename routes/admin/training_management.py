@@ -22,6 +22,7 @@ from models import (
     TrainingSurvey,
     TrainingSurveyQuestion,
 )
+from services.csv_safety import csv_safe as _csv_safe
 from services.submission_training_service import ACTIVE_STATUSES
 from services.admin_form_service import parse_training_catalog
 from services.training_catalog_service import TrainingCatalogService
@@ -34,12 +35,6 @@ from .forms import (
     _audit_training_catalog_actions,
     _used_training_ids_for_form,
 )
-
-
-def _csv_safe(value) -> str:
-    text = "" if value is None else str(value)
-    leading = text.lstrip("".join(chr(code) for code in range(33)) + "\ufeff\u200b\u200c\u200d")
-    return "'" + text if (leading.startswith(("=", "+", "-", "@")) or text.startswith(("\t", "\r", "\n"))) else text
 
 
 _PARTICIPANT_CSV_HEADERS = (

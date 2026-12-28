@@ -73,7 +73,7 @@
       <p><strong>Temat:</strong> <span data-diff="subject"></span></p>
       <details><summary>Zmiany w treści</summary><div class="mte-diff" data-diff="html_body"></div></details>
       <details><summary>Zmiany w wersji tekstowej</summary><div class="mte-diff" data-diff="text_body"></div></details>
-      <iframe title="Podgląd wybranej wersji" sandbox class="mte-compare__frame" data-compare-frame></iframe>
+      {{ csp_allow_previews() }}<iframe title="Podgląd wybranej wersji" sandbox class="mte-compare__frame" data-compare-frame></iframe>
       <button type="button" class="mle-button" data-restore-version>Przywróć jako wersję roboczą</button>
     </div>
   </section>

@@ -86,4 +86,4 @@ def test_trigger_catalog_without_workflow_uses_safe_system_events_only():
         "submission_received",
     ]
     assert all(item["source"] == "system" for item in catalog["events"])
-    assert "nie ma aktywnego workflow" in catalog["message"]
+    assert "nie ma aktywnych etapów workflow" in catalog["message"]

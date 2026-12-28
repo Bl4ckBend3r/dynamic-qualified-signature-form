@@ -37,7 +37,11 @@ block content %}
     >{{ '↑' if filters.get('direction', 'asc') == 'asc' else '↓' }}</span
   >{% endif %}</a
 >
-{%- endmacro %} {% if forms %}
+{%- endmacro %}
+{# Keep the filter row when filters match nothing, so they can still be corrected. #}
+{% set has_filters = filters.get('name') or filters.get('slug') or filters.get('status') or filters.get('public')
+   or filters.get('label') or filters.get('date_from') or filters.get('date_to') %}
+{% if forms or has_filters %}
 <div class="admin-card admin-table-wrap">
   <table class="admin-table admin-table--responsive">
     <thead>
@@ -57,6 +61,42 @@ block content %}
           {{ sortable('Utworzono', 'created_at') }}
         </th>
         <th class="actions-column">Akcje</th>
+      </tr>
+      <tr class="admin-column-filters">
+        <th>
+          <input form="form-column-filters" name="name" value="{{ filters.get('name', '') }}" aria-label="Filtruj po nazwie" />
+        </th>
+        <th>
+          <input form="form-column-filters" name="slug" value="{{ filters.get('slug', '') }}" aria-label="Filtruj po slugu" />
+        </th>
+        <th class="column-secondary"></th>
+        <th>
+          <select form="form-column-filters" name="status" aria-label="Filtruj po statusie">
+            <option value="">Wszystkie</option>
+            <option value="active" {% if filters.get('status') == 'active' %}selected{% endif %}>Aktywne</option>
+            <option value="inactive" {% if filters.get('status') == 'inactive' %}selected{% endif %}>Nieaktywne</option>
+          </select>
+        </th>
+        <th class="column-secondary">
+          <select form="form-column-filters" name="public" aria-label="Filtruj publiczne">
+            <option value="">Wszystkie</option>
+            <option value="yes" {% if filters.get('public') == 'yes' %}selected{% endif %}>Tak</option>
+            <option value="no" {% if filters.get('public') == 'no' %}selected{% endif %}>Nie</option>
+          </select>
+        </th>
+        <th class="column-secondary">
+          <input form="form-column-filters" name="label" value="{{ filters.get('label', '') }}" aria-label="Filtruj po etykiecie" />
+        </th>
+        <th class="column-secondary"></th>
+        <th class="column-secondary">
+          <div class="admin-date-filter">
+            <input form="form-column-filters" type="date" name="date_from" value="{{ filters.get('date_from', '') }}" aria-label="Utworzone od" />
+            <input form="form-column-filters" type="date" name="date_to" value="{{ filters.get('date_to', '') }}" aria-label="Utworzone do" />
+          </div>
+        </th>
+        <th class="actions-column">
+          <button class="admin-button-secondary compact" type="submit" form="form-column-filters">Filtruj</button>
+        </th>
       </tr>
     </thead>
     <tbody>
@@ -297,6 +337,10 @@ block content %}
           {% endif %}
         </td>
       </tr>
+      {% else %}
+      <tr>
+        <td colspan="9">Nie znaleziono formularzy. Zmień filtry lub wyczyść je.</td>
+      </tr>
       {% endfor %}
     </tbody>
   </table>
@@ -321,7 +365,6 @@ block content %}
 {% else %}
 <div class="admin-empty-state">
   <h2>Nie znaleziono formularzy.</h2>
-  <p>Zmień filtry lub wyczyść je, aby zobaczyć inne wyniki.</p>
 </div>
 {% endif %}
 <input type="hidden" id="form-list-share-csrf" value="{{ admin_csrf_token() }}">
@@ -335,7 +378,7 @@ block content %}
   Link skopiowany
 </div>
 
-<script>
+<script nonce="{{ csp_nonce() }}">
 (() => {
     const csrf = () => document.querySelector('#form-list-share-csrf')?.value?.trim();
     const toast = document.querySelector('[data-copy-link-status]');

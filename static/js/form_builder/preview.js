@@ -52,7 +52,11 @@ export function createPreview(root, { editor, csrfToken, serialize, announce, on
         stale = true;
         return;
       }
-      frame.srcdoc = await response.text();
+      // A srcdoc frame is bound by this page's CSP, so the preview's own scripts need this page's nonce.
+      const theirs = /'nonce-([^']+)'/.exec(response.headers.get("Content-Security-Policy") || "")?.[1];
+      const ours = document.querySelector("script[nonce]")?.nonce;
+      const html = await response.text();
+      frame.srcdoc = theirs && ours ? html.replaceAll(`nonce="${theirs}"`, `nonce="${ours}"`) : html;
       // Serwer pokazuje ostatnio zapisaną wersję, gdy bieżących zmian nie da się zastosować (komunikat w nagłówku).
       const fallback = response.headers.get("X-Builder-Preview-Fallback");
       status.hidden = !fallback;

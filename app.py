@@ -19,8 +19,10 @@ from routes.api import bp as api_bp
 from routes.documents import bp as documents_bp
 from routes.public_forms import bp as public_forms_bp
 from services.container import create_services
+from services.content_security_policy import content_security_policy, csp_allow_previews, csp_nonce
 from services.database_schema_service import database_readiness_status, prepare_database_schema
 from services.observability import configure_logging, register_observability
+from services.smtp_transport import validate_smtp_configuration
 
 load_dotenv()
 
@@ -41,6 +43,9 @@ def create_app(config_object=None, storage_override=None) -> Flask:
         app.config["TEMP_DIR"] = Path(os.getenv("TEMP_DIR", ""))
 
     Path(app.config["TEMP_DIR"]).mkdir(parents=True, exist_ok=True)
+    if not os.access(app.config["TEMP_DIR"], os.W_OK):
+        # Uploads and logos would fail one by one later (volume created by an older image run as root).
+        raise RuntimeError("TEMP_DIR is not writable for the application user; see docs/P3_OPERATIONS.md.")
 
     prepare_database_schema(app)
     container = create_services(app, storage_override=storage_override)
@@ -51,6 +56,7 @@ def create_app(config_object=None, storage_override=None) -> Flask:
     register_context_processors(app)
     register_blueprints(app)
     register_observability(app)
+    register_security_headers(app)
     register_operational_routes(app)
     register_cli_commands(app)
 
@@ -145,6 +151,44 @@ def _validate_config(app: Flask) -> None:
         raise RuntimeError("SESSION_COOKIE_HTTPONLY must be enabled in production.")
     if production_like and str(app.config.get("SESSION_COOKIE_SAMESITE") or "").lower() not in {"lax", "strict"}:
         raise RuntimeError("SESSION_COOKIE_SAMESITE must be Lax or Strict in production.")
+    if production_like and app.debug:
+        # Tryb debug nie może być aktywny na produkcji, niezależnie od FLASK_DEBUG.
+        app.debug = False
+        logger.warning("flask_debug_forced_off reason=production")
+    if production_like and len(secret_key) < 32:
+        logger.warning("secret_key_weak length_below=32")
+    if production_like and not app.config.get("TRUSTED_HOSTS"):
+        # SEC-004: links in e-mails are built from the request's Host header.
+        raise RuntimeError("TRUSTED_HOSTS must list the public host names in production.")
+    if production_like and not str(app.config.get("MAIL_ENCRYPTION_KEYS") or "").strip():
+        logger.warning("mail_encryption_keys_not_configured smtp_passwords_depend_on_secret_key=true")
+    validate_smtp_configuration(app.config)
+
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "SAMEORIGIN",
+    # Tokeny uczestnika i draftu występują w URL — nie mogą wyciekać w Referer.
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+}
+
+
+def register_security_headers(app: Flask) -> None:
+    @app.after_request
+    def apply_security_headers(response):
+        for name, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(name, value)
+        # Downloads that may hold foreign markup set their own, stricter "sandbox" policy.
+        if response.mimetype == "text/html" and "Content-Security-Policy" not in response.headers:
+            name = "Content-Security-Policy" + ("-Report-Only" if app.config.get("CSP_REPORT_ONLY") else "")
+            response.headers[name] = content_security_policy(
+                admin=request.blueprint == "admin", trusted_hosts=app.config.get("TRUSTED_HOSTS"))
+        if request.is_secure and app.config.get("SESSION_COOKIE_SECURE"):
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+        if request.blueprint == "admin":
+            response.headers.setdefault("Cache-Control", "no-store, private")
+        return response
 
 
 def register_operational_routes(app: Flask) -> None:
@@ -229,7 +273,8 @@ def register_blueprints(app: Flask) -> None:
 def register_cli_commands(app: Flask) -> None:
     @app.cli.command("create-admin")
     @click.option("--email", required=True)
-    @click.option("--password", required=True)
+    # Without --password the command asks for it, so it stays out of the shell history and process list.
+    @click.option("--password", prompt="Haslo", hide_input=True, confirmation_prompt=True)
     def create_admin(email: str, password: str) -> None:
         from database import create_session_factory
         from models import User
@@ -272,6 +317,12 @@ def register_template_filters(app: Flask) -> None:
     from services.form_option_service import option_label, option_value
     from services.admin_submission_service import format_business_datetime
 
+    from services.signatures.detector import DETECTION_NOTICE, detection_status_message
+
+    app.jinja_env.globals["signature_detection_notice"] = DETECTION_NOTICE
+    app.jinja_env.globals["signature_detection_status"] = detection_status_message
+    app.jinja_env.globals["csp_nonce"] = csp_nonce
+    app.jinja_env.globals["csp_allow_previews"] = csp_allow_previews
     app.jinja_env.filters["trusted_html"] = sanitize_trusted_html
     app.jinja_env.filters["pdf_link_html"] = sanitize_pdf_link_html
     app.jinja_env.filters["instruction_html"] = lambda value: Markup(sanitize_workflow_instruction_html(value))

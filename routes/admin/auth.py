@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import secrets
+import time
 from functools import wraps
 from urllib.parse import urlsplit, urlunsplit
 
 from flask import abort, current_app, flash, g, redirect, render_template, request, session, url_for
 from sqlalchemy import select
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from models import User
+from services.admin_session_service import is_revoked, revoke_session
 
 from . import bp, db_session_factory
 
@@ -71,15 +73,39 @@ def permission_required(permission: str, *, message: str | None = None):
     return decorator
 
 
+SESSION_ID_KEY = "admin_session_id"
 SESSION_VERSION_KEY = "admin_session_version"
+SESSION_STARTED_KEY = "admin_session_started_at"
+SESSION_SEEN_KEY = "admin_session_seen_at"
 
 
 def start_admin_session(user_id: int, session_version: int) -> None:
     """Nowa sesja (nowy token CSRF) związana z bieżącą wersją sesji konta."""
     session.clear()
     session["admin_user_id"] = user_id
+    session[SESSION_ID_KEY] = secrets.token_urlsafe(24)
     session[SESSION_VERSION_KEY] = int(session_version or 0)
+    now = int(time.time())
+    session[SESSION_STARTED_KEY] = now
+    session[SESSION_SEEN_KEY] = now
     csrf_token()
+
+
+def _enforce_admin_session_timeouts() -> None:
+    """Wylogowanie po bezczynności i po maksymalnym czasie życia sesji panelu."""
+    if not session.get("admin_user_id"):
+        return
+    now = int(time.time())
+    # Sesje sprzed wprowadzenia limitów nie mają znaczników: liczymy od teraz.
+    started = int(session.setdefault(SESSION_STARTED_KEY, now) or now)
+    seen = int(session.setdefault(SESSION_SEEN_KEY, now) or now)
+    idle_limit = int(current_app.config.get("ADMIN_SESSION_IDLE_SECONDS") or 7200)
+    max_limit = int(current_app.config.get("ADMIN_SESSION_MAX_SECONDS") or 43200)
+    if now - seen > idle_limit or now - started > max_limit:
+        session.clear()
+        return
+    if now - seen >= 60:
+        session[SESSION_SEEN_KEY] = now
 
 
 def get_current_user() -> User | None:
@@ -90,7 +116,7 @@ def get_current_user() -> User | None:
         user = db.get(User, int(user_id))
         # Sesja sprzed wprowadzenia wersji nie ma klucza i odpowiada wersji 0.
         stale = user is not None and int(session.get(SESSION_VERSION_KEY, 0) or 0) != int(user.session_version or 0)
-        if not user or user.is_blocked or not user.is_active or stale:
+        if not user or user.is_blocked or not user.is_active or stale or is_revoked(db, session.get(SESSION_ID_KEY)):
             session.pop("admin_user_id", None)
             session.pop(SESSION_VERSION_KEY, None)
             return None
@@ -99,6 +125,7 @@ def get_current_user() -> User | None:
 
 @bp.before_request
 def load_current_user():
+    _enforce_admin_session_timeouts()
     g.admin_user = get_current_user()
     if request.method == "POST":
         validate_csrf()
@@ -133,6 +160,16 @@ def safe_local_redirect_target(value: str | None) -> str | None:
     return urlunsplit(("", "", parsed.path, parsed.query, parsed.fragment))
 
 
+_DUMMY_PASSWORD_HASH: str | None = None
+
+
+def _dummy_password_hash() -> str:
+    global _DUMMY_PASSWORD_HASH
+    if _DUMMY_PASSWORD_HASH is None:
+        _DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_urlsafe(16))
+    return _DUMMY_PASSWORD_HASH
+
+
 @bp.get("/")
 def admin_index():
     if session.get("admin_user_id"):
@@ -155,7 +192,9 @@ def login():
                 {"Retry-After": str(limiter.policy.short_window_seconds)},
             )
         user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
-        if not user or user.is_blocked or not user.is_active or not check_password_hash(user.password_hash, password):
+        # Ten sam koszt weryfikacji hasła dla nieistniejącego konta (bez enumeracji po czasie).
+        password_ok = check_password_hash(user.password_hash if user else _dummy_password_hash(), password)
+        if not user or user.is_blocked or not user.is_active or not password_ok:
             limited = limiter.record_failure(
                 db,
                 client_address=client_address,
@@ -181,6 +220,10 @@ def login():
 @bp.post("/logout")
 @login_required
 def logout():
+    # The session lives in a signed cookie, so clearing it here does not stop a copied one (CWE-613).
+    with db_session_factory()() as db:
+        revoke_session(db, user_id=g.admin_user.id, session_id=session.get(SESSION_ID_KEY),
+                       max_seconds=int(current_app.config.get("ADMIN_SESSION_MAX_SECONDS") or 43200))
     session.clear()
     flash("Wylogowano.", "success")
     return redirect(url_for("admin.admin_index"))

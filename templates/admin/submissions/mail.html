@@ -49,7 +49,7 @@
         <button class="admin-button" type="submit">Wyślij</button>
     </div>
 </form>
-<script>
+<script nonce="{{ csp_nonce() }}">
 document.addEventListener("DOMContentLoaded", function () {
     const templates = {{ template_payload|tojson }};
     const byId = new Map(templates.map(item => [String(item.id), item]));

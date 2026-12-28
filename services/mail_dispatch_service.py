@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from flask import current_app, has_request_context, url_for
 from sqlalchemy.exc import SQLAlchemyError
 
+from services.access_token_service import participant_link_token, redact_tokens
 from services.admin_mail_context_service import build_mail_context, mail_template_type_score
 from services.footer_logo_service import (
     normalize_footer_logo_alignment,
@@ -603,6 +604,7 @@ class MailDispatchService:
         at_most_once_marker: str = "",
         repeatable_group_key: str = "",
         repeatable_item_id: str = "",
+        retry_failed: bool = False,
         system_mail: bool = False,
     ) -> MailDispatchResult:
         if _is_archived_submission(db, submission):
@@ -699,6 +701,7 @@ class MailDispatchService:
                 marker=at_most_once_marker,
                 repeatable_group_key=repeatable_group_key,
                 repeatable_item_id=repeatable_item_id,
+                retry_failed=retry_failed,
             )
             if log is None:
                 return MailDispatchResult(
@@ -730,9 +733,7 @@ class MailDispatchService:
             return MailDispatchResult("sent", recipient, subject, log=log)
         except Exception as exc:
             error_message = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
-            credential = getattr(submission, 'access_token', None)
-            if credential:
-                error_message = error_message.replace(credential, '[redacted]')
+            error_message = redact_tokens(submission, error_message)
             metrics = current_app.extensions.get("observability_metrics")
             if metrics is not None:
                 metrics.operation_failures.labels(operation="mail_dispatch", kind="smtp").inc()
@@ -762,6 +763,7 @@ class MailDispatchService:
         marker: str,
         repeatable_group_key: str = "",
         repeatable_item_id: str = "",
+        retry_failed: bool = False,
     ):
         if db is None or submission is None or not getattr(submission, "id", None):
             raise RuntimeError("Trwały claim wiadomości wymaga zgłoszenia w bazie danych.")
@@ -779,7 +781,7 @@ class MailDispatchService:
                 EmailLog.event_type == event_type,
                 EmailLog.to_email == recipient,
                 EmailLog.administrator_message == marker,
-                EmailLog.status.in_(("pending", "sent") if event_type == "agreement_signed_by_office"
+                EmailLog.status.in_(("pending", "sent") if retry_failed or event_type == "agreement_signed_by_office"
                                     else ("pending", "sent", "failed")),
             )
         ).scalars().first()
@@ -1130,7 +1132,8 @@ class MailDispatchService:
                 SubmissionFile.checksum_sha256 == checksum_sha256,
             ).order_by(SubmissionFile.id.desc()).limit(1)).scalar_one_or_none()
             if (file is None or file.uploaded_by_source != "participant"
-                    or file.status not in {"uploaded", "signed"} or file.generated_at is not None):
+                    or file.status not in {"uploaded", "signed"} and file.signature_status != "pending_review"
+                    or file.generated_at is not None):
                 return MailDispatchResult("skipped", error_message="Brak przyjętego uploadu uczestnika.")
             workflow = definition.get("workflow") or {}
             steps = [step for step in workflow.get("steps") or [] if isinstance(step, dict)]
@@ -1403,9 +1406,9 @@ class MailDispatchService:
                    'document_id', 'document_label', 'document_type', 'action_label', 'step_label',
                    'due_at', 'overdue_by', 'overdue_hours', 'trigger_event'}
         context.update({key: value for key, value in (extra_context or {}).items() if key in allowed and not isinstance(value, (dict, list, tuple))})
-        if not recipient.can_access_submission and submission.access_token:
-            context = {key: value.replace(submission.access_token, '[redacted]') if isinstance(value, str) else value for key, value in context.items()}
-            context['participant'] = {key: value.replace(submission.access_token, '[redacted]') for key, value in person.items()}
+        if not recipient.can_access_submission:
+            context = {key: redact_tokens(submission, value) for key, value in context.items()}
+            context['participant'] = {key: redact_tokens(submission, value) for key, value in person.items()}
         return context
 
     def _dispatch_record_notifications(self, *, db, form, submission, template, definition, sources,
@@ -1461,7 +1464,11 @@ class MailDispatchService:
             matches = [EmailLog.administrator_message == marker]
             if legacy_confirmation:
                 matches.append(EmailLog.administrator_message == f'confirmation_template:platform:{template.id}')
-            recorded_statuses = ("pending", "sent", "failed") if at_most_once_key else ("sent",)
+            # A decision about a person is announced once, so a refused delivery must stay
+            # retryable; "pending" (SMTP outcome unknown) still blocks a duplicate.
+            retry_failed = item_decision_id is not None
+            recorded_statuses = (("sent",) if not at_most_once_key else
+                                 ("pending", "sent") if retry_failed else ("pending", "sent", "failed"))
             already_sent = db.execute(select(EmailLog.id).where(
                 EmailLog.submission_id == submission_pk, EmailLog.event_type == event_type,
                 EmailLog.repeatable_group_key == recipient.group_key, EmailLog.repeatable_item_id == recipient.record_uuid,
@@ -1487,7 +1494,7 @@ class MailDispatchService:
                     inline_images=inline_images, attachments=attachments or [],
                     at_most_once_marker=marker if at_most_once_key else "",
                     repeatable_group_key=recipient.group_key,
-                    repeatable_item_id=recipient.record_uuid)
+                    repeatable_item_id=recipient.record_uuid, retry_failed=retry_failed)
             except Exception as exc:
                 log = self.log_email(db, form=form, submission=submission, template=log_template, to_email=recipient.email,
                     sent_by_id=sent_by_id, event_type=event_type, status='failed', error_message=type(exc).__name__)
@@ -1497,9 +1504,8 @@ class MailDispatchService:
                 result.log.repeatable_item_id = recipient.record_uuid
                 result.log.item_decision_id = item_decision_id
                 result.log.administrator_message = marker
-                if submission.access_token:
-                    for field in ('html_body', 'text_body', 'subject', 'error_message'):
-                        setattr(result.log, field, str(getattr(result.log, field) or '').replace(submission.access_token, '[redacted]'))
+                for field in ('html_body', 'text_body', 'subject', 'error_message'):
+                    setattr(result.log, field, redact_tokens(submission, str(getattr(result.log, field) or '')))
             db.commit()
             results.append(result)
         status = 'failed' if any(result.status == 'failed' for result in results) else 'sent' if any(result.sent for result in results) else 'skipped'
@@ -1603,7 +1609,7 @@ class MailDispatchService:
                     "public_forms.correct_submission",
                     slug=submission.form_slug,
                     submission_id=submission.submission_id,
-                    token=submission.access_token,
+                    token=participant_link_token(submission, purpose='mail'),
                     _external=True,
                 )
             result = self.dispatch_to_submission(
@@ -1654,12 +1660,10 @@ class MailDispatchService:
     ):
         if db is None:
             return None
-        credential = getattr(submission, 'access_token', None)
-        if credential:
-            subject, html_body, text_body, error_message = (
-                str(value or '').replace(credential, '[redacted]')
-                for value in (subject, html_body, text_body, error_message)
-            )
+        subject, html_body, text_body, error_message = (
+            redact_tokens(submission, str(value or ''))
+            for value in (subject, html_body, text_body, error_message)
+        )
         template_log_id = None
         try:
             from models import EmailLog, MailTemplate

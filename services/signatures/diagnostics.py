@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass
 import logging
 from pathlib import Path
@@ -36,6 +37,8 @@ from services.signatures.detector import (
 
 logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# Turned off for uploads whose certificates were not issued by a configured authority (SEC-001).
+FETCHING_PERMITTED: ContextVar[bool] = ContextVar("signature_fetching_permitted", default=True)
 
 def _install_asn1crypto_postal_address_compatibility_patch() -> None:
     original_property = asn1_x509.NameTypeAndValue.prepped_value
@@ -395,7 +398,7 @@ def load_signature_trust_configuration() -> SignatureTrustConfiguration:
         trust_roots=roots,
         intermediate_certs=intermediates,
         crls=crls,
-        allow_fetching=_env_bool("SIGNATURE_ALLOW_FETCHING", default=False),
+        allow_fetching=FETCHING_PERMITTED.get() and _env_bool("SIGNATURE_ALLOW_FETCHING", default=False),
     )
 
 

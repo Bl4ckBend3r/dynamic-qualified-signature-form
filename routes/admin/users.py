@@ -10,6 +10,7 @@ from models import (
     User, UserGlobalRole,
 )
 from services.account_password_service import AccountPasswordService
+from services.admin_session_service import revoke_all_sessions
 from services.permission_service import PermissionService
 
 from . import ROLE_FORM_MANAGER, ROLE_SUPER_ADMIN, ROLES, bp, db_session_factory, login_required, permission_required
@@ -20,10 +21,34 @@ def _actor_is_super_admin() -> bool:
     return g.admin_user.role == ROLE_SUPER_ADMIN
 
 
-def _require_can_manage_account(user: User) -> None:
-    """Only a super administrator may change a super administrator's account."""
+GLOBAL_ACCOUNT_PERMISSIONS = ("can_manage_users", "can_manage_site", "can_manage_roles")
+
+
+def _require_can_manage_account(user: User, db=None) -> None:
+    """Only a super administrator may change a super administrator's account.
+
+    With ``db``, also stops a non-super actor from taking over (password, block, delete)
+    an account holding more privileges than the actor: every global permission of the
+    target must be held by the actor, and an account with any role requires
+    ``can_manage_roles`` (CWE-269).
+    """
     if user.role == ROLE_SUPER_ADMIN and not _actor_is_super_admin():
         abort(403, description="Konto superadministratora może zmieniać tylko superadministrator.")
+    if db is None or _actor_is_super_admin() or user.id == g.admin_user.id:
+        return
+    permissions = PermissionService()
+    actor = db.get(User, g.admin_user.id)
+    message = "Nie możesz zmieniać konta z uprawnieniami szerszymi niż Twoje."
+    for key in GLOBAL_ACCOUNT_PERMISSIONS:
+        if permissions.has_permission(db, user, key) and not permissions.has_permission(db, actor, key):
+            abort(403, description=message)
+    has_roles = db.execute(
+        select(func.count(FormUserRole.id)).where(FormUserRole.user_id == user.id)
+    ).scalar() or db.execute(
+        select(func.count(UserGlobalRole.id)).where(UserGlobalRole.user_id == user.id)
+    ).scalar()
+    if has_roles and not permissions.has_permission(db, actor, "can_manage_roles"):
+        abort(403, description=message)
 
 
 def _assignable_roles() -> list[str]:
@@ -46,14 +71,39 @@ def users_list():
 def user_toggle_block(user_id: int):
     with db_session_factory()() as db:
         user = db.get(User, user_id) or abort(404)
-        _require_can_manage_account(user)
+        _require_can_manage_account(user, db)
         if user.id == g.admin_user.id:
             flash("Nie mozna zablokowac aktualnie zalogowanego uzytkownika.", "error")
             return redirect(url_for("admin.users_list"))
         user.is_blocked = not user.is_blocked
+        if user.is_blocked:  # Otherwise the old cookies would work again after unblocking.
+            revoke_all_sessions(user)
         db.commit()
         is_blocked = user.is_blocked
     flash("Uzytkownik zostal zablokowany." if is_blocked else "Uzytkownik zostal odblokowany.", "success")
+    return redirect(url_for("admin.users_list"))
+
+
+@bp.post("/users/<int:user_id>/revoke-sessions")
+@login_required
+@permission_required("can_manage_users")
+def user_revoke_sessions(user_id: int):
+    with db_session_factory()() as db:
+        user = db.get(User, user_id) or abort(404)
+        _require_can_manage_account(user, db)
+        revoke_all_sessions(user)
+        db.commit()
+        email, session_version = user.email, user.session_version
+    if user_id == g.admin_user.id:
+        start_admin_session(user_id, session_version)
+    try:
+        current_app.extensions["services"].audit_log_service.log_event(
+            "ACCOUNT_SESSIONS_REVOKED", f"user:{user_id}", "admin-accounts",
+            actor=f"user:{g.admin_user.id}", metadata={"user_id": user_id},
+        )
+    except Exception:  # The sessions have already ended; a failed audit entry must not hide that.
+        current_app.logger.warning("account_sessions_audit_failed user_id=%s", user_id)
+    flash(f"Zakończono wszystkie sesje konta {email}.", "success")
     return redirect(url_for("admin.users_list"))
 
 
@@ -63,7 +113,7 @@ def user_toggle_block(user_id: int):
 def user_delete(user_id: int):
     with db_session_factory()() as db:
         user = db.get(User, user_id) or abort(404)
-        _require_can_manage_account(user)
+        _require_can_manage_account(user, db)
         if user.id == g.admin_user.id:
             flash("Nie mozna usunac aktualnie zalogowanego uzytkownika.", "error")
             return redirect(url_for("admin.users_list"))
@@ -113,7 +163,7 @@ def user_delete(user_id: int):
 def user_change_password(user_id: int):
     with db_session_factory()() as db:
         user = db.get(User, user_id) or abort(404)
-        _require_can_manage_account(user)
+        _require_can_manage_account(user, db)
         if request.method == "POST":
             password = request.form.get("password", "")
             password_confirm = request.form.get("password_confirm", "")
@@ -157,12 +207,22 @@ def user_edit(user_id: int | None = None):
         ).order_by(AccessRole.name)).scalars().all()
         if request.method == "POST":
             previous_role = user.role
+            had_access = bool(user.id) and user.is_active and not user.is_blocked
             requested_role = request.form.get("role", ROLE_FORM_MANAGER)
             if requested_role not in ROLES:
                 abort(400)
             if requested_role not in _assignable_roles():
                 abort(403, description="Rolę superadministratora może nadać tylko superadministrator.")
-            user.email = request.form.get("email", "").strip().lower()
+            email = request.form.get("email", "").strip().lower()
+            taken = db.scalar(select(User.id).where(User.email == email, User.id != (user_id or 0)))
+            if "@" not in email or taken:
+                flash("Konto z tym adresem e-mail już istnieje." if taken else "Podaj poprawny adres e-mail.", "error")
+                return render_template(
+                    "admin/users/edit.html", user=user, roles=_assignable_roles(), forms=forms,
+                    form_roles=form_roles, global_roles=global_roles,
+                    assigned_role_ids={}, assigned_global_role_ids=set(),
+                ), 400
+            user.email = email
             user.role = requested_role
             if user.id == g.admin_user.id and previous_role == "super_admin" and user.role != "super_admin":
                 flash("Nie można odebrać sobie roli superadministratora.", "error")
@@ -201,17 +261,21 @@ def user_edit(user_id: int | None = None):
             db.add(user)
             db.flush()
             permission_service = PermissionService()
+            sessions_end = bool(user_id) and (
+                previous_role != user.role or (had_access and (user.is_blocked or not user.is_active)))
             for form in forms:
                 role_ids = [int(item) for item in request.form.getlist(f"form_role_ids_{form.id}") if item.isdigit()]
-                permission_service.replace_form_roles(
+                sessions_end |= permission_service.replace_form_roles(
                     db, target=user, form=form, role_ids=role_ids, actor=g.admin_user
                 )
             global_role_ids = [int(item) for item in request.form.getlist("global_role_ids") if item.isdigit()]
-            permission_service.replace_global_roles(
+            sessions_end |= permission_service.replace_global_roles(
                 db, target=user, role_ids=global_role_ids, actor=g.admin_user
             )
+            if user_id and sessions_end and not password:  # A new password has already ended them.
+                revoke_all_sessions(user)
             db.commit()
-            if password and user.id == g.admin_user.id:
+            if (password or sessions_end) and user.id == g.admin_user.id:
                 start_admin_session(user.id, user.session_version)
             flash("Uzytkownik zostal zapisany.", "success")
             return redirect(url_for("admin.users_list"))
@@ -263,6 +327,7 @@ def role_edit(role_id: int | None = None):
                 flash("Rola o takim kluczu już istnieje.", "error")
                 return redirect(request.url)
             role.key, role.name, role.scope = key, name, scope
+            was_active = role.is_active
             role.is_active = request.form.get("is_active") == "on"
             db.add(role)
             db.flush()
@@ -270,10 +335,24 @@ def role_edit(role_id: int | None = None):
             allowed = set(db.execute(select(Permission.id).where(Permission.scope == scope, Permission.is_active.is_(True))).scalars())
             if not permission_ids <= allowed:
                 abort(400)
+            previous_ids = set(db.execute(select(AccessRolePermission.permission_id).where(
+                AccessRolePermission.role_id == role.id)).scalars())
             db.execute(AccessRolePermission.__table__.delete().where(AccessRolePermission.role_id == role.id))
             for permission_id in sorted(permission_ids):
                 db.add(AccessRolePermission(role_id=role.id, permission_id=permission_id))
+            if role_id and (was_active != role.is_active or previous_ids - permission_ids
+                            or (scope == "global" and previous_ids != permission_ids)):
+                assignment = UserGlobalRole if scope == "global" else FormUserRole
+                holders = db.execute(select(User).where(User.id.in_(
+                    select(assignment.user_id).where(assignment.role_id == role.id)))).scalars().all()
+                for holder in holders:
+                    revoke_all_sessions(holder)
+                own_version = next((item.session_version for item in holders if item.id == g.admin_user.id), None)
+            else:
+                own_version = None
             db.commit()
+            if own_version is not None:
+                start_admin_session(g.admin_user.id, own_version)
             flash("Rola została zapisana.", "success")
             return redirect(url_for("admin.roles_list"))
         permissions = db.execute(select(Permission).where(Permission.is_active.is_(True)).order_by(Permission.category, Permission.name)).scalars().all()

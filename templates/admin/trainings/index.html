@@ -362,7 +362,7 @@
     </div>
 </template>
 
-<script>
+<script nonce="{{ csp_nonce() }}">
 (() => {
     const dateTemplate = document.querySelector("[data-inline-training-date-template]");
     const createPanel = document.querySelector("[data-training-create-panel]");

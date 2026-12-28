@@ -103,6 +103,7 @@ def test_create_app_requires_database_in_production(form_definition):
 
     class ProductionConfig(Config):
         ENV = "production"
+        TRUSTED_HOSTS = ["forms.example.com"]
         TESTING = True
         SECRET_KEY = "production-test-secret-key"
         SESSION_COOKIE_SECURE = True

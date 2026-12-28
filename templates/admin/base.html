@@ -198,7 +198,7 @@
       </div>
     </dialog>
     {% endif %}
-    <script>
+    <script nonce="{{ csp_nonce() }}">
       window.APP_BASE_PATH = document.body.dataset.appBasePath || "";
       (() => {
         const enhanceRequiredFields = () => {

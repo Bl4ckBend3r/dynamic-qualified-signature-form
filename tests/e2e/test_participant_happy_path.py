@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 
-def test_authorized_result_does_not_leak_access_link_without_session_storage(participant_page, live_server, e2e_environment, submit_participant_form):
+def test_authorized_result_does_not_leak_access_link_without_session_storage(participant_page, live_server, e2e_environment, submit_participant_form, participant_token):
     page = participant_page
     public_id = submit_participant_form(page)
-    token = e2e_environment.submission_snapshot(public_id)['access_token']
+    token = participant_token(page)
     page.evaluate('sessionStorage.clear()')
     page.add_init_script("Object.defineProperty(window, 'sessionStorage', {get() {throw new Error('Storage disabled');}})")
     page.goto(f'{live_server}/result/participant-e2e/{public_id}?token={token}')
@@ -14,10 +14,10 @@ def test_authorized_result_does_not_leak_access_link_without_session_storage(par
     assert page.locator('input[name="access_token"]').count() == 0
 
 
-def test_status_navigation_is_readonly_and_does_not_use_participant_credential(participant_page, live_server, e2e_environment, submit_participant_form, tmp_path):
+def test_status_navigation_is_readonly_and_does_not_use_participant_credential(participant_page, live_server, e2e_environment, submit_participant_form, participant_token, tmp_path):
     page = participant_page
     public_id = submit_participant_form(page)
-    token = e2e_environment.submission_snapshot(public_id)['access_token']
+    token = participant_token(page)
     page.get_by_role('link', name='Sprawdź status', exact=True).click()
     assert page.get_by_role('heading', name='Sprawdź status', exact=True).is_visible()
     page.get_by_label('Numer zgłoszenia', exact=True).fill(public_id)
@@ -93,12 +93,12 @@ def test_status_navigation_is_readonly_and_does_not_use_participant_credential(p
         submit.click()
     field.fill('another-id')
     held.pop().fulfill(status=200, json={'status_label': 'Poprzedni wynik'})
-    page.wait_for_function("!document.querySelector('#public-status-form button').disabled")
+    page.wait_for_function("() => !document.querySelector('#public-status-form button').disabled")
     assert page.locator('#public-status-result').is_hidden()
     assert 'Poprzedni wynik' not in page.content()
 
 
-def test_status_without_credential_or_with_invalid_credential_has_one_access_message(participant_page, live_server, e2e_environment, submit_participant_form):
+def test_status_without_credential_or_with_invalid_credential_has_one_access_message(participant_page, live_server, e2e_environment, submit_participant_form, participant_token):
     page = participant_page
     public_id = submit_participant_form(page)
     page.evaluate('sessionStorage.clear()')
@@ -122,7 +122,7 @@ def test_status_without_credential_or_with_invalid_credential_has_one_access_mes
     assert page.locator('#acceptance-status').inner_text() == ''
 
 
-def test_public_wording_keyboard_mobile_and_contrast(participant_page, live_server, submit_participant_form):
+def test_public_wording_keyboard_mobile_and_contrast(participant_page, live_server, submit_participant_form, participant_token):
     page = participant_page
     contrast_check = """(selector) => {
         const rgb = value => value.match(/[\\d.]+/g).slice(0, 3).map(Number);
@@ -170,7 +170,7 @@ def test_public_wording_keyboard_mobile_and_contrast(participant_page, live_serv
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
     submit_participant_form(page)
-    assert page.get_by_role('heading', name='Potwierdzamy Twoje zgłoszenie').is_visible()
+    assert page.get_by_role('heading', name='Potwierdzamy przesłanie Twojego zgłoszenia').is_visible()
     for item in page.evaluate(contrast_check, '.card-header p, .result-label, .btn-primary'):
         assert item['ratio'] >= 4.5
 
@@ -181,19 +181,21 @@ def test_participant_happy_path_uses_real_browser_http_and_security_guards(
     live_server,
     e2e_environment,
     submit_participant_form,
+    participant_token,
 ):
     submission_id = submit_participant_form(participant_page)
-    submission = e2e_environment.submission_snapshot(submission_id)
-    access_token = submission["access_token"]
+    access_token = participant_token(participant_page)
 
     assert access_token
     assert access_token not in participant_page.locator("body").inner_text()
     assert submission_id in e2e_environment.dispatched_mail
 
-    participant_page.get_by_role(
-        "link", name="Przejdź do dokumentów do podpisania"
-    ).click()
-    participant_page.wait_for_url("**/do-podpisania**")
+    # The confirmation page never repeats the token in a link; the participant opens the e-mailed address.
+    participant_page.goto(
+        f"{live_server}/do-podpisania?submission_id={submission_id}&token={access_token}"
+    )
+    assert participant_page.locator("#submission_id").input_value() == submission_id
+    assert "nie został jeszcze zaakceptowany" in participant_page.locator("main").inner_text()
 
     e2e_environment.complete_submission(submission_id)
     participant_page.goto(

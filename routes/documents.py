@@ -29,6 +29,7 @@ from services.public_submission_status_service import build_public_submission_st
 from services.training_agreement_service import get_training_selection_field
 from services.training_availability_service import TrainingAvailabilityService
 from services.workflow_service import workflow_status_label
+from services.signature_review_service import PENDING_MESSAGE
 from services.signatures.detector import verify_signed_pdf
 from routes.participant_access import (
     participant_credential,
@@ -97,6 +98,67 @@ def get_submission_context(submission_id: str) -> dict | None:
 def get_document(form_config: dict, document_id: str) -> dict:
     document = get_services().document_service.get_document_by_id(form_config, document_id)
     return document or {"id": document_id, "enabled": False}
+
+
+def _signature_error(result: dict) -> str:
+    reason = str((result.get("verification") or {}).get("reason") or "Nie przyjęto dokumentu.")
+    return f"{reason} Podpisz dokument i wgraj go ponownie."
+
+
+def _upload_flash_category(result: dict) -> str:
+    return "success" if result["is_valid"] else "warning" if result.get("pending_review") else "error"
+
+
+def accept_reviewed_document(row: dict, file: dict, upload) -> str:
+    """Replay a held upload after an officer confirmed its signature; '' means accepted."""
+    services = get_services()
+    submission_id, slug = row["submission_id"], row["form_slug"]
+    flow = file["signature_validation_result"]["manual_review"]["flow"]
+    if flow == "office_folder":
+        return ""  # The next folder check finds the confirmation by checksum.
+    if flow in {"workflow", "version_gap"}:
+        definition = get_form_config(slug, submission_id) or {}
+        workflow = services.document_service.document_workflow
+        if flow == "version_gap":
+            result = workflow.upload_version_gap(
+                row, definition, file["document_id"], upload, training_key=file["training_key"])
+        else:
+            result = workflow.upload(
+                row, definition, file["workflow_step_at_upload"], upload, document_id=file["document_id"],
+                instance=file["training_key"], signer=file["uploaded_by_source"],
+                actor={"id": upload.signature_review["actor_id"], "email": upload.signature_review["actor"]})
+        return "" if result["is_valid"] else result["message"]
+    if flow == "submission_pdf":
+        accepted = services.document_signing_service.upload_signed_submission_pdf(
+            slug=slug, submission_id=submission_id, uploaded_file=upload, temp_dir=current_app.config["TEMP_DIR"])
+        return "" if accepted.signed_filename else PENDING_MESSAGE
+    submission = get_submission_context(submission_id)
+    if submission is None:
+        raise ValueError("Nie znaleziono zgłoszenia.")
+    if file["document_id"] != DocumentType.TRAINING_AGREEMENT:
+        result = services.document_signing_service.upload_signed_document(
+            submission=submission, document_id=file["document_id"], uploaded_file=upload)
+        if result["is_valid"] and file["document_id"] == DocumentType.DECLARATION:
+            _open_training_selection_stage(submission_id, slug)
+        return "" if result["is_valid"] else _signature_error(result)
+    operation_token = ""
+    try:
+        operation_token = _claim_training_agreement_upload(submission_id, file["training_key"])
+        result = services.document_signing_service.upload_signed_document(
+            submission=submission, document_id=file["document_id"], uploaded_file=upload,
+            instance_id=file["training_key"])
+        if not result["is_valid"]:
+            return _signature_error(result)
+        marker = _lock_submission_training(submission_id, file["training_key"], result, operation_token)
+    finally:
+        _release_training_agreement_upload(submission_id, operation_token)
+    if marker:
+        try:
+            _complete_training_agreement_audit(submission_id, marker)
+        except AuditPendingError:
+            # The agreement is accepted; the pending audit is shown and retried in the panel.
+            logger.warning("reviewed_agreement_audit_pending submission_id=%s", submission_id)
+    return ""
 
 
 def documents_to_sign_url(submission_id: str | None = None, token: str | None = None) -> str:
@@ -620,10 +682,12 @@ def upload_signed_declaration(slug: str, submission_id: str):
             document_id=DocumentType.DECLARATION,
             uploaded_file=request.files.get("signed_declaration_pdf"),
         )
-        if not result["is_signed"]:
+        if result.get("pending_review"):
+            flash(result["message"], "warning")
+        elif not result["is_signed"]:
             flash("Przesłany plik nie zawiera podpisu PDF.", "error")
         elif not result["is_valid"]:
-            flash("Podpis deklaracji nie jest dopuszczalnym podpisem mSzafir ani Profilem Zaufanym.", "error")
+            flash(_signature_error(result), "error")
         else:
             flash("Wykryto podpis elektroniczny w deklaracji.", "success")
             token = access.credential
@@ -814,10 +878,12 @@ def upload_signed_training_agreement(slug: str, submission_id: str, agreement_id
             uploaded_file=request.files.get("signed_agreement_pdf"),
             instance_id=agreement_id,
         )
-        if not result["is_signed"]:
+        if result.get("pending_review"):
+            flash(result["message"], "warning")
+        elif not result["is_signed"]:
             flash("Przesłany plik nie zawiera podpisu PDF.", "error")
         elif not result["is_valid"]:
-            flash("Podpis umowy nie jest dopuszczalnym podpisem.", "error")
+            flash(_signature_error(result), "error")
         else:
             marker = _lock_submission_training(
                 submission_id,
@@ -931,10 +997,12 @@ def upload_signed_training_agreements(slug: str, submission_id: str):
                 uploaded_file=uploaded_file,
                 instance_id=agreement_id,
             )
-            if not verification["is_signed"]:
+            if verification.get("pending_review"):
+                item.update(status="pending_review", message=verification["message"])
+            elif not verification["is_signed"]:
                 item["message"] = "Plik nie zawiera podpisu PDF."
             elif not verification["is_valid"]:
-                item["message"] = "Podpis umowy nie jest dopuszczalnym podpisem."
+                item["message"] = _signature_error(verification)
             else:
                 marker = _lock_submission_training(
                     submission_id,
@@ -999,12 +1067,14 @@ def upload_signed_agreement(slug: str, submission_id: str):
             document_id=DocumentType.AGREEMENT,
             uploaded_file=request.files.get("signed_agreement_pdf"),
         )
-        if not result["is_signed"]:
+        if result.get("pending_review"):
+            flash(result["message"], "warning")
+        elif not result["is_signed"]:
             flash("Przesłany plik nie zawiera podpisu PDF.", "error")
         elif not result["is_valid"]:
-            flash("Podpis umowy nie jest dopuszczalnym podpisem.", "error")
+            flash(_signature_error(result), "error")
         else:
-            flash("Podpisana umowa została poprawnie zweryfikowana.", "success")
+            flash("Podpisana umowa została przyjęta. Wykryto podpis elektroniczny.", "success")
     except ValueError as exc:
         flash(str(exc), "error")
     except Exception as exc:
@@ -1022,16 +1092,16 @@ def upload_signed_pdf(slug: str, submission_id: str):
 
     services = get_services()
     try:
-        services.document_signing_service.upload_signed_submission_pdf(
+        upload = services.document_signing_service.upload_signed_submission_pdf(
             slug=slug,
             submission_id=submission_id,
             uploaded_file=request.files.get("signed_pdf"),
             temp_dir=current_app.config["TEMP_DIR"],
         )
-        flash(
-            "Wykryto podpis elektroniczny.",
-            "success",
-        )
+        if upload.signed_filename:
+            flash("Podpisany dokument został przyjęty.", "success")
+        else:
+            flash(PENDING_MESSAGE, "warning")
     except ValueError as exc:
         flash(str(exc), "error")
     except Exception as exc:
@@ -1128,7 +1198,7 @@ def upload_document_step(slug, submission_id, step_id):
         result = get_services().document_service.document_workflow.upload(access.submission, definition, step_id,
             request.files.get("document_pdf"), instance=request.form.get("instance", ""),
             document_id=request.form.get("document_id", ""))
-        flash(result.get("message") or ("Dokument został przyjęty." if result["is_valid"] else "Nie udało się zakończyć weryfikacji dokumentu."), "success" if result["is_valid"] else "error")
+        flash(result.get("message") or ("Dokument został przyjęty." if result["is_valid"] else "Nie udało się zakończyć weryfikacji dokumentu."), _upload_flash_category(result))
     except ValueError as exc:
         flash(str(exc), "error")
     except Exception:
@@ -1193,7 +1263,7 @@ def bulk_upload_document_step(slug, submission_id, step_id):
             result = get_services().document_service.document_workflow.upload(
                 access.submission, definition, step_id, uploaded, document_id=document_id, instance=instance)
             flash(f"{document_id} — {uploaded.filename}: {result.get('message') or ('Przyjęto.' if result['is_valid'] else 'Odrzucono.')}",
-                  "success" if result["is_valid"] else "error")
+                  _upload_flash_category(result))
         except ValueError as exc:
             flash(f"{document_id} — {uploaded.filename}: {exc}", "error")
         except Exception:
@@ -1214,7 +1284,7 @@ def generate_version_document(slug, submission_id, document_id):
                          and item.get("revision_version_id")), None)
         if revision:
             from services.form_version_service import schedule_version_sync
-            with db_session_factory()() as db:
+            with create_session_factory(current_app.config["DATABASE_URL"])() as db:
                 version = db.get(FormVersion, revision["revision_version_id"])
                 if not version or version.status != "published":
                     raise ValueError("Aktualna wersja dokumentu jest niedostępna.")
@@ -1238,7 +1308,7 @@ def upload_version_document(slug, submission_id, document_id):
         result = get_services().document_service.document_workflow.upload_version_gap(
             access.submission, definition, document_id, request.files.get("document_pdf"),
             training_key=str(request.form.get("training_key") or ""))
-        flash(result["message"], "success" if result["is_valid"] else "error")
+        flash(result["message"], _upload_flash_category(result))
     except ValueError as exc:
         flash(str(exc), "error")
     return redirect(documents_to_sign_url(submission_id, access.credential))
@@ -1451,7 +1521,9 @@ def build_documents_to_sign_result(
     process_state = build_process_state(row)
     current_step = services.workflow_service.get_current_step(row, form_config)
     available_actions = services.workflow_service.get_available_actions(row, form_config)
-    documents_view = services.document_service.build_documents_view(refreshed_submission, form_config, available_actions)
+    documents_view = services.document_service.build_documents_view(
+        refreshed_submission, form_config, available_actions,
+        access_token=access_token)  # SEC-021: reuse the credential, a page view must not mint one
     configured_agreement = services.document_service.get_document_by_id(form_config, DocumentType.AGREEMENT)
     configured_training_agreement = services.document_service.get_document_by_id(
         form_config, DocumentType.TRAINING_AGREEMENT

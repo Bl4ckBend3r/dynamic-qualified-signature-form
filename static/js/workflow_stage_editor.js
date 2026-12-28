@@ -30,7 +30,7 @@ window.WorkflowStageEditor = (() => {
     download: "Pobranie",
     participant_signature: "Podpis użytkownika",
     upload_required: "Wgranie przez użytkownika",
-    signature_verification: "Weryfikacja podpisu",
+    signature_verification: "Wykrywanie podpisu",
     office_signature: "Podpis urzędu",
   };
   const documentSubstates = {
@@ -40,7 +40,7 @@ window.WorkflowStageEditor = (() => {
     ready: "Dokument gotowy do pobrania",
     awaiting_signature: "Podpisanie dokumentu",
     upload: "Wgranie dokumentu",
-    verifying: "Weryfikacja podpisu",
+    verifying: "Wykrywanie podpisu",
     verification_failed: "Błąd weryfikacji",
     participant_signed: "Podpis uczestnika zapisany",
     awaiting_office_signature: "Oczekiwanie na podpis urzędu",

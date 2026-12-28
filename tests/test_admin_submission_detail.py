@@ -45,15 +45,15 @@ def test_publish_route_synchronizes_existing_submissions_after_commit(admin_app,
         row.form_version_id = old_id
         db.commit()
     versions_page = admin_client.get(f"/admin/forms/{form_id}/versions")
-    assert "Ponów synchronizację (1)" in versions_page.text
+    assert "Przenieś zgłoszenia (1)" in versions_page.text
     retry = admin_client.post(f"/admin/forms/{form_id}/versions/{version_id}/publish",
-        data={"csrf_token": admin_csrf(admin_client), "retry_sync": "1"})
+        data={"csrf_token": admin_csrf(admin_client), "migrate_submissions": "1"})
     assert retry.status_code == 302
     with factory() as db:
         assert db.get(FormSubmission, row_id).form_version_id == version_id
 
 
-def test_old_correction_opens_with_current_version_and_no_step_mapping(admin_app, admin_client):
+def test_old_correction_keeps_its_version_without_step_mapping(admin_app, admin_client):
     from test_admin_panel import create_form
 
     definition = {"title": "Versioned", "fields": [{"name": "email", "label": "Email",
@@ -79,38 +79,38 @@ def test_old_correction_opens_with_current_version_and_no_step_mapping(admin_app
         db.add(row)
         db.flush()
         submission_pk = row.id
-        latest_id = latest.id
+        old_id = old.id
 
     correction = admin_client.get("/form/versioned-detail/correction/old-correction-detail?token=correction-secret")
     assert correction.status_code == 200
-    assert "Miasto" in correction.text
+    assert "Miasto" not in correction.text
     assert "person@example.org" in correction.text
     with admin_client.session_transaction() as session:
         public_csrf = session["public_form_csrf_token"]
     correction_url = "/form/versioned-detail/correction/old-correction-detail?token=correction-secret"
     invalid = admin_client.post(correction_url, data={"csrf_token": public_csrf,
-        "email": "person@example.org"})
+        "email": ""})
     assert invalid.status_code == 400
-    assert "Miasto" in invalid.text
+    assert "Miasto" not in invalid.text
 
     create_user(admin_app)
     login(admin_client)
     response = admin_client.get(f"/admin/forms/{form_id}/submissions/{submission_pk}")
     assert response.status_code == 200
-    assert "Wersja formularza: 1.1" in response.text
+    assert "Wersja formularza: 1.0" in response.text
     assert "Historia wersji" in response.text
     with factory() as db:
         row = db.get(FormSubmission, submission_pk)
-        assert row.form_version_id == latest_id
+        assert row.form_version_id == old_id
         assert row.process_status == "RETURNED_FOR_CORRECTION"
         assert row.workflow_step == "old-step"
     completed = admin_client.post(correction_url, data={"csrf_token": public_csrf,
-        "email": "person@example.org", "city": "Warszawa"})
+        "email": "changed@example.org"})
     assert completed.status_code == 200
     with factory() as db:
         row = db.get(FormSubmission, submission_pk)
-        assert row.form_version_id == latest_id
-        assert row.data_json["city"] == "Warszawa"
+        assert row.form_version_id == old_id
+        assert row.data_json["email"] == "changed@example.org"
 
 
 def test_timeline_uses_observed_path_and_supports_loops_and_arbitrary_steps():

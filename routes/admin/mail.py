@@ -28,6 +28,7 @@ from services import form_mail_catalog
 from services.mail_dispatch_service import MailDispatchResult
 from services.system_mail_registry import FORM_MAIL_TEMPLATE_LABELS
 from services.workflow_mail_trigger_service import WorkflowMailTriggerService
+from services.access_token_service import participant_link_token
 
 from . import (
     MAIL_TEMPLATE_TYPES,
@@ -36,6 +37,7 @@ from . import (
     can_manage_form,
     db_session_factory,
     ensure_form_access,
+    has_permission,
     list_accessible_forms,
     login_required,
     list_active_logos,
@@ -313,6 +315,8 @@ def mail_template_preview(form_id: int):
             candidate = db.get(FormSubmission, submission_id)
             if not candidate or candidate.form_slug != form.slug:
                 abort(404)
+            if not has_permission(db, "can_view_submissions", form=form, submission=candidate):
+                abort(403)
             sample_submission = candidate
         context = _safe_preview_context(db, form, sample_submission)
         trigger_catalog = WorkflowMailTriggerService().options_for_form(form)
@@ -406,6 +410,8 @@ def form_mail_variables(form_id: int):
             candidate = db.get(FormSubmission, submission_pk)
             if not candidate or candidate.form_slug != form.slug:
                 abort(404)
+            if not has_permission(db, "can_view_submissions", form=form, submission=candidate):
+                abort(403)
             submission = candidate
         return jsonify(_mail_variable_payload(form, submission, db=db))
 
@@ -715,6 +721,7 @@ def mail_footer_edit(form_id: int, footer_id: int | None = None):
 
 
 @bp.route("/mail-footer", methods=["GET", "POST"])
+@login_required
 @permission_required("can_manage_site")
 def global_mail_footer_edit():
     with db_session_factory()() as db:
@@ -831,6 +838,13 @@ def send_admin_mail(db, form, submission, templates: list[MailTemplate], footers
     if templates and template is None:
         template = templates[0]
     footer = next((item for item in footers if item.id == footer_id), None) if footer_id else select_default_footer(footers, form_id=form.id)
+    from form_loader import EMAIL_REGEX
+
+    to_email = request.form.get("to_email", "").strip() or str(submission.email or "").strip()
+    # Dokładnie jeden adresat: bez list adresów w jednym polu.
+    if (not to_email or len(to_email) > 254 or not EMAIL_REGEX.fullmatch(to_email)
+            or any(char in to_email for char in ',;<>"()[]\\')):
+        raise ValueError("Podaj jeden poprawny adres e-mail odbiorcy.")
     return send_mail_for_submission(
         db,
         form,
@@ -838,7 +852,7 @@ def send_admin_mail(db, form, submission, templates: list[MailTemplate], footers
         template=template,
         log_template=template,
         footer=footer,
-        to_email=request.form.get("to_email", "").strip() or submission.email,
+        to_email=to_email,
         subject_template=getattr(template, "subject", ""),
         event_type="manual",
         attachment_ids=request.form.getlist("attachment_ids"),
@@ -1068,11 +1082,11 @@ def send_mail_for_submission(
             "documents_to_sign_url_builder": lambda item: url_for(
                 "documents.documents_to_sign",
                 submission_id=item.submission_id,
-                token=item.access_token,
+                token=participant_link_token(item, purpose='mail'),
                 _external=True,
             ),
             "document_url_builder": lambda item, filename: current_app.extensions["services"].document_service.build_download_url(
-                {"form_slug": item.form_slug, "submission_id": item.submission_id, "access_token": item.access_token},
+                {"form_slug": item.form_slug, "submission_id": item.submission_id, "access_token": participant_link_token(item, purpose='mail')},
                 filename,
             ),
         },
@@ -1165,6 +1179,8 @@ def _form_preview_context(db, form, scenario: str) -> dict:
         candidate = db.get(FormSubmission, submission_id) if submission_id else None
         if not candidate or candidate.form_slug != form.slug:
             abort(404)
+        if not has_permission(db, "can_view_submissions", form=form, submission=candidate):
+            abort(403)
         submission = candidate
     context = _safe_preview_context(db, form, submission)
     if request.form.get("show_process_status") == "off":

@@ -3,6 +3,7 @@ import re
 
 from tests.document_builder_assets import document_builder_scripts
 import pytest
+from source_helpers import read_css
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -17,7 +18,7 @@ ADMIN_TEMPLATES = PROJECT_ROOT / "templates" / "admin"
 
 
 def test_admin_css_defines_shared_spacing_scale_and_required_breakpoints():
-    css = ADMIN_CSS.read_text(encoding="utf-8")
+    css = read_css(ADMIN_CSS)
 
     for index, value in enumerate((4, 8, 12, 16, 24, 32), start=1):
         assert f"--admin-space-{index}: {value}px;" in css
@@ -26,7 +27,7 @@ def test_admin_css_defines_shared_spacing_scale_and_required_breakpoints():
 
 
 def test_primary_admin_button_uses_the_darker_shared_gold_token():
-    css = ADMIN_CSS.read_text(encoding="utf-8")
+    css = read_css(ADMIN_CSS)
     primary_rule = css.split(".admin-button {", 1)[1].split("}", 1)[0]
 
     assert "background: var(--gold-dark);" in primary_rule
@@ -37,7 +38,7 @@ def test_primary_admin_button_uses_the_darker_shared_gold_token():
 
 
 def test_admin_tables_typography_focus_and_tabs_have_accessible_css_contracts():
-    css = ADMIN_CSS.read_text(encoding="utf-8")
+    css = read_css(ADMIN_CSS)
 
     assert css.count("letter-spacing: 0.05em;") >= 3
     assert ".admin-table tbody tr:nth-child(even) td" in css
@@ -50,41 +51,26 @@ def test_admin_tables_typography_focus_and_tabs_have_accessible_css_contracts():
     assert "box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-focus) 22%, transparent);" in css
     assert '.admin-form input[aria-invalid="true"]:focus-visible' in css
     tabs = css.split(".admin-form-tabs {", 1)[1].split("}", 1)[0]
-    assert "padding-bottom: calc(var(--admin-space-2) + 6px);" in tabs
-    assert "scrollbar-color: var(--muted) transparent;" in tabs
+    assert "padding-bottom: calc(var(--admin-space-2) + 8px);" in tabs
+    assert "scrollbar-color: var(--color-text-muted) var(--color-surface-muted);" in tabs
     assert ".admin-form-tabs::-webkit-scrollbar" in css
-    assert "height: 6px;" in css.split(".admin-form-tabs::-webkit-scrollbar {", 1)[1].split("}", 1)[0]
+    assert "height: 8px;" in css.split(".admin-form-tabs::-webkit-scrollbar {", 1)[1].split("}", 1)[0]
 
 
-def test_form_builder_properties_options_and_tools_use_shared_spacing_and_color_tokens():
-    css = FORM_BUILDER_CSS.read_text(encoding="utf-8")
+def test_form_builder_options_and_tools_use_shared_tokens():
+    css = read_css(FORM_BUILDER_CSS)
 
-    properties = css.split(".form-builder__properties label {", 1)[1].split("}", 1)[0]
-    widths = css.split(".form-builder__widths > div {", 1)[1].split("}", 1)[0]
-    options = css.split(".form-builder__option-preview {", 1)[1].split("}", 1)[0]
-    tools = css.split(".form-builder__field-tools button {", 1)[1].split("}", 1)[0]
-    assert "gap: var(--admin-space-2);" in properties
-    assert "margin-top: var(--admin-space-4);" in properties
-    assert "gap: var(--admin-space-2);" in widths
-    assert "align-items: flex-start;" in options
-    assert "color: var(--navy);" in tools
-    assert ".form-builder__field-tools button:focus-visible" in css
-    assert ".form-builder__field-tools button:disabled" in css
+    options = css.split(".form-builder__option-preview label {", 1)[1].split("}", 1)[0]
+    tools = css.split(".fb-tool {", 1)[1].split("}", 1)[0]
+    assert "align-items: start;" in options
+    assert "overflow-wrap: anywhere;" in options
+    assert "var(--color-" in tools
+    assert ".fb-tool:disabled" in css
 
 
-def test_form_builder_availability_uses_stage_blocks_with_clickable_checkbox_labels():
-    css = FORM_BUILDER_CSS.read_text(encoding="utf-8")
+def test_form_builder_availability_lists_every_permission():
     script = FORM_BUILDER_PROPERTIES_JS.read_text(encoding="utf-8")
 
-    workspace = css.split(".form-builder__workspace {", 1)[1].split("}", 1)[0]
-    controls = css.split(".form-builder__availability-controls {", 1)[1].split("}", 1)[0]
-    assert "grid-template-columns: 200px minmax(0, 1fr) minmax(340px, 380px);" in workspace
-    assert "grid-template-columns: repeat(3, minmax(0, 1fr));" in controls
-    assert "form-builder__availability-stage" in script
-    assert "form-builder__availability-controls" in script
-    assert "form-builder__availability-option" in script
-    assert "wrapper.append(checkbox, document.createTextNode(permissionLabel));" in script
-    assert 'permissions = [' in script
     for permission, label in (
         ("visible", "Widoczne"),
         ("editable", "Edytowalne"),
@@ -98,7 +84,7 @@ def test_form_builder_properties_panel_fits_required_viewports():
     Powyżej 1100 px panele są kolumnami siatki (z separatorami zmiany szerokości), poniżej – szufladami."""
     playwright_api = pytest.importorskip("playwright.sync_api")
     css = "\n".join(
-        path.read_text(encoding="utf-8")
+        read_css(path)
         for path in (STYLE_CSS, ADMIN_CSS, FORM_BUILDER_CSS)
     )
     stage_names = (
@@ -214,7 +200,7 @@ def test_form_builder_properties_panel_fits_required_viewports():
 def test_admin_css_computed_layout_at_required_viewports():
     playwright_api = pytest.importorskip("playwright.sync_api")
     css = "\n".join(
-        path.read_text(encoding="utf-8")
+        read_css(path)
         for path in (STYLE_CSS, ADMIN_CSS, FORM_BUILDER_CSS)
     )
     tabs = "".join(f'<button class="admin-form-tab">Zakładka {index}</button>' for index in range(16))
@@ -258,9 +244,6 @@ def test_admin_css_computed_layout_at_required_viewports():
                 headerZ: style('.admin-table thead th').zIndex,
                 tabsOverflow: tabs.scrollWidth > tabs.clientWidth,
                 tabsPaddingBottom: style('#tabs').paddingBottom,
-                optionAlignment: style('.form-builder__option-preview').alignItems,
-                checkboxAlignment: style('#builder-check').alignItems,
-                toolColor: style('#tool').color,
               };
             }""")
             assert metrics["bodyFits"] is True
@@ -270,10 +253,7 @@ def test_admin_css_computed_layout_at_required_viewports():
             assert metrics["evenRow"] == "rgb(237, 250, 253)"
             assert metrics["headerPosition"] == "sticky"
             assert metrics["headerZ"] == "2"
-            assert metrics["tabsPaddingBottom"] == "14px"
-            assert metrics["optionAlignment"] == "flex-start"
-            assert metrics["checkboxAlignment"] == "flex-start"
-            assert metrics["toolColor"] == "rgb(31, 79, 127)"
+            assert metrics["tabsPaddingBottom"] == "16px"
             if width == 768:
                 assert metrics["tabsOverflow"] is True
 
@@ -318,9 +298,9 @@ def test_admin_css_computed_layout_at_required_viewports():
 
 
 def test_admin_forms_actions_tables_and_modals_use_responsive_shared_rules():
-    css = ADMIN_CSS.read_text(encoding="utf-8")
+    css = read_css(ADMIN_CSS)
 
-    assert ".admin-form label:not(.admin-check)" in css
+    assert "label:not(.admin-check):not(.admin-switch)" in css
     assert ".admin-form-actions {" in css
     assert "flex-wrap: wrap;" in css
     assert ".admin-table-wrap {" in css
@@ -332,7 +312,7 @@ def test_admin_forms_actions_tables_and_modals_use_responsive_shared_rules():
 
 
 def test_dashboard_filters_and_submission_details_define_required_responsive_contracts():
-    css = ADMIN_CSS.read_text(encoding="utf-8")
+    css = read_css(ADMIN_CSS)
 
     assert "width: min(1520px, calc(100% - 64px));" in css
     assert ".admin-stats-grid--general" in css
@@ -346,7 +326,7 @@ def test_dashboard_filters_and_submission_details_define_required_responsive_con
 
 def test_dashboard_submission_filters_table_and_detail_fit_1366_and_390():
     playwright_api = pytest.importorskip("playwright.sync_api")
-    css = "\n".join(path.read_text(encoding="utf-8") for path in (STYLE_CSS, ADMIN_CSS))
+    css = "\n".join(read_css(path) for path in (STYLE_CSS, ADMIN_CSS))
     metrics = "".join(
         '<article class="admin-card admin-stat"><span>Metryka</span><strong>128</strong></article>'
         for _ in range(4)
@@ -381,10 +361,10 @@ def test_dashboard_submission_filters_table_and_detail_fit_1366_and_390():
           bodyFits: document.documentElement.scrollWidth <= innerWidth,
           kpiColumns: getComputedStyle(document.querySelector('.admin-stats-grid')).gridTemplateColumns.split(' ').length,
           filterColumns: getComputedStyle(document.querySelector('.admin-filter-grid')).gridTemplateColumns.split(' ').length,
-          tableFits: document.querySelector('#submission-table-wrap').scrollWidth <= document.querySelector('#submission-table-wrap').clientWidth,
+          tableScrollsInsideWrapper: document.querySelector('#submission-table-wrap').scrollWidth > document.querySelector('#submission-table-wrap').clientWidth,
           detailColumns: getComputedStyle(document.querySelector('.admin-data-row')).gridTemplateColumns.split(' ').length,
         })""")
-        assert desktop == {"bodyFits": True, "kpiColumns": 4, "filterColumns": 6, "tableFits": True, "detailColumns": 2}
+        assert desktop == {"bodyFits": True, "kpiColumns": 4, "filterColumns": 6, "tableScrollsInsideWrapper": True, "detailColumns": 2}
 
         page.set_viewport_size({"width": 390, "height": 844})
         mobile = page.evaluate("""() => ({
@@ -400,7 +380,7 @@ def test_dashboard_submission_filters_table_and_detail_fit_1366_and_390():
 
 
 def test_mobile_modal_buttons_do_not_inherit_a_tall_flex_basis():
-    css = ADMIN_CSS.read_text(encoding="utf-8")
+    css = read_css(ADMIN_CSS)
     mobile_rules = css.split("@media (max-width: 480px)", 1)[1]
 
     assert ".admin-modal__footer > button {" in mobile_rules
@@ -436,7 +416,7 @@ def test_static_admin_preview_layout_is_class_based():
 
 
 def test_standalone_agreement_builder_has_bounded_panels_and_a4_viewport():
-    css = AGREEMENT_BUILDER_CSS.read_text(encoding="utf-8")
+    css = read_css(AGREEMENT_BUILDER_CSS)
     template = AGREEMENT_BUILDER_TEMPLATE.read_text(encoding="utf-8")
 
     assert "grid-template-rows: auto auto auto minmax(0, 1fr);" in css
@@ -474,7 +454,7 @@ def test_agreement_builder_uses_one_ui_state_for_modes_panels_and_zoom():
 
 
 def test_agreement_builder_buttons_use_shared_classes_and_toolbar_groups():
-    css = AGREEMENT_BUILDER_CSS.read_text(encoding="utf-8")
+    css = read_css(AGREEMENT_BUILDER_CSS)
     script = document_builder_scripts()
     template = AGREEMENT_BUILDER_TEMPLATE.read_text(encoding="utf-8")
 

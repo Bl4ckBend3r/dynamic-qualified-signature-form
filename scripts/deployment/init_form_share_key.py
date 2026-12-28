@@ -156,6 +156,26 @@ def ensure_form_share_key(
     path = Path(env_file).resolve()
     if not path.parent.is_dir():
         raise RuntimeError("Katalog trwałego pliku .env nie istnieje.")
+    # A key already in the file is never changed, so it needs neither the lock nor write access
+    # (the container runs without root).
+    try:
+        saved_key = _read_file_key(path.read_bytes()) if path.exists() else None
+        if saved_key and not os.access(path.parent, os.W_OK):
+            if os.environ.get(KEY_NAME) not in (None, "", saved_key):
+                raise RuntimeError(f"Konflikt {KEY_NAME} między .env a środowiskiem serwera.")
+            selected_url = database_url or os.environ.get("DATABASE_URL") or dotenv_values(path).get("DATABASE_URL")
+            if selected_url:
+                _verify_existing_tokens(selected_url, saved_key)
+            return "zachowano klucz z .env"
+        return _ensure_locked(path, database_url)
+    except PermissionError as exc:
+        raise RuntimeError(
+            "Brak praw do pliku .env albo jego katalogu. Ustaw APP_UID i APP_GID na właściciela .env "
+            f"albo dopisz {KEY_NAME} ręcznie (docs/P3_OPERATIONS.md)."
+        ) from exc
+
+
+def _ensure_locked(path: Path, database_url: str | None) -> str:
     with _exclusive_lock(path):
         contents = path.read_bytes() if path.exists() else b""
         file_key = _read_file_key(contents)

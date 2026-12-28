@@ -4,7 +4,7 @@ from __future__ import annotations
 from threading import Thread
 
 import pytest
-from werkzeug.serving import make_server
+from live_server import make_server
 
 from database import create_session_factory
 from models import Form, FormVersion

@@ -133,6 +133,19 @@ class CsvSubmissionRepository(SubmissionRepository):
         form_slug = str(existing.get("form_slug") or "").strip()
         return bool(self.storage.update_csv_row_by_submission_id(form_slug, submission_id, updates))
 
+    def mutate(self, submission_id: str, change) -> bool:
+        """Update a row with what ``change(row)`` returns (None: nothing), atomically if the storage can."""
+        existing = self.get_by_id(submission_id)
+        if not existing:
+            return False
+        form_slug = str(existing.get("form_slug") or "").strip()
+        atomic = getattr(self.storage, "mutate_csv_row", None)
+        if callable(atomic):
+            return bool(atomic(form_slug, str(submission_id).strip(), change))
+        updates = change(existing)
+        return updates is not None and bool(
+            self.storage.update_csv_row_by_submission_id(form_slug, submission_id, updates))
+
     def list_by_form(self, form_slug: str) -> list[dict]:
         rows = self.storage.read_csv_rows(form_slug)
         normalized = []
@@ -192,7 +205,8 @@ class PostgresSubmissionRepository(SubmissionRepository):
 
         self.session_factory = session_factory
 
-    def create(self, submission: dict) -> str:
+    def create(self, submission: dict, *, access_token_record=None) -> str:
+        """Insert the submission and, in the same transaction, its first link token (SEC-021)."""
         from models import FormSubmission
 
         mapped, meta = build_submission_from_form(submission, include_metadata=True)
@@ -201,6 +215,10 @@ class PostgresSubmissionRepository(SubmissionRepository):
         with self.session_factory() as session:
             model = FormSubmission(**values)
             session.add(model)
+            if access_token_record is not None:
+                session.flush()
+                access_token_record.submission_id = model.id
+                session.add(access_token_record)
             session.commit()
             session.refresh(model)
 

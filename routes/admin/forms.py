@@ -24,6 +24,7 @@ from models import (
     FormRegulation,
     FormSubmission,
     FormVersion,
+    Logo,
     SubmissionTraining,
     User,
     VerificationChecklistDefinition,
@@ -1031,6 +1032,13 @@ def form_edit(form_id: int):
             new_slug = normalize_slug(request.form.get("slug", form.slug))
             if editable_version and new_slug != form.slug:
                 abort(409, description="Adres opublikowanego formularza jest stały podczas edycji wersji roboczej.")
+            if new_slug != form.slug and db.scalar(
+                select(func.count(FormSubmission.id))
+                .where(FormSubmission.form_slug.in_([form.slug, new_slug]))
+                .execution_options(include_deleted_submissions=True)
+            ):
+                # Zgłoszenia są powiązane ze slugiem: zmiana osierociłaby je albo przypisała innemu formularzowi.
+                abort(409, description="Nie można zmienić adresu formularza, do którego są przypisane zgłoszenia.")
             if new_slug != form.slug and db.execute(select(Form).where(Form.slug == new_slug)).scalar_one_or_none():
                 flash("Formularz o takim slugu już istnieje.", "error")
                 assigned_user_ids = {permission.user_id for permission in form.permissions}
@@ -1096,6 +1104,13 @@ def form_edit(form_id: int):
             if selected_project_logo_id and not can_select_logo(db, g.admin_user, selected_project_logo_id):
                 abort(403)
             form.project_logo_id = selected_project_logo_id
+            if "regulation_confidential_present" in request.form:
+                confidential = request.form.get("regulation_is_confidential") == "on"
+                if confidential != form.regulation_is_confidential:
+                    form.regulation_is_confidential = confidential
+                    current_app.logger.info(
+                        "form_regulation_confidentiality_changed form_id=%s confidential=%s user_id=%s",
+                        form.id, confidential, g.admin_user.id)
             uploaded_regulation = request.files.get("regulation_file")
             if uploaded_regulation and uploaded_regulation.filename:
                 try:
@@ -1198,9 +1213,9 @@ def declaration_docx_template_upload(form_id: int):
         flash("Wybierz plik DOCX z szablonem deklaracji.", "error")
         return redirect(
             _form_editor_url(
-                form.id,
+                form_id,
                 tab="declaration",
-                version_id=editable_version.id if editable_version else None,
+                version_id=None,
             )
         )
     with db_session_factory()() as db:
@@ -1569,9 +1584,9 @@ def agreement_docx_template_upload(form_id: int):
         flash("Wybierz plik DOCX z szablonem umowy.", "error")
         return redirect(
     _form_editor_url(
-        form.id,
+        form_id,
         tab="agreement",
-        version_id=editable_version.id if editable_version else None,
+        version_id=None,
     )
 )
     with db_session_factory()() as db:
@@ -2689,7 +2704,7 @@ def form_repair_agreement_confirmation(form_id: int):
     _form_editor_url(
         form.id,
         tab="workflow",
-        version_id=editable_version.id if editable_version else None,
+        version_id=None,
     )
 )
         definition["workflow"] = WorkflowConfigNormalizer().normalize(workflow)
@@ -2705,7 +2720,7 @@ def form_repair_agreement_confirmation(form_id: int):
     _form_editor_url(
         form.id,
         tab="workflow",
-        version_id=editable_version.id if editable_version else None,
+        version_id=None,
     )
 )
 

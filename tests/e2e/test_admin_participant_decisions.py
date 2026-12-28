@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from werkzeug.serving import make_server
+from live_server import make_server
 
 from database import create_session_factory
 from form_loader import load_form_definition
@@ -257,7 +257,7 @@ def test_composite_document_workflow_builder(composite_env, participant_page, sp
             assert agreement.locator('[data-document-substate="awaiting_office_signature"]').is_visible()
         card.locator('[data-step-stage-type]').select_option('system')
         assert card.locator('[data-document-editor]').is_hidden()
-        card.locator('[data-step-stage-type]').select_option('document')
+        card.locator('[data-step-stage-type]').select_option('documents')
         config = page.evaluate('collectWorkflow()')
         assert config['steps'][1]['document_lifecycle'] == 'composite'
         assert config['steps'][1]['document_instructions']['ready']['description'] == 'Pobierz dokument i zachowaj jego kopię.'
@@ -315,9 +315,10 @@ def test_document_fields_and_real_signature(composite_env, participant_page, sig
     try:
         page.goto(f"http://127.0.0.1:{server.server_port}/do-podpisania?submission_id={env.public_id}&token={env.row()['access_token']}")
         expect(page.get_by_role('heading', name='Deklaracja uczestnictwa')).to_be_visible()
-        assert page.locator('[data-document-upload]').count() == 0
+        upload = page.locator('form[action*="bulk-upload"]')
+        assert upload.count() == 0
         page.locator('[name="deklaracja_18_lat"][value="Tak"]').check()
-        page.locator('[name="wybor_szkolen"][value="course-a"]').check()
+        expect(page.locator('[name="wybor_szkolen"]')).to_have_count(0)  # Trainings have their own picker.
         page.locator('[name="declaration_note"]').fill('Dane zapisane przed generowaniem')
         with page.expect_response(lambda r: r.request.method == 'POST' and r.url.split('?')[0].endswith('/fields')) as response:
             page.get_by_role('button', name='Zapisz dane', exact=True).click()
@@ -326,21 +327,20 @@ def test_document_fields_and_real_signature(composite_env, participant_page, sig
         page.reload()
         expect(page.locator('[name="declaration_note"]')).to_have_value('Dane zapisane przed generowaniem')
         expect(page.locator('[name="deklaracja_18_lat"][value="Tak"]')).to_be_checked()
-        expect(page.locator('[name="wybor_szkolen"][value="course-a"]')).to_be_checked()
         with page.expect_response(lambda r: r.request.method == 'POST' and r.url.split('?')[0].endswith('/fields')) as response:
             page.get_by_role('button', name='Wygeneruj deklarację PDF', exact=True).click()
         assert response.value.status == 302
-        expect(page.locator('[data-document-upload]')).to_be_visible()
+        expect(upload).to_be_visible()
         assert len(env.generated) == 1
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=1) as signer_pool:
             signed = signer_pool.submit(signed_pdf_factory, env.pdf, 'profil_zaufany').result()
-        page.locator('[name="document_pdf"]').set_input_files({'name': 'declaration.pdf', 'mimeType': 'application/pdf', 'buffer': signed})
-        with page.expect_response(lambda r: r.request.method == 'POST' and r.url.endswith('/upload')) as response:
-            page.locator('[data-document-upload] button[type="submit"]').click()
+        upload.locator('[name="document_files"]').set_input_files({'name': 'declaration.pdf', 'mimeType': 'application/pdf', 'buffer': signed})
+        with page.expect_response(lambda r: r.request.method == 'POST' and '/bulk-upload' in r.url) as response:
+            upload.locator('button[type="submit"]').click()
         assert response.value.status in {200, 302}
         page.wait_for_load_state('load')
-        expect(page.locator('[data-document-upload]')).to_have_count(0)
+        expect(upload).to_have_count(0)
         assert env.state()['completed'] and env.row()['workflow_stage'] == 'review'
         assert not errors
     finally:
@@ -367,14 +367,15 @@ def test_composite_participant_actions_and_instructions(composite_env, participa
         expect(page.locator('.sign-actions')).to_be_hidden()
         expect(page.locator('#current-stage-description')).to_contain_text('Pobierz swój plik.')
         with page.expect_download():
-            card.get_by_role('link', name='Pobierz:').click()
-        expect(card.locator('.status-tile__title')).to_contain_text('podpisanie dokumentu')
-        env.verification['validation_status'] = 'INVALID'
+            card.get_by_role('link', name='Pobierz PDF').click()
+        expect(card.locator('.document-status')).to_have_text('Oczekuje na podpis')
+        env.verification.update(validation_status='UNSIGNED', is_signed=False)
         card.locator('input[type="file"]').set_input_files({'name': 'signed.pdf', 'mimeType': 'application/pdf', 'buffer': env.pdf + b'\n% signed\n'})
         with page.expect_navigation():
             card.locator('button[type="submit"]').click()
         expect(page.locator('#current-stage-description')).to_contain_text('Podpisz ponownie.')
-        expect(page.get_by_role('button', name='Wgraj ponownie: Dokument')).to_be_visible()
+        expect(card.get_by_role('alert')).to_be_visible()
+        expect(card.get_by_role('button', name='Wyślij dokument')).to_be_enabled()
         page.screenshot(path='tmp/pdfs/composite-document-public.png', full_page=True)
         assert env.row()['workflow_stage'] == 'paper'
     finally:

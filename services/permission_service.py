@@ -119,7 +119,8 @@ class PermissionService:
 
     def replace_form_roles(
         self, db, *, target: User, form: Form, role_ids: Iterable[int], actor: User
-    ) -> None:
+    ) -> bool:
+        """Return True when a role was taken away."""
         wanted = {int(item) for item in role_ids}
         roles = list(db.execute(select(AccessRole).where(
             AccessRole.id.in_(wanted), AccessRole.scope == "form", AccessRole.is_active.is_(True)
@@ -142,8 +143,10 @@ class PermissionService:
         db.execute(delete(FormPermission).where(
             FormPermission.user_id == target.id, FormPermission.form_id == form.id
         ))
+        return bool(existing.keys() - wanted)
 
-    def replace_global_roles(self, db, *, target: User, role_ids: Iterable[int], actor: User) -> None:
+    def replace_global_roles(self, db, *, target: User, role_ids: Iterable[int], actor: User) -> bool:
+        """Return True when the set of global roles changed."""
         wanted = {int(item) for item in role_ids}
         roles = list(db.execute(select(AccessRole).where(
             AccessRole.id.in_(wanted), AccessRole.scope == "global", AccessRole.is_active.is_(True)
@@ -164,6 +167,7 @@ class PermissionService:
             if role.id not in existing:
                 db.add(UserGlobalRole(user_id=target.id, role_id=role.id, granted_by_user_id=actor.id))
                 self._audit(db, actor, target, role.id, None, "granted")
+        return existing.keys() != wanted
 
     def _form_permission_keys(self, db, user_id: int, form_id: int) -> set[str] | None:
         assignments = list(db.execute(select(FormUserRole.role_id).where(

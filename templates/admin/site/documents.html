@@ -87,7 +87,7 @@
         <div class="admin-actions"><button class="admin-button" type="submit">Zapisz instrukcję</button></div>
     </form>
     {% if form_import_instruction %}
-        <form method="post" action="{{ url_for('admin.form_import_instruction_delete') }}" onsubmit="return confirm('Usunąć instrukcję importu?');">
+        <form method="post" action="{{ url_for('admin.form_import_instruction_delete') }}" data-admin-confirm-message="Usunąć instrukcję importu?">
             <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
             <button class="admin-link-button admin-link-danger" type="submit">Usuń instrukcję</button>
         </form>

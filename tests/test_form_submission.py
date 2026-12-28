@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 
 import pytest
+from source_helpers import csrf_token
 
 
 FORM_URL = "/submit/formularz_zgloszeniowy"
@@ -23,7 +24,7 @@ def _prepare(data):
 
 def _public_csrf(client):
     html = client.get("/form/formularz_zgloszeniowy").get_data(as_text=True)
-    return html.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    return csrf_token(html)
 
 
 def _simple_form_definition():
@@ -59,7 +60,7 @@ def test_public_form_renders_csrf_inside_form(client):
     form_match = re.search(r'<form\b[^>]*\bmethod="post"[^>]*>(.*?)</form>', html, re.DOTALL)
 
     assert form_match is not None
-    assert 'type="hidden" name="csrf_token"' in form_match.group(1)
+    assert re.search(r'type="hidden"\s+name="csrf_token"', form_match.group(1))
     assert _public_csrf(client)
 
 
@@ -68,7 +69,7 @@ def test_public_form_explains_required_markers_and_exposes_accessible_required_f
 
     assert "Pola oznaczone" in html
     assert "są obowiązkowe." in html
-    assert 'class="required required-marker" aria-hidden="true">*</span>' in html
+    assert re.search(r'class="required required-marker"\s+aria-hidden="true"\s*>\s*\*', html)
     assert re.search(r'required\s+aria-required="true"', html)
 
 
@@ -134,7 +135,9 @@ def test_admin_notice_runs_only_after_successful_initial_submit(app, client, mon
 
     monkeypatch.setattr(submission_service, "_generate_form_pdf", lambda **kwargs: (_ for _ in ()).throw(OSError("PDF failed")))
     failed = client.post(FORM_URL, data={**_simple_form_data(), "csrf_token": csrf})
-    assert failed.status_code == 500
+    # The submission is kept for a controlled PDF retry (dcc95a0); no notice before it succeeds.
+    assert failed.status_code == 200
+    assert app.testing_storage.csv_rows[-1]["process_status"] == "PDF_GENERATION_FAILED"
     assert len(notices) == 1
 
 

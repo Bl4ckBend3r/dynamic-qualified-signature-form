@@ -231,7 +231,7 @@
             </div>
             <div class="agreement-builder__preview-state" data-agreement-builder-preview-state role="status">Generowanie podglądu…</div>
             <div class="agreement-preview-viewport" data-builder-preview-viewport tabindex="0" role="region" aria-label="Strona podglądu">
-                <div class="agreement-preview-canvas" data-builder-preview-canvas hidden><div class="agreement-preview-page agreement-builder__a4" data-agreement-builder-preview-page><iframe title="Podgląd dokumentu z serwera" sandbox="allow-same-origin" data-agreement-builder-preview></iframe></div></div>
+                <div class="agreement-preview-canvas" data-builder-preview-canvas hidden><div class="agreement-preview-page agreement-builder__a4" data-agreement-builder-preview-page>{{ csp_allow_previews() }}<iframe title="Podgląd dokumentu z serwera" sandbox="allow-same-origin" data-agreement-builder-preview></iframe></div></div>
             </div>
         </section>
 

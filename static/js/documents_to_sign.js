@@ -11,7 +11,7 @@ document.querySelectorAll('[data-composite-document] a[href*="/download/"]').for
 document.querySelectorAll('[data-document-upload]').forEach(form => {
     form.addEventListener('submit', () => {
         form.querySelector('button[type="submit"]').disabled = true;
-        form.querySelector('[data-document-upload-status]').textContent = 'Wysyłamy dokument i sprawdzamy wymagane podpisy…';
+        form.querySelector('[data-document-upload-status]').textContent = 'Wysyłamy dokument i sprawdzamy, czy zawiera podpis…';
     });
 });
 const instructionTitle = document.getElementById("user-instruction-title");
@@ -646,7 +646,7 @@ function bindBulkAgreementUpload() {
             (data.results || []).forEach((result, index) => {
                 const status = rows[index]?.querySelector("[data-bulk-agreement-status]");
                 if (!status) return;
-                status.textContent = result.status === "uploaded" ? "Wgrano" : `Błąd: ${result.message || "Nie udało się wgrać"}`;
+                status.textContent = result.status === "uploaded" ? "Wgrano" : result.status === "pending_review" ? result.message : `Błąd: ${result.message || "Nie udało się wgrać"}`;
                 status.className = `bulk-upload-status ${result.status === "uploaded" ? "is-uploaded" : "is-error"}`;
             });
             const pending = Array.isArray(data.pending_agreements) ? data.pending_agreements.length : 0;

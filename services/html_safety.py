@@ -28,7 +28,10 @@ def sanitize_trusted_html(value: object) -> Markup:
 
 
 class _PdfLinkSanitizer(HTMLParser):
-    """Keep only HTTP(S) links in PDF field values and consent text."""
+    """Keep only HTTP(S) links in trusted, admin-authored PDF text (consents).
+
+    Never apply to participant answers: they render as escaped text (SEC-020).
+    """
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)

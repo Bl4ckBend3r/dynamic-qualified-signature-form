@@ -9,7 +9,7 @@
 </form>
 <button class="admin-button-danger compact" type="submit" form="archive-permanent-delete-form" data-archive-delete-button disabled>Usuń zaznaczone</button>
 {% endif %}
-<table class="admin-table">
+<div class="admin-table-wrap"><table class="admin-table">
   <thead><tr>{% if g.admin_user.role == 'super_admin' %}<th><input type="checkbox" data-archive-select-all aria-label="Zaznacz wszystkie zgłoszenia na stronie"></th>{% endif %}<th>ID</th><th>Formularz</th><th>Osoba</th><th>Data archiwizacji</th><th>ID administratora</th><th>Akcje</th></tr></thead>
   <tbody>
   {% for submission in submissions %}
@@ -18,7 +18,7 @@
       {% if g.admin_user.role == 'super_admin' %}<td><input type="checkbox" class="archive-submission-check" value="{{ submission.id }}" aria-label="Zaznacz zgłoszenie {{ submission.submission_id }}"></td>{% endif %}
       <td>{% if form %}<a href="{{ url_for('admin.submission_archive_detail', form_id=form.id, submission_pk=submission.id) }}">{{ submission.submission_id }}</a>{% else %}{{ submission.submission_id }}{% endif %}</td>
       <td>{{ submission.form_name }}</td>
-      <td>{{ submission.imiona }} {{ submission.nazwisko }}</td>
+      <td>{% if has_permission('can_view_sensitive_data', form=form) %}{{ submission.imiona }} {{ submission.nazwisko }}{% else %}Dane ukryte{% endif %}</td>
       <td>{{ submission.deleted_at|business_datetime }}</td>
       <td>{{ submission.deleted_by_user_id }}</td>
       <td>{% if form and form.id in restorable_form_ids %}<form method="post" action="{{ url_for('admin.submission_restore', form_id=form.id, submission_pk=submission.id) }}"><input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}"><button class="admin-button-secondary compact" type="submit">Przywróć</button></form>{% endif %}
@@ -26,11 +26,11 @@
     </tr>
   {% else %}<tr><td colspan="{{ 7 if g.admin_user.role == 'super_admin' else 6 }}">Brak archiwalnych zgłoszeń.</td></tr>{% endfor %}
   </tbody>
-</table>
+</table></div>
 {% if pagination_urls.previous %}<a href="{{ pagination_urls.previous }}">Poprzednia</a>{% endif %}
 {% if pagination_urls.next %}<a href="{{ pagination_urls.next }}">Następna</a>{% endif %}
 {% if g.admin_user.role == 'super_admin' %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 document.addEventListener("DOMContentLoaded", function () {
   const form = document.getElementById("archive-permanent-delete-form");
   const button = document.querySelector("[data-archive-delete-button]");

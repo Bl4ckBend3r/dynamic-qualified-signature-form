@@ -9,6 +9,7 @@ from form_loader import (
     FIELD_STAGE_AFTER_ACCEPTANCE,
     apply_pesel_derived_values,
     extract_submission_data,
+    prune_inactive_values,
     form_definition_for_stage,
     has_additional_fields_after_acceptance,
     validate_submission,
@@ -108,7 +109,8 @@ class DeclarationFlowService:
         data = apply_pesel_derived_values(definition, extract_submission_data(definition, form_data))
         saved = {field["name"]: row["data_json"][field["name"]]
             for field in definition["fields"] if field.get("name") in (row.get("data_json") or {})}
-        values = {**row, **saved, **data}
+        values = prune_inactive_values(definition, {**row, **saved, **data})
+        data = {key: values[key] for key in data}
         errors = validate_submission(definition, values)
         for field in definition["fields"]:
             if field.get("type") != "training_selection" or field.get("readonly") or field.get("hidden"):
@@ -315,7 +317,10 @@ class DeclarationFlowService:
         declaration_definition = self.build_declaration_form_definition(declaration_config, form_config, step)
         declaration_data = extract_submission_data(declaration_definition, form_data)
         declaration_data = apply_pesel_derived_values(declaration_definition, declaration_data)
-        values = {**self._stored_row_values(submission["row"]), **declaration_data}
+        values = prune_inactive_values(
+            declaration_definition, {**self._stored_row_values(submission["row"]), **declaration_data},
+        )
+        declaration_data = {key: values[key] for key in declaration_data}
         errors = validate_submission(declaration_definition, values)
 
         if errors:
@@ -536,7 +541,8 @@ class DeclarationFlowService:
         additional_definition = self.build_additional_fields_definition(form_config, step)
         additional_data = extract_submission_data(additional_definition, form_data)
         additional_data = apply_pesel_derived_values(additional_definition, additional_data)
-        values = {**submission["row"], **additional_data}
+        values = prune_inactive_values(additional_definition, {**submission["row"], **additional_data})
+        additional_data = {key: values[key] for key in additional_data}
         errors = validate_submission(additional_definition, values)
         if errors:
             return DeclarationFlowResult(

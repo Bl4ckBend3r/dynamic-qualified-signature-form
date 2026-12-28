@@ -1,5 +1,7 @@
+import io
 import json
 import logging
+import sys
 
 from flask import Flask
 from jinja2 import UndefinedError
@@ -132,6 +134,12 @@ def test_metrics_are_local_by_default_and_have_low_cardinality_labels():
     assert "never-a-label" not in body
 
 
+def test_metrics_in_production_need_a_token_also_from_loopback():
+    app = _app()
+    app.config["ENV"] = "production"
+    assert app.test_client().get("/metrics", environ_base={"REMOTE_ADDR": "127.0.0.1"}).status_code == 403
+
+
 def test_metrics_token_allows_remote_scrape():
     app = _app(metrics_token="monitoring-secret")
     response = app.test_client().get(
@@ -259,3 +267,30 @@ def test_declaration_diagnostics_are_visible_only_to_superadmin(admin_app):
     login(ordinary, email="ordinary@example.com")
     assert ordinary.get("/admin/diagnostics").status_code == 403
     assert ordinary.get("/admin/runtime-logs").status_code == 403
+
+
+def test_log_handler_follows_stderr_and_is_not_duplicated(monkeypatch):
+    """Another application in the process must not log to a stream closed in the meantime."""
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    first, second = io.StringIO(), io.StringIO()
+    monkeypatch.setattr(sys, "stderr", first)
+    _app()
+    first.close()
+    monkeypatch.setattr(sys, "stderr", second)
+    app = _app()
+    app.logger.info("after the first stream was closed")
+
+    assert second.getvalue().count("after the first stream was closed") == 1
+    assert "Logging error" not in second.getvalue()
+    assert len([item for item in root.handlers if getattr(item, "_application_log_handler", False)]) == 1
+
+
+def test_migration_inside_the_application_keeps_its_log_handlers(tmp_path):
+    from services.database_schema_service import run_database_upgrade
+
+    _app()
+    root = logging.getLogger()
+    before, level = list(root.handlers), root.level
+    run_database_upgrade(f"sqlite:///{(tmp_path / 'empty.db').as_posix()}")
+    assert root.handlers == before and root.level == level

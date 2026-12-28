@@ -35,6 +35,7 @@ from models import (
     SubmissionFile,
     User,
 )
+from services.training_management_service import TrainingManagementError
 from services.mail_template_service import (
     MAIL_LAYOUT,
     MailImportError,
@@ -92,6 +93,14 @@ def admin_forbidden(error):
         error_title="Brak uprawnień",
         error_message=str(getattr(error, "description", "") or "Nie masz uprawnień do wykonania tej operacji."),
     ), 403
+
+
+@bp.errorhandler(TrainingManagementError)
+def training_not_found(error):
+    # Views that can show a form error catch it themselves; what is left is a wrong address.
+    return render_template("admin/error.html", error_title="Nie znaleziono", error_message=str(error)), 404
+
+
 OFFICER_DECISIONS = [
     ("", "Brak decyzji"),
     ("accepted", "Zaakceptowano"),
@@ -99,6 +108,7 @@ OFFICER_DECISIONS = [
     ("correction", "Do poprawy"),
 ]
 from services.system_mail_registry import FORM_MAIL_TEMPLATE_TYPES  # noqa: E402
+from services.access_token_service import participant_link_token, preview_link_tokens
 
 MAIL_TEMPLATE_TYPES = list(FORM_MAIL_TEMPLATE_TYPES)
 
@@ -876,11 +886,11 @@ def build_mail_context(form: Form, submission: FormSubmission | None, files: lis
         documents_to_sign_url_builder=lambda item: url_for(
             "documents.documents_to_sign",
             submission_id=item.submission_id,
-            token=item.access_token,
+            token=participant_link_token(item, purpose='mail'),
             _external=True,
         ),
         document_url_builder=lambda item, filename: current_app.extensions["services"].document_service.build_download_url(
-            {"form_slug": item.form_slug, "submission_id": item.submission_id, "access_token": item.access_token},
+            {"form_slug": item.form_slug, "submission_id": item.submission_id, "access_token": participant_link_token(item, purpose='mail')},
             filename,
         ),
         training_availability_service=TrainingAvailabilityService(
@@ -896,7 +906,8 @@ def render_mail_text(raw_text: str, context: dict) -> str:
 def preview_mail_context(form: Form, submission: FormSubmission | None = None) -> dict:
     from services.training_availability_service import TrainingAvailabilityService
 
-    context = build_mail_context(form, submission, [])
+    with preview_link_tokens():
+        context = build_mail_context(form, submission, [])
     return service_preview_mail_context(
         form,
         submission,

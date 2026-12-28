@@ -88,15 +88,8 @@ def _seed_v1_v2(app, *, user_id: int | None = None) -> dict[str, int | dict]:
     service = FormVersionService()
     v1_definition = _definition(("a", "b", "c"), required={"a": True, "b": False, "c": True})
     v2_definition = _definition(("a", "c", "d"), required={"a": False, "c": True, "d": False})
-    v2_definition["fields"][0]["visible_if"] = {
-        "all": [
-            {
-                "field": "c",
-                "operator": "equals",
-                "value": {"code": "yes"},
-            }
-        ]
-    }
+    # One rule per field: neither the validator nor the evaluator supports "all" groups.
+    v2_definition["fields"][0]["visible_if"] = {"field": "c", "operator": "equals", "value": "yes"}
     v2_definition["fields"][1]["options"] = [
         {"value": "x", "label": "X", "metadata": {"color": "blue"}}
     ]
@@ -125,6 +118,7 @@ def _seed_v1_v2(app, *, user_id: int | None = None) -> dict[str, int | dict]:
             form_name=form.name,
             form_version_id=v1.id,
             data_json={"a": "history", "b": "kept in submission"},
+            workflow_step="submission",
         )
         db.add(submission)
 
@@ -200,7 +194,7 @@ def test_v3_clone_is_an_independent_exact_snapshot_of_v2(version_editor_app):
 
         changed_v3 = deepcopy(v3.definition_json)
         changed_v3["fields"][0]["availability"][0]["required"] = True
-        changed_v3["fields"][0]["visible_if"]["all"][0]["value"]["code"] = "no"
+        changed_v3["fields"][0]["visible_if"]["value"] = "no"
         changed_v3["fields"][1]["options"][0]["metadata"]["color"] = "red"
         changed_v3["fields"].append(
             {"name": "e", "label": "E", "type": "text", "required": False}
@@ -212,7 +206,7 @@ def test_v3_clone_is_an_independent_exact_snapshot_of_v2(version_editor_app):
         assert v1.definition_json == seeded["v1_definition"]
         assert v2.status == FORM_VERSION_PUBLISHED
         assert v2.definition_json == seeded["v2_definition"]
-        assert v2.definition_json["fields"][0]["visible_if"]["all"][0]["value"]["code"] == "yes"
+        assert v2.definition_json["fields"][0]["visible_if"]["value"] == "yes"
         assert v2.definition_json["fields"][1]["options"][0]["metadata"]["color"] == "blue"
         submission = db.get(FormSubmission, seeded["submission_id"])
         assert submission.form_version_id == v1.id
@@ -660,8 +654,12 @@ def test_form_editor_inline_scripts_are_plain_javascript():
     template = (Path(__file__).resolve().parents[1] / "templates/admin/forms/edit.html").read_text(
         encoding="utf-8"
     )
-    blocks = re.findall(r"<script>(.*?)</script>", template, flags=re.DOTALL)
-    assert len(blocks) == 2
+    scripts = re.findall(r"<script\b([^>]*(?:\{\{.*?\}\}[^>]*)*)>(.*?)</script>", template, flags=re.DOTALL)
+    inline = [(attributes, body) for attributes, body in scripts
+              if "src=" not in attributes and 'type="application/json"' not in attributes]
+    assert len(inline) == 2
+    assert all('nonce="{{ csp_nonce() }}"' in attributes for attributes, _body in inline)
+    blocks = [body for _attributes, body in inline]
     for block in blocks:
         assert "{{" not in block and "{%" not in block
         completed = subprocess.run(

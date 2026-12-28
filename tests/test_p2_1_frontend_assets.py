@@ -394,8 +394,8 @@ console.log(JSON.stringify({{
         "restored": True,
         "stayedClosed": True,
         "reopenedAfterStatusChange": True,
-        "safeTextBeforeChange": "<img src=x onerror=alert(1)>\nKrok 2",
-        "innerHtmlUntouched": "untouched",
+        "safeTextBeforeChange": "",  # rendered as HTML sanitized by the API (next test)
+        "innerHtmlUntouched": "changed",
         "closeKey": "v1",
     }
 
@@ -416,3 +416,14 @@ def test_training_selection_uses_separate_full_width_screen():
     assert "training-picker__submit-row" in picker
     assert "grid-template-columns: minmax(0, 1fr)" in stylesheet
     assert ".training-picker__submit" in stylesheet
+
+
+def test_instruction_html_is_sanitized_before_it_reaches_the_browser():
+    from services.process_instruction_service import sanitize_instruction_html
+
+    html = str(sanitize_instruction_html(
+        '<p onclick="x()">Krok 2</p><img src=x onerror=alert(1)><script>alert(1)</script>'
+        '<a href="javascript:alert(1)">link</a>'))
+    assert "Krok 2" in html
+    for unsafe in ("onerror", "onclick", "<script", "javascript:"):
+        assert unsafe not in html

@@ -38,7 +38,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: sudo apt-get update && sudo apt-get install -y postgresql-client libcairo2-dev libpango1.0-dev pkg-config
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install -r requirements-dev.txt
       - run: DATABASE_URL="$SOURCE_DATABASE_URL" alembic upgrade head
       - run: python -m scripts.maintenance.seed_restore_fixture --database-url "$SOURCE_DATABASE_URL" --storage-root .p3/storage-source --expectations .p3/expectations.json
       - run: python -m scripts.maintenance.backup_restore backup --database-url "$SOURCE_DATABASE_URL" --output-dir .p3/backup --storage-source .p3/storage-source
@@ -85,7 +85,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: sudo apt-get update && sudo apt-get install -y mariadb-client libcairo2-dev libpango1.0-dev pkg-config
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install -r requirements-dev.txt
       - run: DATABASE_URL="$SOURCE_DATABASE_URL" alembic upgrade head
       - run: python -m scripts.maintenance.seed_restore_fixture --database-url "$SOURCE_DATABASE_URL" --storage-root .p3/storage-source --expectations .p3/expectations.json
       - run: python -m scripts.maintenance.backup_restore backup --database-url "$SOURCE_DATABASE_URL" --output-dir .p3/backup --storage-source .p3/storage-source

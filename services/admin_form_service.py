@@ -143,6 +143,15 @@ def validate_admin_form_config(
         validate_form_definition(form_definition)
     except Exception as exc:
         return [str(exc)]
+    from services.form_submission_mapper import SYSTEM_SUBMISSION_FIELD_NAMES
+
+    reserved = sorted({
+        str(field.get("name") or "").strip()
+        for field in form_definition.get("fields") or []
+        if isinstance(field, dict) and str(field.get("name") or "").strip() in SYSTEM_SUBMISSION_FIELD_NAMES
+    })
+    if reserved:
+        return [f"Nazwa pola jest zarezerwowana dla danych systemowych zgłoszenia: {', '.join(reserved)}."]
     validator = FormConfigValidator(skip_template_check=True)
     errors = validator.validate(form_definition, mail_sending_enabled=mail_sending_enabled)
     training_field = TrainingCatalogService.get_training_field(form_definition)

@@ -32,6 +32,10 @@
                         {% if has_permission('can_manage_roles') %}<a href="{{ url_for('admin.user_edit', user_id=user.id) }}">Edytuj</a>
                         <a href="{{ url_for('admin.user_edit', user_id=user.id) }}">Przypisz role</a>{% endif %}
                         <a href="{{ url_for('admin.user_change_password', user_id=user.id) }}">Zmien haslo</a>
+                        <form method="post" action="{{ url_for('admin.user_revoke_sessions', user_id=user.id) }}" data-admin-confirm-message="Zakończyć wszystkie sesje konta {{ user.email }}?">
+                            <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+                            <button class="admin-link-button" type="submit">Wyloguj wszędzie</button>
+                        </form>
                         {% if user.id != g.admin_user.id %}
                             <form method="post" action="{{ url_for('admin.user_toggle_block', user_id=user.id) }}">
                                 <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">

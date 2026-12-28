@@ -27,7 +27,7 @@
   <p class="mte-preview__subject"><span>Temat:</span> <strong data-subject>{{ preview_subject }}</strong></p>
   <div class="mte-stage" data-stage tabindex="0" role="region" aria-label="Podgląd wiadomości – przewijany obszar">
     <div class="mte-canvas" data-canvas data-output-pane="mail">
-      <iframe title="Podgląd wiadomości" sandbox srcdoc="{{ preview_html }}" data-frame></iframe>
+      {{ csp_allow_previews() }}<iframe title="Podgląd wiadomości" sandbox srcdoc="{{ preview_html }}" data-frame></iframe>
     </div>
     <pre class="mte-text-out" data-output-pane="text" hidden tabindex="0" aria-label="Podgląd wersji tekstowej" data-text-out>{{ preview_text }}</pre>
     <pre class="mte-text-out" data-output-pane="html" hidden tabindex="0" aria-label="Wynikowy kod HTML" data-html-out></pre>

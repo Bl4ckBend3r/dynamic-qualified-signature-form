@@ -255,7 +255,7 @@ endblock %} {% block content %}
 </div>
 
 <script src="{{ url_for('static', filename='js/field_conditions.js') }}"></script>
-<script>
+<script nonce="{{ csp_nonce() }}">
   document.addEventListener("DOMContentLoaded", function () {
     const dynamicRows = document.querySelectorAll(".form-row");
 

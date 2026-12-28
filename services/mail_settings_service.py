@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import re
 import socket
 import smtplib
@@ -11,13 +12,17 @@ import ssl
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
+from flask import current_app, has_app_context
 from sqlalchemy import select
 
 from form_loader import EMAIL_REGEX
-from models import SystemMailSettings
+from models import Form, SystemMailSettings
 from services.mail_layout_spec import CHOICES, DEFAULT_LAYOUT, normalize_layout
 from services.mail_template_service import sanitize_content_html
+from services.smtp_transport import SmtpPolicyError, current_policy, open_smtp
+
+logger = logging.getLogger(__name__)
 
 
 MAIL_MODES = {"system", "custom", "disabled"}
@@ -53,6 +58,10 @@ SMTP_ENCRYPTION_MESSAGE = (
     "Nie udało się zestawić szyfrowanego połączenia z serwerem SMTP. "
     "Sprawdź rodzaj zabezpieczenia, port i certyfikat serwera."
 )
+SMTP_CERTIFICATE_MESSAGE = (
+    "Nie udało się potwierdzić certyfikatu serwera SMTP. Sprawdź, czy host zgadza się z nazwą w certyfikacie "
+    "i czy certyfikat jest ważny. Dla własnego urzędu certyfikacji administrator musi ustawić SMTP_CA_FILE."
+)
 SMTP_UNKNOWN_MESSAGE = (
     "Nie udało się połączyć z serwerem SMTP. "
     "Sprawdź adres serwera, port i metodę szyfrowania."
@@ -71,7 +80,11 @@ def diagnose_smtp_error(exc: Exception) -> SMTPErrorDiagnostic:
     error_type = type(exc).__name__
     details = str(exc).lower()
     category = "connection"
-    if isinstance(exc, ssl.SSLError) or (
+    if isinstance(exc, SmtpPolicyError):
+        message, category = str(exc), "policy"
+    elif isinstance(exc, ssl.SSLCertVerificationError):
+        message, category = SMTP_CERTIFICATE_MESSAGE, "encryption"
+    elif isinstance(exc, ssl.SSLError) or (
         isinstance(exc, smtplib.SMTPNotSupportedError) and "starttls" in details
     ):
         message, category = SMTP_ENCRYPTION_MESSAGE, "encryption"
@@ -117,6 +130,33 @@ def mail_form_data(form_data: Mapping[str, Any]) -> dict[str, Any]:
     return data
 
 
+PASSWORD_KEY_MESSAGE = "Nie można zapisać hasła SMTP: administrator serwera musi ustawić MAIL_ENCRYPTION_KEYS."
+
+
+def _can_save_password() -> bool:
+    if not has_app_context():
+        return True
+    service = getattr(current_app.extensions.get("services"), "mail_settings_service", None)
+    return getattr(service, "can_save_password", True)
+
+
+def _policy_errors(host: str, port: int, form_data: Mapping[str, Any]) -> list[tuple[str, str]]:
+    policy = current_policy()
+    errors = []
+    try:
+        policy.check_target(host, port)
+    except SmtpPolicyError as exc:
+        errors.append(("form_smtp_host", str(exc)))
+    try:
+        policy.check_encryption(
+            host, port, has_credentials=bool(str(form_data.get("form_smtp_user") or "").strip()),
+            encrypted="on" in {form_data.get("form_smtp_use_tls"), form_data.get("form_smtp_use_ssl")},
+        )
+    except SmtpPolicyError as exc:
+        errors.append(("form_smtp_security", str(exc)))
+    return errors
+
+
 def validate_custom_smtp(form_data: Mapping[str, Any], *, password_saved: bool = False) -> list[tuple[str, str]]:
     """Validate the custom SMTP fields shared by the creation wizard and the form settings."""
     errors: list[tuple[str, str]] = []
@@ -132,6 +172,8 @@ def validate_custom_smtp(form_data: Mapping[str, Any], *, password_saved: bool =
     port = text("form_smtp_port")
     if not port.isdigit() or not 1 <= int(port) <= 65535:
         errors.append(("form_smtp_port", "Port musi być liczbą od 1 do 65535."))
+    elif host and SMTP_HOST_RE.fullmatch(host):
+        errors.extend(_policy_errors(host, int(port), form_data))
     timeout = text("form_smtp_timeout") or "10"
     if not timeout.isdigit() or not 1 <= int(timeout) <= 120:
         errors.append(("form_smtp_timeout", "Limit czasu musi być liczbą sekund od 1 do 120."))
@@ -150,6 +192,8 @@ def validate_custom_smtp(form_data: Mapping[str, Any], *, password_saved: bool =
         errors.append(("form_smtp_sender_name", "Nazwa nadawcy może mieć najwyżej 255 znaków."))
     if form_data.get("form_smtp_use_tls") == "on" and form_data.get("form_smtp_use_ssl") == "on":
         errors.append(("form_smtp_use_ssl", "Wybierz STARTTLS albo SSL/TLS, nie oba naraz."))
+    if str(form_data.get("form_smtp_password") or "") and not _can_save_password():
+        errors.append(("form_smtp_password", PASSWORD_KEY_MESSAGE))
     if text("form_smtp_user") and not str(form_data.get("form_smtp_password") or ""):
         clearing = form_data.get("form_smtp_clear_password") == "on"
         if clearing and password_saved:
@@ -161,13 +205,32 @@ def validate_custom_smtp(form_data: Mapping[str, Any], *, password_saved: bool =
 
 
 class MailSettingsService:
-    def __init__(self, secret_key: str) -> None:
+    def __init__(self, secret_key: str, encryption_keys: str = "", *, require_dedicated_key: bool = False) -> None:
+        """``encryption_keys``: comma-separated Fernet keys, newest first (SEC-023).
+
+        New passwords use the first key; the rest and the SECRET_KEY-derived key only
+        decrypt values saved earlier. ``require_dedicated_key`` (production) refuses to save
+        a new password that only SECRET_KEY would protect.
+        """
         digest = hashlib.sha256(str(secret_key or "").encode("utf-8")).digest()
-        self._fernet = Fernet(base64.urlsafe_b64encode(digest))
+        dedicated = [key.strip() for key in str(encryption_keys or "").split(",") if key.strip()]
+        derived = base64.urlsafe_b64encode(digest)
+        try:
+            ciphers = [Fernet(key) for key in dedicated]
+            independent = all(base64.urlsafe_b64decode(key) != digest for key in dedicated)
+        except ValueError:
+            raise RuntimeError("MAIL_ENCRYPTION_KEYS: nieprawidłowy klucz Fernet.") from None
+        if not independent:
+            raise RuntimeError("MAIL_ENCRYPTION_KEYS: klucz nie może pochodzić z SECRET_KEY.")
+        self._fernet = MultiFernet([*ciphers, Fernet(derived)])
+        self._primary = ciphers[0] if ciphers else None
+        self.can_save_password = bool(ciphers) or not require_dedicated_key
         self._fingerprint_key = hmac.new(digest, b"smtp-config-fingerprint", hashlib.sha256).digest()
 
     def encrypt_password(self, value: str) -> str | None:
         password = str(value or "")
+        if password and not self.can_save_password:
+            raise RuntimeError(PASSWORD_KEY_MESSAGE)
         return self._fernet.encrypt(password.encode("utf-8")).decode("ascii") if password else None
 
     def decrypt_password(self, value: str | None) -> str:
@@ -176,7 +239,38 @@ class MailSettingsService:
         try:
             return self._fernet.decrypt(value.encode("ascii")).decode("utf-8")
         except (InvalidToken, ValueError, UnicodeError):
+            logger.error("smtp_password_undecryptable reason=no_matching_key")
             return ""
+
+    def reencrypt_passwords(self, db, *, dry_run: bool = True) -> dict[str, int]:
+        """Encrypt every stored SMTP password with the first dedicated key; the caller commits.
+
+        Passwords no configured key can read are counted and left as they are.
+        """
+        if self._primary is None:
+            raise RuntimeError(PASSWORD_KEY_MESSAGE)
+        counts = {"current": 0, "reencrypted": 0, "unreadable": 0}
+        for model in (Form, SystemMailSettings):
+            for item in db.execute(select(model).where(model.smtp_password_encrypted.is_not(None))
+                                   .with_for_update()).scalars():
+                value = item.smtp_password_encrypted.encode("ascii", "replace")
+                if not value:
+                    continue
+                try:
+                    self._primary.decrypt(value)
+                    counts["current"] += 1
+                    continue
+                except InvalidToken:
+                    pass
+                try:
+                    rotated = self._fernet.rotate(value).decode("ascii")
+                except InvalidToken:
+                    counts["unreadable"] += 1
+                    continue
+                counts["reencrypted"] += 1
+                if not dry_run:
+                    item.smtp_password_encrypted = rotated
+        return counts
 
     def update_form(self, form, form_data) -> None:
         """Save the delivery mode; the stored SMTP account changes only in the custom mode."""
@@ -245,6 +339,19 @@ class MailSettingsService:
             db.add(settings)
             db.flush()
         return settings
+
+    def system_smtp_errors(self, form_data) -> list[str]:
+        """Security rules for the system server; an empty host means "not configured"."""
+        config = self.config_from_form(form_data, prefix="system_smtp_")
+        if form_data.get("system_smtp_password") and not self.can_save_password:
+            return [PASSWORD_KEY_MESSAGE]
+        if not config["host"]:
+            return []
+        return [message for _, message in _policy_errors(config["host"], config["port"], {
+            "form_smtp_user": config["user"],
+            "form_smtp_use_tls": "on" if config["use_tls"] else "",
+            "form_smtp_use_ssl": "on" if config["use_ssl"] else "",
+        })]
 
     def update_system(self, settings: SystemMailSettings, form_data, *, updated_by_user_id: int | None) -> None:
         settings.smtp_config = self.config_from_form(form_data, prefix="system_smtp_")
@@ -341,16 +448,12 @@ class MailSettingsService:
         timeout = _bounded_int(config.get("timeout"), DEFAULT_SMTP_TIMEOUT, 1, 120)
         if not host:
             raise ValueError("Podaj host SMTP.")
-        smtp_class = smtplib.SMTP_SSL if config.get("use_ssl") else smtplib.SMTP
-        with smtp_class(host, port, timeout=timeout) as smtp:
-            smtp.ehlo()
-            if config.get("use_tls") and not config.get("use_ssl"):
-                smtp.starttls(context=ssl.create_default_context())
-                smtp.ehlo()
-            user = str(config.get("smtp_user") or config.get("user") or "").strip()
-            password = str(config.get("smtp_password") or "")
-            if user and password:
-                smtp.login(user, password)
+        with open_smtp(
+            host, port, use_tls=bool(config.get("use_tls")), use_ssl=bool(config.get("use_ssl")),
+            user=str(config.get("smtp_user") or config.get("user") or "").strip(),
+            password=str(config.get("smtp_password") or ""), timeout=timeout,
+        ):
+            pass
 
     @staticmethod
     def public_config(value: Mapping[str, Any] | None) -> dict[str, Any]:

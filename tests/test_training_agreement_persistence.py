@@ -231,6 +231,30 @@ def test_duplicate_training_names_get_unique_filenames_and_numbers(tmp_path):
     assert persisted == agreements
 
 
+def test_new_training_keeps_signed_agreement_stored_under_its_own_id(tmp_path):
+    service, repository, _, _, renderer, submission = build_service(tmp_path, [
+        {"id": "python", "name": "Python", "price": "100.00"},
+        {"id": "excel", "name": "Excel", "price": "200.00"},
+    ])
+    signed = {"id": "agreement-python", "training": {"id": "python"}, "filename": "python.pdf",
+              "signed_filename": "python-signed.pdf", "signature_valid": True, "number": "A/1"}
+    submission["row"]["training_agreements"] = json.dumps([signed])
+    app = Flask(__name__)
+    app.config.update(TEMP_DIR=tmp_path, NEXTCLOUD_FORMS_DIR="Formularze", NEXTCLOUD_OUTPUT_DIR="output")
+
+    with app.test_request_context("/"):
+        service.generate_documents_for_collection(
+            submission, agreement_config(), "training_agreement", "selected_trainings", "training",
+            context_extra={"generated_date": "2026-07-16"},
+        )
+
+    persisted = json.loads(repository.get_by_id("public-uuid")["training_agreements"])
+    assert [item["id"] for item in persisted] == ["agreement-python", "excel"]
+    assert persisted[0]["signed_filename"] == "python-signed.pdf"
+    assert persisted[0]["signature_valid"] is True
+    assert len(renderer.calls) == 1
+
+
 def test_training_agreement_metadata_failure_removes_written_pdf(tmp_path, monkeypatch):
     service, _, session_factory, storage, _, submission = build_service(
         tmp_path,

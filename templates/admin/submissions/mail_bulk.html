@@ -44,7 +44,7 @@
     </div>
     <div class="admin-form-actions"><button class="admin-button" type="submit">Wyślij do {{ submissions|length }} zgłoszeń</button></div>
 </form>
-<script>
+<script nonce="{{ csp_nonce() }}">
 document.addEventListener("DOMContentLoaded", () => {
     const templates = {{ template_payload|tojson }};
     const byId = new Map(templates.map((item) => [String(item.id), item]));

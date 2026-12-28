@@ -1,5 +1,6 @@
 from services.workflow_config_service import WorkflowConfigNormalizer, WorkflowConfigValidator
 from pathlib import Path
+from source_helpers import read_css
 
 
 def _step(step_id, *, next_step="", final=False, decisions=None):
@@ -71,7 +72,7 @@ def test_admin_editor_contains_live_svg_decision_graph():
 
 def test_admin_editor_contains_centered_layered_interactive_diagram():
     template = Path("templates/admin/forms/edit.html").read_text(encoding="utf-8")
-    stylesheet = Path("static/css/admin.css").read_text(encoding="utf-8")
+    stylesheet = read_css("static/css/admin.css")
 
     assert "data-workflow-diagram-viewport" in template
     assert "data-workflow-diagram-fit" in template

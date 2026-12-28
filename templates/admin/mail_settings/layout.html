@@ -222,7 +222,7 @@
           {% else %}
           <p>Nie ma aktywnej stopki ogólnej, więc wiadomości wychodzą bez stopki.</p>
           {% endif %}
-          {% if footer_frame %}<iframe class="mle-footer-frame" title="Podgląd stopki ogólnej" sandbox srcdoc="{{ footer_frame }}"></iframe>{% endif %}
+          {% if footer_frame %}{{ csp_allow_previews() }}<iframe class="mle-footer-frame" title="Podgląd stopki ogólnej" sandbox srcdoc="{{ footer_frame }}"></iframe>{% endif %}
           <ul class="mle-rules">
             <li>Formularz z własną aktywną stopką używa jej. Pozostałe formularze używają stopki ogólnej.</li>
             <li>Opublikowana wersja formularza zapamiętuje stopkę z chwili publikacji. Późniejsza zmiana stopki jej nie obejmuje.</li>
@@ -277,7 +277,7 @@
       </div>
       <div class="mle-stage" data-stage tabindex="0" role="region" aria-label="Wiadomość — obszar przewijany">
         <div class="mle-canvas" data-canvas>
-          <iframe title="Podgląd wiadomości" sandbox srcdoc="{{ preview_html }}" data-frame></iframe>
+          {{ csp_allow_previews() }}<iframe title="Podgląd wiadomości" sandbox srcdoc="{{ preview_html }}" data-frame></iframe>
         </div>
       </div>
       <p class="mle-help">Dane są przykładowe, a linki nieaktywne. Podgląd pokazuje przeglądarka, więc Gmail czy Outlook mogą wyświetlić wiadomość nieco inaczej.</p>

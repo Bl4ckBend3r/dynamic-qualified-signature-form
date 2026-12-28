@@ -27,6 +27,7 @@ from services.nextcloud_storage import NextcloudStorageError
 from services.form_config_service import parse_form_logo_width
 
 from services.form_access_service import verify_share_token
+from services.access_token_service import participant_link_token
 from routes.participant_access import require_participant_submission_access
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,26 @@ PUBLIC_CSRF_SESSION_KEY = "public_form_csrf_token"
 FORM_VERSION_TOKEN_SALT = "public-form-version"
 FORM_REVIEW_TOKEN_SALT = "public-form-review"
 _CSV_CONFIRM_LOCK = Lock()
+
+
+def _draft_client_allowed(db, scope: str) -> bool:
+    """Limit operacji draftu per adres IP (ochrona przed masowym tworzeniem i wysyłką)."""
+    from services.admin_login_rate_limit_service import LoginRateLimitPolicy
+
+    return get_services().admin_login_rate_limit_service.consume_request(
+        db, client_address=str(request.remote_addr or "unknown"), scope=f"{scope}:ip",
+        policy=LoginRateLimitPolicy(short_attempts=5, short_window_seconds=60, long_attempts=30, long_window_seconds=3600),
+    )
+
+
+def _draft_email_allowed(db, scope: str, email: str) -> bool:
+    """Limit maili draftu per adresat (ochrona ofiary przed mail bombingiem)."""
+    from services.admin_login_rate_limit_service import LoginRateLimitPolicy
+
+    return get_services().admin_login_rate_limit_service.consume_request(
+        db, client_address="draft-recipient", scope=f"{scope}:{str(email or '').strip().casefold()}",
+        policy=LoginRateLimitPolicy(short_attempts=3, short_window_seconds=600, long_attempts=10, long_window_seconds=86400),
+    )
 
 
 @bp.get("/sprawdz-status")
@@ -200,7 +221,8 @@ def _already_confirmed_response(slug: str, existing: dict):
         "ok": True,
         "result_url": url_for(
             "documents.show_result", slug=slug,
-            submission_id=existing["submission_id"], token=existing.get("access_token") or "",
+            # The signed review token proves the requester; SEC-021 issues a hashed link token.
+            submission_id=existing["submission_id"], token=participant_link_token(existing, purpose="submission"),
         ),
     })
     response.headers["Cache-Control"] = "no-store, private"
@@ -221,7 +243,7 @@ def index():
         return render_template("index.html", forms=forms)
     except NextcloudStorageError as exc:
         logger.exception("Błąd Nextcloud: %s", exc)
-        return f"Błąd Nextcloud: {exc}", 500
+        return "Usługa jest chwilowo niedostępna. Spróbuj ponownie później.", 500
 
 
 @bp.get("/form/<slug>")
@@ -323,6 +345,14 @@ def create_form_draft(slug: str):
     initial_config = form_definition_for_stage(form_config, FIELD_STAGE_INITIAL)
     with session_factory() as db:
         form = db.execute(select(Form).where(Form.slug == slug)).scalar_one()
+        if not _draft_client_allowed(db, "draft_create"):
+            db.commit()
+            message = "Zbyt wiele prób zapisu wersji roboczej. Spróbuj ponownie za chwilę."
+            return render_template(
+                "form_page.html", slug=slug, form_meta=form_meta, form_definition=initial_config,
+                errors={}, values=values_for_rerender(initial_config, request_data), form_version_id=version.id,
+                form_version_token=version_token, form_error=message, draft_enabled=True,
+            ), 429
         try:
             created = get_services().form_draft_service.create(
                 db, form=form, form_version=version, form_config=initial_config, request_data=request_data
@@ -335,12 +365,16 @@ def create_form_draft(slug: str):
             ), 400
         draft_public_id = created.draft.public_id
         raw_token = created.raw_token
+        send_mail = _draft_email_allowed(db, "draft_mail", created.draft.email)
         db.commit()
     resume_url = url_for("public_forms.resume_form_draft", slug=slug, token=raw_token, _external=True)
-    try:
-        get_services().mail_dispatch_service.dispatch_form_draft_resume(draft_public_id, resume_url)
-    except Exception as exc:
-        current_app.logger.exception("form_draft_mail_failed slug=%s error=%s", slug, exc.__class__.__name__)
+    if send_mail:
+        try:
+            get_services().mail_dispatch_service.dispatch_form_draft_resume(draft_public_id, resume_url)
+        except Exception as exc:
+            current_app.logger.exception("form_draft_mail_failed slug=%s error=%s", slug, exc.__class__.__name__)
+    else:
+        current_app.logger.warning("form_draft_mail_rate_limited slug=%s", slug)
     return redirect(url_for("public_forms.resume_form_draft", slug=slug, token=raw_token, saved="1"))
 
 
@@ -472,9 +506,12 @@ def resend_form_draft(slug: str):
         form = db.execute(select(Form).where(Form.slug == slug, Form.is_active.is_(True), Form.is_public.is_(True))).scalar_one_or_none()
         if not form:
             abort(404)
-        rotated = get_services().form_draft_service.rotate_for_email(
-            db, form_id=form.id, email=str(request_data.get("draft_email") or "")
-        )
+        draft_email = str(request_data.get("draft_email") or "")
+        # Po przekroczeniu limitu ta sama neutralna odpowiedź, bez rotacji tokenu ofiary.
+        if _draft_client_allowed(db, "draft_resend") and _draft_email_allowed(db, "draft_mail", draft_email):
+            rotated = get_services().form_draft_service.rotate_for_email(db, form_id=form.id, email=draft_email)
+        else:
+            current_app.logger.warning("form_draft_resend_rate_limited slug=%s", slug)
         db.commit()
     if rotated:
         resume_url = url_for("public_forms.resume_form_draft", slug=slug, token=rotated.raw_token, _external=True)
@@ -1079,7 +1116,7 @@ def complete_version_upgrade(slug: str, submission_id: str):
         if pending_audit_state(submission):
             abort(409, description="Poprzednia operacja oczekuje na audyt.")
         from services.submission_decision_service import ConditionalApproval
-        from form_loader import extract_submission_data
+        from form_loader import extract_submission_data, prune_inactive_values
         from services.form_submission_mapper import FORM_FIELD_MAP, FORM_SUBMISSION_COLUMNS, convert_value_for_column
         from models import SubmissionWorkflowEvent
 
@@ -1087,7 +1124,9 @@ def complete_version_upgrade(slug: str, submission_id: str):
             edit_definition = service.completion_form_definition(submission, definition)
             saved_values = service.submission_values(submission, edit_definition)
         submitted = extract_submission_data(edit_definition, request.form)
-        values = {**saved_values, **submitted}
+        # SEC-019: visibility is computed here; inactive answers are stored cleared.
+        values = prune_inactive_values(edit_definition, {**saved_values, **submitted})
+        submitted = {key: values[key] for key in submitted}
         if (state["complete"] and not workflow_action_required and not ConditionalApproval.active(submission)
                 and all(saved_values.get(name) == value for name, value in submitted.items())
                 and not any(upload.filename for upload in request.files.values())):
@@ -1271,6 +1310,56 @@ def service_document_file(document_type: str):
         return send_file(path, mimetype=document.mime_type or None, download_name=document.original_filename)
 
 
+def _regulation_serializer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(current_app.secret_key, salt="public-form-regulation")
+
+
+def _regulation_scope(form: Form, version_id: int | None) -> list:
+    # Part of the share-link hash: a new share link also ends the links to the regulation.
+    return [form.id, version_id or 0, str(form.share_token_hash or "")[:16]]
+
+
+def regulation_url(form: Form, version_id: int | None = None) -> str:
+    """Address shown on the form page. A confidential file gets a signed address that expires."""
+    signed = (
+        {"key": _regulation_serializer().dumps(_regulation_scope(form, version_id))}
+        if form.regulation_is_confidential else {}
+    )
+    if version_id:
+        return url_for(
+            "public_forms.form_regulation_version_file", slug=form.slug, regulation_version_id=version_id, **signed)
+    return url_for("public_forms.form_regulation_file", slug=form.slug, **signed)
+
+
+def _may_open_regulation(form: Form, version_id: int | None = None) -> bool:
+    """Being unlisted is not confidentiality; only the form's own switch closes the file (SEC-015)."""
+    if not form.regulation_is_confidential:
+        return True
+    try:
+        scope = _regulation_serializer().loads(
+            request.args.get("key", ""), max_age=int(current_app.config.get("FORM_VERSION_TOKEN_MAX_AGE", 86400)))
+    except BadSignature:
+        scope = None
+    if scope == _regulation_scope(form, version_id):
+        return True
+    services = get_services()
+    submission = services.submission_repository.get_by_id(request.args.get("submission_id", "")[:64])
+    return bool(
+        submission
+        and submission.get("form_slug") == form.slug
+        and services.access_token_service.verify_required_token(submission, request.args.get("token", ""))
+    )
+
+
+def _send_regulation(form: Form, path: Path, regulation):
+    response = send_file(path, mimetype=regulation.mime_type or None, download_name=regulation.original_filename)
+    if form.regulation_is_confidential:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Robots-Tag"] = "noindex"
+    return response
+
+
 @bp.get("/form/<slug>/regulamin")
 def form_regulation_file(slug: str):
     session_factory = db_session_factory()
@@ -1284,7 +1373,7 @@ def form_regulation_file(slug: str):
                 Form.is_public.is_(True),
             )
         ).scalar_one_or_none()
-        if not form:
+        if not form or not _may_open_regulation(form):
             abort(404)
         version_service = get_services().form_version_service
         if version_service.has_versions(db, form.id) and not version_service.resolve_published(db, form.id):
@@ -1295,7 +1384,7 @@ def form_regulation_file(slug: str):
         path = Path(regulation.storage_path)
         if not path.exists():
             abort(404)
-        return send_file(path, mimetype=regulation.mime_type or None, download_name=regulation.original_filename)
+        return _send_regulation(form, path, regulation)
 
 
 @bp.get("/form/<slug>/regulamin/version/<int:regulation_version_id>")
@@ -1310,16 +1399,13 @@ def form_regulation_version_file(slug: str, regulation_version_id: int):
             or regulation_version.form.slug != slug
             or not regulation_version.form.is_active
             or not regulation_version.form.is_public
+            or not _may_open_regulation(regulation_version.form, regulation_version_id)
         ):
             abort(404)
         path = Path(regulation_version.storage_path)
         if not path.is_file():
             abort(404)
-        return send_file(
-            path,
-            mimetype=regulation_version.mime_type or None,
-            download_name=regulation_version.original_filename,
-        )
+        return _send_regulation(regulation_version.form, path, regulation_version)
 
 
 @bp.get("/assets/logos/<int:logo_id>/<path:filename>")
@@ -1479,11 +1565,7 @@ def version_to_public_form(db, form: Form, version: FormVersion) -> tuple[dict, 
     definition["logo_url"] = logo_url(logo)
     definition["project_logo_url"] = logo_url(project_logo)
     definition["regulation_url"] = (
-        url_for(
-            "public_forms.form_regulation_version_file",
-            slug=form.slug,
-            regulation_version_id=version.regulation_version_id,
-        )
+        regulation_url(form, version.regulation_version_id)
         if version.regulation_version_id
         else ""
     )
@@ -1513,7 +1595,7 @@ def form_to_public_meta(form: Form, *, definition: dict | None = None, logo: Log
         "logo_url": logo_url(logo if definition else form.logo),
         "project_logo_url": definition.get("project_logo_url") if definition else logo_url(form.project_logo),
         "logo_alignment": logo_alignment,
-        "regulation_url": url_for("public_forms.form_regulation_file", slug=form.slug) if form.regulation else "",
+        "regulation_url": regulation_url(form) if form.regulation else "",
     }
 
 
@@ -1533,7 +1615,7 @@ def form_to_definition(form: Form, fields: list[FormField]) -> dict:
     definition["label_text"] = form.label_text
     definition["label_color"] = form.label_color
     definition["label_background"] = form.label_background
-    definition["regulation_url"] = url_for("public_forms.form_regulation_file", slug=form.slug) if form.regulation else ""
+    definition["regulation_url"] = regulation_url(form) if form.regulation else ""
     definition["logo_alignment"] = logo_alignment
     try:
         definition["logo_width_px"] = parse_form_logo_width(definition.get("logo_width_px"))

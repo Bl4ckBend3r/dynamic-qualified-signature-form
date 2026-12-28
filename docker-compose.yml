@@ -1,6 +1,28 @@
+# SEC-039: no root, no capabilities, read-only image. Writable: the formularze_tmp volume and /tmp
+# in memory. APP_UID/APP_GID must own .env and formularze_tmp (docs/P3_OPERATIONS.md).
+x-app: &app
+  build:
+    context: .
+    args:
+      APP_UID: ${APP_UID:-10001}
+      APP_GID: ${APP_GID:-10001}
+  user: "${APP_UID:-10001}:${APP_GID:-10001}"
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777,size=512m
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 512
+  mem_limit: ${APP_MEMORY_LIMIT:-2g}
+  env_file:
+    - .env
+
 services:
   migrate:
-    build: .
+    <<: *app
     command:
       - sh
       - -c
@@ -10,8 +32,6 @@ services:
         python -m scripts.deployment.init_form_share_key --env-file /deployment/.env
         python -m scripts.deployment.deploy_form_versions
     restart: "no"
-    env_file:
-      - .env
     environment:
       FORM_SHARE_TOKEN_ENCRYPTION_KEY: ${FORM_SHARE_TOKEN_ENCRYPTION_KEY:-}
     volumes:
@@ -21,13 +41,12 @@ services:
         condition: service_healthy
 
   app:
-    build: .
+    <<: *app
     container_name: formularze-app
     restart: unless-stopped
-    env_file:
-      - .env
+    # Behind a reverse proxy on this host set APP_BIND_ADDRESS=127.0.0.1, so nobody can skip it.
     ports:
-      - "8000:8000"
+      - "${APP_BIND_ADDRESS:-0.0.0.0}:8000:8000"
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -36,11 +55,12 @@ services:
       - formularze_tmp:/tmp/formularze
 
   office-agreements:
-    build: .
+    <<: *app
     restart: unless-stopped
     command: ["sh", "-c", "while true; do python manage.py check-office-agreements; sleep 60; done"]
-    env_file:
-      - .env
+    # No web server here, so the image's HEALTHCHECK would always report "unhealthy".
+    healthcheck:
+      disable: true
     depends_on:
       migrate:
         condition: service_completed_successfully

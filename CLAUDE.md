@@ -18,3 +18,15 @@ This section takes precedence over the graphify section above and over the insta
 - Install git hooks only with `python scripts/maintenance/install_graphify_hooks.py`, not with a bare `graphify hook install`.
 - Claude Code hook hints do not cover the PowerShell tool. Query the graph first there too; the `graphify` commands work in PowerShell.
 - Never remove rules from .graphifyignore or use `--no-gitignore`. Details: docs/GRAPHIFY_INTEGRATION.md.
+
+## Testing
+
+- Use the project interpreter `.venv\Scripts\python.exe` (system Python lacks dependencies).
+- Run only targeted tests for the modified functions and modules (find them with `graphify tests NAME`), plus the security regressions that the change needs (`tests/test_security_audit_regressions.py`). Prefer specific test functions and `-k` filters.
+- Before every pytest command, check that it names explicit test files or test ids. Never run pytest without a scope: an empty list or variable makes it run everything.
+- Check the arguments of helper functions and scripts that start tests; they must refuse an empty scope.
+- Run at most 1–3 test files at a time; prefer single test functions. A dozen or more files is not a targeted run.
+- Never run parallel copies of pytest. Do not run tests in the background, and do not wait idly for large suites to finish. Do not rerun the same tests when the code has not changed.
+- Only the user runs broader integration tests, the full pytest suite, `tests/e2e` and the baseline reproduction, and shares the results for analysis. After implementing, give ready-to-run PowerShell or Git Bash commands that write the results to a file.
+- Report missing full results as pending verification, never as passed tests.
+- If a full test run you started is still running, stop only that process.

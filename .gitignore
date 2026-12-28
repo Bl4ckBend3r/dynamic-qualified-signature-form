@@ -21,8 +21,12 @@ __pycache__/
 .coverage.*
 coverage.xml
 htmlcov/
-.codex*
 
+# Test reports written to the repository root
+/pytest_*.txt
+.codex*
+docs/*
+.vscode*
 # Runtime-generated data
 # `data/` is the legacy runtime location; new local runtime data belongs in
 # `storage/`, `output/`, `uploads/` or `tmp/`.
@@ -40,7 +44,7 @@ docs/setup
 docs/testing
 docs/workflow
 docs/archive/*
-!docs/archive/FRONTEND_SPLIT_PLAN.md
+docs/archive/FRONTEND_SPLIT_PLAN.md
 !docs/archive/LEGACY_REMOVAL_CHECKLIST.md
 !docs/archive/LEGACY_REMOVAL_MIGRATION_PLAN.md
 !docs/archive/LEGACY_APP_RETIREMENT_PLAN.md
@@ -88,6 +92,7 @@ tmp*/
 # Local one-off QA helpers
 .codex_qa_*.py
 .codex
+.claude
 .agents
 agent.py
 local_agent.py

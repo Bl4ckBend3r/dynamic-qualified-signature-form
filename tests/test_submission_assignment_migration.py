@@ -91,9 +91,10 @@ def test_submission_assignment_migration_upgrade_and_downgrade(tmp_path, monkeyp
 
 
 def test_upgraded_database_has_submission_assignment_schema():
-    database_url = os.getenv("DATABASE_URL", "").strip()
+    # Not DATABASE_URL: conftest.py removes it, so that tests never reach the application's database.
+    database_url = os.getenv("P0_MIGRATED_DATABASE_URL", "").strip()
     if not database_url:
-        pytest.skip("DATABASE_URL is required for the migrated database schema check.")
+        pytest.skip("P0_MIGRATED_DATABASE_URL is required for the migrated database schema check.")
     engine = sa.create_engine(database_url)
     try:
         _assert_assignment_schema(sa.inspect(engine))

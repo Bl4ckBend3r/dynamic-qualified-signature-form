@@ -38,6 +38,14 @@ def _has_fk(table_name: str, column_name: str) -> bool:
     return False
 
 
+def _create_logo_foreign_key(name: str, table: str) -> None:
+    if op.get_bind().dialect.name == "sqlite":  # SQLite cannot add a constraint to an existing table.
+        with op.batch_alter_table(table) as batch:
+            batch.create_foreign_key(name, "logos", ["logo_id"], ["id"], ondelete="SET NULL")
+    else:
+        op.create_foreign_key(name, table, "logos", ["logo_id"], ["id"], ondelete="SET NULL")
+
+
 def upgrade() -> None:
     tables = _table_names()
 
@@ -62,7 +70,7 @@ def upgrade() -> None:
     _add_column_if_missing("forms", sa.Column("sort_order", sa.Integer(), nullable=False, server_default="0"))
     _add_column_if_missing("forms", sa.Column("logo_id", sa.Integer(), nullable=True))
     if "logo_id" in _table_columns("forms") and not _has_fk("forms", "logo_id"):
-        op.create_foreign_key("fk_forms_logo_id_logos", "forms", "logos", ["logo_id"], ["id"], ondelete="SET NULL")
+        _create_logo_foreign_key("fk_forms_logo_id_logos", "forms")
 
     _add_column_if_missing("form_fields", sa.Column("active", sa.Boolean(), nullable=False, server_default=sa.true()))
 

@@ -44,8 +44,6 @@ def downgrade():
     count = connection.execute(sa.text("SELECT COUNT(*) FROM uploaded_document_renames")).scalar_one()
     if count:
         raise RuntimeError("Rename audit journal is not empty; refusing to discard migration history.")
-    op.drop_index("ix_uploaded_document_renames_status", table_name="uploaded_document_renames")
-    op.drop_index("ix_uploaded_document_renames_file", table_name="uploaded_document_renames")
-    op.drop_index("ix_uploaded_document_renames_group", table_name="uploaded_document_renames")
-    op.drop_index("ix_uploaded_document_renames_migration_id", table_name="uploaded_document_renames")
+    # Dropping the table drops its indexes; MariaDB refuses to drop an index alone
+    # while a foreign key of the table still needs it (error 1553).
     op.drop_table("uploaded_document_renames")

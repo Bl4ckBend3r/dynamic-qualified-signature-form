@@ -35,7 +35,7 @@ def test_session_version_migration_is_additive_and_reversible(tmp_path):
         connection.exec_driver_sql("ALTER TABLE users DROP COLUMN session_version")
         connection.execute(sa.text(
             "INSERT INTO users (email, password_hash, role, is_active, is_blocked, created_at, updated_at) "
-            "VALUES ('a@example.test', 'hash-x', 'form_manager', 1, 0, :n, :n)"), {"n": datetime.now(timezone.utc)})
+            "VALUES ('a@example.test', 'hash-x', 'form_manager', 1, 0, :n, :n)"), {"n": datetime.now(timezone.utc).isoformat(" ")})
     assert "session_version" not in _columns(engine)
 
     with engine.begin() as connection:

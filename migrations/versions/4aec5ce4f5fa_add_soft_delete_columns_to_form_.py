@@ -47,11 +47,6 @@ def upgrade():
 
 
 def downgrade():
-    op.drop_column(
-        "form_submissions",
-        "deleted_by_user_id",
-    )
-    op.drop_column(
-        "form_submissions",
-        "deleted_at",
-    )
+    # The columns belong to 20261103_0050. Dropping them here erased archive markers
+    # before the 0050 downgrade could refuse, and then broke that downgrade.
+    pass

@@ -45,6 +45,14 @@ def _add_column_if_missing(table_name: str, column: sa.Column) -> None:
         op.add_column(table_name, column)
 
 
+def _create_logo_foreign_key(name: str, table: str) -> None:
+    if op.get_bind().dialect.name == "sqlite":  # SQLite cannot add a constraint to an existing table.
+        with op.batch_alter_table(table) as batch:
+            batch.create_foreign_key(name, "logos", ["logo_id"], ["id"], ondelete="SET NULL")
+    else:
+        op.create_foreign_key(name, table, "logos", ["logo_id"], ["id"], ondelete="SET NULL")
+
+
 def upgrade() -> None:
     tables = _table_names()
 
@@ -73,14 +81,7 @@ def upgrade() -> None:
         if "ix_mail_footers_logo_id" not in _index_names("mail_footers"):
             op.create_index("ix_mail_footers_logo_id", "mail_footers", ["logo_id"])
         if "logo_id" in _table_columns("mail_footers") and ("logo_id",) not in _foreign_key_columns("mail_footers"):
-            op.create_foreign_key(
-                "fk_mail_footers_logo_id_logos",
-                "mail_footers",
-                "logos",
-                ["logo_id"],
-                ["id"],
-                ondelete="SET NULL",
-            )
+            _create_logo_foreign_key("fk_mail_footers_logo_id_logos", "mail_footers")
 
 
 def downgrade() -> None:

@@ -94,13 +94,16 @@ export function createSpacing({ root, visual, color, insertBlock, commit, getRan
   /* ---------- pasek „Odstępy i układ” ---------- */
   const lineHeight = toolbar.querySelector("[data-line-height]");
   lineHeight.addEventListener("change", () => {
+    const chosen = lineHeight.value; // Odczyt karetki pokazuje na liście interlinię akapitu.
+    catchUpWithCaret();
     const current = target?.text || target?.inner;
     if (!current) {
       notify("Ustaw kursor w akapicie, którego interlinię chcesz zmienić.");
       lineHeight.value = "";
       return;
     }
-    if (lineHeight.value) current.style.lineHeight = lineHeight.value;
+    lineHeight.value = chosen;
+    if (chosen) current.style.lineHeight = chosen;
     else current.style.removeProperty("line-height");
     done("spacing-line-height");
   });
@@ -161,11 +164,22 @@ export function createSpacing({ root, visual, color, insertBlock, commit, getRan
     render();
   }
   // Tylko gdy kursor naprawdę jest w edytorze: praca w panelu „Element” nie może zmieniać zaznaczenia.
-  document.addEventListener("selectionchange", () => {
-    if (!visual.contains(document.activeElement)) return;
+  let followed = null;
+  function followCaret() {
     const selection = window.getSelection();
-    if (selection.rangeCount && visual.contains(selection.anchorNode)) select(describeTarget(visual, selection.anchorNode));
+    if (!selection.rangeCount || !visual.contains(selection.anchorNode)) return;
+    followed = selection.anchorNode;
+    select(describeTarget(visual, followed));
+  }
+  document.addEventListener("selectionchange", () => {
+    if (visual.contains(document.activeElement)) followCaret();
   });
+  // selectionchange może przyjść dopiero po użyciu paska narzędzi: karetkę odczytujemy też przy wyjściu z edytora
+  // i przed zmianą. Bez zmiany karetki zostaje element wybrany kliknięciem (odstęp, obraz, separator).
+  function catchUpWithCaret() {
+    if (window.getSelection().anchorNode !== followed) followCaret();
+  }
+  visual.addEventListener("focusout", catchUpWithCaret);
   // Odstęp, obraz i separator nie przyjmują kursora: zaznaczamy je kliknięciem.
   visual.addEventListener("mousedown", (event) => {
     const hit = event.target.closest("[data-mte-spacer], img, hr");

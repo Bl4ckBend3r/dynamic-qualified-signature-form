@@ -119,7 +119,10 @@ function initialize(root) {
     readSelection: () => editor.readSelection(),
   });
   editor = createEditor({ container, store, view, commands, notify, allowedTypes, readonly });
-  commands.refocus = () => store.selection && editor.focusSelection(store.selection);
+  // Bez zaznaczenia (np. po „Zamień wszystko”) fokus wraca do bloku, inaczej skróty klawiszowe przestają działać.
+  commands.refocus = () => store.selection
+    ? editor.focusSelection(store.selection)
+    : view.blockNode(store.activeKey)?.focus({ preventScroll: true });
 
   const layout = createLayout({ root, onPreviewVisibility: (visible) => preview?.setVisible(visible) });
 

@@ -170,7 +170,9 @@ export function createEditor({ container, store, view, commands, notify, allowed
   document.addEventListener("selectionchange", () => {
     if (composing || sweep?.active) return;
     const selection = readSelection();
-    if (!selection) return;
+    // Po Escape lub wklejeniu bloków fokus jest na bloku, a karetka zostaje w starym polu. Spóźnione zdarzenie
+    // z tego pola nie może zmienić wskazanych bloków: kolejne polecenie dotyczyłoby innego miejsca.
+    if (!selection || view.field(selection.key, selection.path) !== document.activeElement) return;
     const previous = store.selection;
     if (previous && ["key", "path", "start", "end"].every((name) => previous[name] === selection[name])) return;
     commands.clearPendingMarks();

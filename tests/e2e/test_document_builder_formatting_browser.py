@@ -4,6 +4,7 @@ from __future__ import annotations
 from playwright.sync_api import expect
 
 from tests.e2e.test_document_builder_browser import CONTRAST_JS, admin_app, editor, no_horizontal_scroll, paragraph, server  # noqa: F401
+from tests.e2e.late_events import late_selectionchange
 
 RANGE = ".agreement-builder-block.is-in-range"
 
@@ -191,6 +192,26 @@ def test_blocks_are_copied_cut_and_pasted_with_structure(editor):  # noqa: F811
     page.keyboard.press("Control+x")
     assert editor.model() == source
     assert editor.save().status == 200
+
+
+def test_late_selection_event_does_not_drop_the_pasted_blocks(editor):  # noqa: F811
+    """After Escape the caret stays in the old field; its late event must not select that block again."""
+    page = editor.open()
+    source = editor.model()
+    focus_block(editor, 3)
+    page.keyboard.press("Shift+ArrowDown")
+    page.keyboard.press("Control+c")
+    with late_selectionchange(page):
+        focus_block(editor, 5)
+        page.keyboard.press("Control+v")
+        assert len(editor.model()) == 8
+    expect(page.locator(RANGE)).to_have_count(2)
+    page.keyboard.press("Control+x")
+    assert editor.model() == source
+    page.keyboard.press("Control+z")
+    assert editor.model() == [*source, *source[3:5]]
+    page.keyboard.press("Control+z")
+    assert editor.model() == source
 
 
 def test_pasted_block_data_is_untrusted(editor):  # noqa: F811

@@ -113,7 +113,7 @@ export function createFind({ root, store, commands, view, readonly, reveal, noti
     bar.hidden = true;
     matches = [];
     if (supportsHighlights()) ["db-find", "db-find-current"].forEach((name) => CSS.highlights.delete(name));
-    if (store.selection) commands.refocus();
+    commands.refocus();
   }
 
   query.addEventListener("input", () => {

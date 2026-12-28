@@ -7,6 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from models import MailTemplate
+from tests.e2e.late_events import late_selectionchange
 from tests.e2e.test_form_builder_editor_browser import CONTRAST_JS, no_horizontal_scroll, server  # noqa: F401
 from tests.e2e.test_form_email_settings_browser import load
 from tests.e2e.test_form_mail_editor_browser import fte, template_id  # noqa: F401 - fixture used by name
@@ -107,6 +108,20 @@ def test_paragraph_margins_padding_line_height_indent_reset_and_undo(fte):
     page.get_by_role("button", name="Właściwości").click()
     page.get_by_role("button", name="Przywróć domyślne").click()
     assert re.search(r"<p>Dziękujemy\. Drugie zdanie\.</p>", html_value(page)), html_value(page)
+
+
+@pytest.mark.parametrize("focus_moves", [False, True])
+def test_line_height_applies_before_the_late_selection_event(fte, focus_moves):
+    page = fte.open_editor(template_id(fte, "Potwierdzenie przyjęcia"))
+    with late_selectionchange(page):
+        start_text(page, " Drugie zdanie.")
+        if focus_moves:
+            page.get_by_label("Interlinia akapitu").focus()
+        page.get_by_label("Interlinia akapitu").select_option("1.8")
+        assert re.search(r"<p style=\"line-height: ?1\.8;?\">", html_value(page)), html_value(page)
+    expect(page.get_by_label("Interlinia akapitu")).to_have_value("1.8")
+    page.get_by_role("button", name="Cofnij").click()
+    assert "line-height" not in html_value(page) and "Drugie zdanie." in html_value(page)
 
 
 def test_enter_creates_paragraph_and_shift_enter_line_break(fte):

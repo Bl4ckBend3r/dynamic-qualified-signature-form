@@ -6,6 +6,8 @@
 
 {% block title %}Potwierdzamy Twoje zgłoszenie{% endblock %}
 
+{% block accent %}{{ 2 if auto_rejected else 3 }}{% endblock %}
+
 {% block content %}
 {% set signature = result.signature if result.signature is defined and result.signature else {} %}
 {% set signature_mode = signature.mode if signature.mode is defined else "none" %}
@@ -14,7 +16,7 @@
 
 <div class="card result-card">
     <div class="card-header">
-        <h2>Potwierdzamy przesłanie Twojego zgłoszenia</h2>
+        <{{ 'h1' if site_appearance != 'classic' else 'h2' }}>Potwierdzamy przesłanie Twojego zgłoszenia</{{ 'h1' if site_appearance != 'classic' else 'h2' }}>
 
     </div>
 

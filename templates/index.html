@@ -3,11 +3,12 @@
 {% block title %}Dostępne formularze{% endblock %}
 
 {% block content %}
+{% if site_appearance != 'classic' %}{% include "partials/" ~ ('colorful' if site_appearance == 'bold' else site_appearance) ~ "_index.html" %}{% else %}
 <section class="forms-showcase">
     <div class="forms-showcase__header">
         <div>
-            <h2>Dostępne formularze</h2>
-            <p>Wybierz formularz</p>
+            <h2>{{ site_look.home_title or 'Dostępne formularze' }}</h2>
+            <p>{{ site_look.home_text or 'Wybierz formularz' }}</p>
         </div>
     </div>
 
@@ -37,4 +38,5 @@
         {% endfor %}
     </div>
 </section>
+{% endif %}
 {% endblock %}

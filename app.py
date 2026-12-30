@@ -336,9 +336,12 @@ def register_template_filters(app: Flask) -> None:
 
 
 def inject_globals():
+    from services.site_appearance_service import current_look, look_style
+
     configured_base_path = normalize_app_base_path(current_app.config.get("APP_BASE_PATH"))
     request_base_path = normalize_app_base_path(request.script_root) if has_request_context() else ""
     app_base_path = configured_base_path or request_base_path
+    look = current_look()
     return {
         "app_name": current_app.config["APP_NAME"],
         "app_base_path": app_base_path,
@@ -346,6 +349,9 @@ def inject_globals():
         "footer_service_documents": footer_service_documents(),
         "footer_contact": footer_contact(),
         "site_footer": site_footer_context(),
+        "site_look": look,
+        "site_appearance": look["appearance"],
+        "look_style": look_style,
     }
 
 

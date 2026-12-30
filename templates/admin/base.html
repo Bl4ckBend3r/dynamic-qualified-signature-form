@@ -85,7 +85,7 @@
             <div class="admin-nav-dropdown">
               <button
                 type="button"
-                class="admin-nav-dropdown-toggle {% if request.endpoint in [ 'admin.site_administration', 'admin.logos_list', 'admin.logo_edit', 'admin.site_footer_edit', 'admin.contact_page_edit', 'admin.service_documents_edit', 'admin.service_document_admin_file', 'admin.users_list', 'admin.user_create', 'admin.user_edit' ] %}is-active{% endif %}"
+                class="admin-nav-dropdown-toggle {% if request.endpoint in [ 'admin.site_administration', 'admin.logos_list', 'admin.logo_edit', 'admin.site_appearance_edit', 'admin.site_footer_edit', 'admin.contact_page_edit', 'admin.service_documents_edit', 'admin.service_document_admin_file', 'admin.users_list', 'admin.user_create', 'admin.user_edit' ] %}is-active{% endif %}"
                 aria-haspopup="true"
                 aria-expanded="false"
               >
@@ -112,6 +112,9 @@
                 <a href="{{ url_for('admin.logos_list') }}">Logo</a>
                 <a href="{{ url_for('admin.contact_page_edit') }}"
                   >Strona kontaktowa</a
+                >
+                <a href="{{ url_for('admin.site_appearance_edit') }}"
+                  >Wygląd strony</a
                 >
                 <a href="{{ url_for('admin.site_footer_edit') }}"
                   >Stopka strony</a

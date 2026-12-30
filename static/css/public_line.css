@@ -1,0 +1,121 @@
+/* Wygląd „Linia”: poprawki do public_colorful.css. Kolory z panelu przychodzą jako zmienne w <html style>. */
+@font-face { font-family: "Familjen Grotesk"; font-weight: 400 700; font-display: swap; src: url("../fonts/familjen-grotesk/familjen-grotesk-latin-ext.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4; }
+@font-face { font-family: "Familjen Grotesk"; font-weight: 400 700; font-display: swap; src: url("../fonts/familjen-grotesk/familjen-grotesk-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
+html.public-line[data-theme="light"] { --page: var(--light-page); --soft: var(--light-soft); --color-text: var(--light-ink); --color-text-muted: var(--light-muted); --line: var(--light-line); --on-line: var(--light-on-line); --line-hover: var(--light-line-hover); }
+html.public-line[data-theme="dark"] { --page: var(--dark-page); --soft: var(--dark-soft); --color-text: var(--dark-ink); --color-text-muted: var(--dark-muted); --line: var(--dark-line); --on-line: var(--dark-on-line); --line-hover: var(--dark-line-hover); }
+html.public-line[data-theme] {
+    --dot: 26px;
+    --button-bg: var(--line);
+    --button-text: var(--on-line);
+    --button-hover: var(--line-hover);
+    --color-focus: var(--line);
+    --ink: var(--color-text);
+    --field-border: var(--color-text);
+    --color-bg: var(--page);
+    --color-surface: var(--page);
+    --color-surface-raised: var(--page);
+    --color-input-bg: var(--page);
+    --color-surface-muted: var(--soft);
+    --color-surface-soft: var(--soft);
+    --color-bg-subtle: var(--soft);
+    --color-table-header: var(--soft);
+    --color-table-row-hover: var(--soft);
+    --color-heading: var(--color-text);
+    --color-primary: var(--color-text);
+    --color-link: var(--color-text);
+    --color-link-hover: var(--color-text);
+    --color-header-bg: var(--page);
+    --color-header-text: var(--color-text);
+    --color-header-muted: var(--color-text);
+    --color-header-accent: var(--color-text);
+}
+.public-line [class*="accent-"] { --accent: var(--soft); }
+.public-line[data-font="auto"] :is(body, h1, h2, h3, .form-section h3) { font-family: "Familjen Grotesk", "Segoe UI", Arial, sans-serif; }
+.public-line .site-nav a { padding: 0; margin: 0 12px; border-radius: 0; }
+.public-line .site-nav a:is(:hover, .is-active) { background: none; color: var(--color-text); text-decoration: underline; text-decoration-color: var(--line); text-decoration-thickness: 3px; text-underline-offset: 9px; }
+
+/* Strona główna: linia rysuje kopertę i prowadzi przez formularze */
+.public-line .line-top { padding: 40px 0 28px; }
+.public-line .line-top :is(h1, p) { max-width: 560px; }
+.public-line .line-top--drawn h1 { font-size: clamp(2.6rem, 6.2vw, 5rem); line-height: 1.04; }
+.public-line .line-top p { margin: 20px 0 0; font-size: 1.25rem; text-wrap: balance; }
+.public-line :is(.line-top, .line-stops) path { fill: none; stroke: var(--line); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.public-line .line-top--drawn { padding-bottom: 0; }
+.public-line .line-top--drawn svg { display: block; width: 100%; height: auto; margin-top: -250px; overflow: visible; pointer-events: none; }
+.public-line .line-top--drawn path { stroke-dasharray: 1; animation: line-draw 2.4s ease-in-out both; }
+.public-line .line-narrow { display: none; }
+@keyframes line-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.public-line .line-stops { margin: 0; padding: 0; list-style: none; }
+.public-line .line-stops li { position: relative; display: grid; align-items: center; min-height: 190px; padding: 40px 0; }
+.public-line .line-stops svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.public-line .line-stops li:nth-child(even) svg { transform: scaleX(-1); }
+.public-line .line-stops a { width: 50%; margin-left: calc(25% + 44px); color: var(--color-text); text-decoration: none; }
+.public-line .line-stops li:nth-child(even) a { margin-left: calc(25% - 44px); text-align: right; }
+.public-line .line-stops a::before { content: ""; position: absolute; top: 50%; left: 25%; box-sizing: border-box; width: var(--dot); height: var(--dot); border: 4px solid var(--line); border-radius: 50%; background: var(--page); transform: translate(-50%, -50%); transition: background .2s, scale .2s; }
+.public-line .line-stops li:nth-child(even) a::before { left: 75%; }
+.public-line .line-stops a:is(:hover, :focus-visible)::before { background: var(--line); scale: 1.3; }
+.public-line .line-stops h2 { margin: 0; font-size: clamp(1.5rem, 2.8vw, 2.2rem); overflow-wrap: anywhere; }
+.public-line .line-stops a:hover h2 { text-decoration: underline; text-decoration-color: var(--line); text-decoration-thickness: 3px; text-underline-offset: 6px; }
+.public-line .line-stops p { margin: 8px 0 0; color: var(--color-text-muted); overflow-wrap: anywhere; }
+.public-line .line-stops img { display: block; max-width: 220px; max-height: 56px; margin-bottom: 12px; padding: 6px 10px; border-radius: calc(12px * var(--round)); background: #fff; object-fit: contain; }
+.public-line .line-stops li:nth-child(even) img { margin-left: auto; }
+.public-line .line-stops .project-label { margin-bottom: 10px; border: 0; }
+.public-line .colorful-box { padding: 30px; border: 4px solid var(--line); border-radius: calc(32px * var(--round)); background: var(--page); }
+.public-line .line-end { width: min(600px, 100%); margin: 0 auto; }
+.public-line .line-end { position: relative; }
+.public-line :is(.line-end--left, .line-end--right) { margin-top: 44px; }
+.public-line :is(.line-end--left, .line-end--right)::before { content: ""; position: absolute; bottom: calc(100% + 4px); width: 60px; height: 46px; border: 0 solid var(--line); border-top-width: 4px; box-sizing: border-box; }
+.public-line .line-end--left::before { right: calc(50% - 2px); border-right-width: 4px; border-top-right-radius: 36px; }
+.public-line .line-end--right::before { left: calc(50% - 2px); border-left-width: 4px; border-top-left-radius: 36px; }
+.public-line .line-end label { display: block; margin-top: 16px; }
+.public-line .line-all { margin: 28px 0 0; text-align: center; }
+.public-line .line-all a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; text-underline-offset: 5px; }
+
+/* Podstrony i formularz: pola to kolejne przystanki */
+.public-line .container > .card > .card-header { min-height: 0; margin-bottom: 36px; padding: 28px 0 0; border-radius: 0; background: none; }
+.public-line .public-ui :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea) { padding-left: 2px; border: 0; border-bottom: 3px solid var(--field-border); border-radius: 0; background-color: transparent; box-shadow: none; }
+.public-line .public-ui :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea):focus { outline: 0; border-color: var(--line); box-shadow: 0 3px 0 var(--line); }
+.public-line .public-ui .has-error :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea) { border-color: var(--color-danger); }
+.public-line :is(.option-item, .checkbox-item) { border-radius: calc(27px * var(--round)); }
+.public-line :is(.option-item, .checkbox-item, .training-test-option):has(input:checked) { box-shadow: inset 0 0 0 3px var(--line); }
+.public-line :is(.option-item, .checkbox-item):has(> input:checked) > input { accent-color: var(--line); }
+.public-line .dynamic-form { position: relative; row-gap: 34px; padding-left: 64px; }
+.public-line .dynamic-form::before { content: ""; position: absolute; top: 14px; bottom: 26px; left: 11px; border-left: 4px solid var(--line); }
+.public-line .dynamic-form > * { grid-column: 1 / -1; }
+.public-line .dynamic-form > :is(.form-row, .form-section, .submit-row) { position: relative; }
+.public-line .dynamic-form > :is(.form-row, .form-section, .submit-row)::before { content: ""; position: absolute; top: 0; left: -64px; width: var(--dot); height: var(--dot); box-sizing: border-box; border: 4px solid var(--line); border-radius: 50%; background: var(--page); transition: background .2s; }
+.public-line .dynamic-form > .submit-row::before { top: 14px; }
+.public-line .dynamic-form > :is(.form-section, .submit-row, .form-row:is(:focus-within, :has(:user-valid, :checked)))::before { background: var(--line); }
+.public-line .dynamic-form > .form-row > :is(label, .field-group-label) { font-size: 1.1875rem; font-weight: 600; }
+.public-line .form-review-panel { border: 4px solid var(--line); background: var(--page); }
+
+@media (max-width: 860px) {
+    .public-line .site-nav a { margin: 0 9px; padding: 0; }
+    .public-line .site-nav a:first-child:not(.is-active) { margin-left: 0; }
+    .public-line .line-top { padding-top: 16px; }
+    .public-line .line-top--drawn { overflow-x: clip; }
+    .public-line .line-top--drawn svg { width: 150%; margin: 0 0 0 calc(-37.5% + 14px); }
+    .public-line .line-top--drawn path { stroke-width: 8.5; }
+    .public-line .line-wide { display: none; }
+    .public-line .line-narrow { display: inline; }
+    .public-line .line-stops { margin-left: 12px; border-left: 4px solid var(--line); }
+    .public-line .line-stops:not(.line-stops--last) { margin-bottom: -10px; }
+    .public-line .line-stops--last li:last-child { padding-bottom: 0; }
+    .public-line :is(.line-end--left, .line-end--right) { margin-top: 0; }
+    .public-line :is(.line-end--left, .line-end--right)::before { display: none; }
+    .public-line .line-stops svg { display: none; }
+    .public-line .line-stops li { display: block; min-height: 0; padding: 0 0 36px 30px; }
+    .public-line .line-stops li a, .public-line .line-stops li:nth-child(even) a { display: block; width: auto; margin: 0; text-align: left; }
+    .public-line .line-stops li a::before, .public-line .line-stops li:nth-child(even) a::before { top: 14px; left: -2px; }
+    .public-line .line-stops li:nth-child(even) img { margin-left: 0; }
+    .public-line .colorful-box { padding: 22px; }
+    .public-line .container > .card > .card-header.card-header { padding: 8px 0 0; }
+    .public-line .dynamic-form { padding-left: 42px; }
+    .public-line .dynamic-form > :is(.form-row, .form-section, .submit-row)::before { left: -42px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .public-line .line-top--drawn path { animation: none; }
+    .public-line .line-stops a::before { transition: none; }
+}

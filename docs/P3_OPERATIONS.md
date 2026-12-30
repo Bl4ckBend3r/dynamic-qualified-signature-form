@@ -183,14 +183,14 @@ Gdy coś znajdzie:
 
 ## Czyszczenie jawnych tokenów: rewizja 20261224_0058 (SEC-021)
 
-Rewizja leży w `migrations/pending/`, więc `alembic upgrade head` kończy na `20261224_0059`. Jawna aktualizacja do tej rewizji, niezależnie od późniejszych plików:
+Rewizja leży w `migrations/pending/`, więc `alembic upgrade head` kończy na `20261228_0060`. Jawna aktualizacja do tej rewizji, niezależnie od późniejszych plików:
 
 ```bash
-alembic upgrade 20261224_0059
-alembic heads                                 # 20261224_0059 (head)
+alembic upgrade 20261228_0060
+alembic heads                                 # 20261228_0060 (head)
 ```
 
-Po przeniesieniu pliku do `migrations/versions/` rewizję 0058 wykona **każde** `alembic upgrade head`, także serwis `migrate` w Compose, `manage.py db-upgrade` i `AUTO_DB_MIGRATE=true`. Przenieś plik dopiero po kopii bazy i decyzji właściciela. Graf: 0057 → 0059 → 0058 (numer 0058 powstał wcześniej, ale rewizja wychodzi z 0059).
+Po przeniesieniu pliku do `migrations/versions/` rewizję 0058 wykona **każde** `alembic upgrade head`, także serwis `migrate` w Compose, `manage.py db-upgrade` i `AUTO_DB_MIGRATE=true`. Przenieś plik dopiero po kopii bazy i decyzji właściciela. Graf: 0057 → 0059 → 0060 → 0058 (numer 0058 powstał wcześniej, ale rewizja wychodzi z 0060).
 
 ```bash
 python manage.py participant-tokens-check     # musi zwrócić WYNIK: OK
@@ -217,7 +217,7 @@ Razem z przeniesieniem pliku trzeba zmienić w `tests/test_security_stage8.py` �
 Skutki: działające linki działają dalej do swojej daty ważności, wygasłe i unieważnione pozostają odrzucone. Tokenów nie da się odczytać z bazy, więc uczestnikowi, który zgubił link, wysyła się nowy. Kopia sprzed migracji zawiera jawne tokeny: zaszyfruj ją i usuń po upływie ustalonego czasu.
 
 Wycofanie:
-- Kod bez pliku 0058 zatrzyma się na `Can't locate revision identified by '20261224_0058'`. Przed powrotem do takiego obrazu wykonaj nowym obrazem `alembic downgrade 20261224_0059` (zmienia tylko numer rewizji).
+- Kod bez pliku 0058 zatrzyma się na `Can't locate revision identified by '20261224_0058'`. Przed powrotem do takiego obrazu wykonaj nowym obrazem `alembic downgrade 20261228_0060` (zmienia tylko numer rewizji).
 - Nie schodź poniżej 0056, gdy tokeny są już wyczyszczone: znikną skróty i żaden link nie zadziała.
 - Powrót do jawnych tokenów: tylko odtworzenie kopii, z utratą zgłoszeń przyjętych po niej.
 
@@ -250,17 +250,17 @@ Unieważnienie linków uczestnika: `python manage.py participant-links-revoke <s
 ## Kolejność wdrożenia wersji po audycie
 
 1. **Konfiguracja w `.env`:** `SECRET_KEY`, `TRUSTED_HOSTS` (publiczne nazwy oraz `127.0.0.1`; bez tego aplikacja nie wystartuje), `MAIL_ENCRYPTION_KEYS` (niezależny od `SECRET_KEY`, kopia w menedżerze haseł), `METRICS_TOKEN`, `SMTP_ALLOWED_HOSTS` przy wewnętrznym serwerze poczty z panelu, `SMTP_CA_FILE` przy prywatnym CA (plik zamontowany w `app` i `office-agreements`), `APP_UID`/`APP_GID`, `APP_BIND_ADDRESS=127.0.0.1` za proxy na tym samym serwerze i wtedy `TRUSTED_PROXY_HOPS`. Opis: `.env.example`.
-2. **Próba:** odtwórz bieżącą kopię bazy w osobnej bazie i wykonaj na niej `alembic upgrade 20261224_0059`.
+2. **Próba:** odtwórz bieżącą kopię bazy w osobnej bazie i wykonaj na niej `alembic upgrade 20261228_0060`.
 3. **Zatrzymaj** `app` i `office-agreements`. Zapisz etykietę obecnego obrazu (`docker image tag <obraz> <nazwa>:przed-audytem`).
 4. **Kopia** bazy, plików Nextcloud z tego samego momentu i `.env`; sprawdź sumy i odtworzenie.
 5. **Obraz i uprawnienia:** `docker compose build`, potem jednorazowy `chown` wolumenu (sekcja „Kontenery bez roota”).
-6. **Migracja i start:** `docker compose up -d` (serwis `migrate` wykona `alembic upgrade head`, czyli 0059).
+6. **Migracja i start:** `docker compose up -d` (serwis `migrate` wykona `alembic upgrade head`, czyli 0060).
 7. **Kontrola:** `/live` i `/ready` = 200, `docker compose exec app python manage.py db-check`, `id` różny od 0, `healthy`; logowanie, otwarcie formularza i linku uczestnika, test poczty, PDF, `/metrics` tylko z tokenem.
 8. **Po starcie:** `mail-passwords-reencrypt --dry-run`, potem bez tej opcji. Stare obrazy sprawdź według SEC-040. Osobno, po decyzji: 0058.
 
 ### Wycofanie
 
-Stary obraz nie zna rewizji 0056–0059, więc jego serwis `migrate` zatrzyma się na `Can't locate revision`. Są dwie drogi:
+Stary obraz nie zna rewizji 0056–0060, więc jego serwis `migrate` zatrzyma się na `Can't locate revision`. Są dwie drogi:
 
 - **Odtworzenie kopii z kroku 4 i stary obraz.** Najpewniejsze zaraz po wdrożeniu; przepadają zgłoszenia przyjęte po kopii.
 - **Downgrade nowym obrazem:** `docker compose run --rm migrate alembic downgrade 20261222_0055`, potem stary obraz. Zgłoszenia zostają, ale:

@@ -31,7 +31,7 @@
 
 <div class="card">
     <div class="card-header">
-        <h2>Twoje zgłoszenie</h2>
+        <{{ 'h1' if site_appearance != 'classic' else 'h2' }}>Twoje zgłoszenie</{{ 'h1' if site_appearance != 'classic' else 'h2' }}>
         <p>Tutaj sprawdzisz aktualny status zgłoszenia i dostępne czynności.</p>
     </div>
     <div class="participant-status-row">

@@ -26,6 +26,14 @@
       >
         Strona główna
       </a>
+      {% if site_appearance != 'classic' %}
+      <a
+        href="{{ url_for('public_forms.forms_list') }}"
+        class="{% if request.endpoint in ('public_forms.forms_list', 'public_forms.form_page') %}is-active{% endif %}"
+      >
+        Formularze
+      </a>
+      {% endif %}
 
       <a
         href="{{ url_for('public_forms.public_status_page') }}"

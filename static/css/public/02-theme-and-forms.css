@@ -73,8 +73,12 @@
     color: var(--color-header-text);
 }
 
-.public-ui :is(.btn-secondary:hover, .back-link a) {
+.public-ui .btn-secondary:hover {
     color: var(--color-primary-contrast);
+}
+
+.public-ui .back-link a {
+    color: var(--color-link);
 }
 
 .card {

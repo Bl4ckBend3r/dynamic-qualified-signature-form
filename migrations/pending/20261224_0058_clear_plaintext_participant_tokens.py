@@ -15,7 +15,7 @@ Downgrade does nothing: digests cannot be turned back into tokens, and none are 
 Going below 20261222_0056 afterwards would leave no way to open links already sent.
 
 Revision ID: 20261224_0058
-Revises: 20261224_0059
+Revises: 20261228_0060
 """
 
 from datetime import datetime, timedelta, timezone
@@ -28,7 +28,7 @@ import sqlalchemy as sa
 
 
 revision = "20261224_0058"
-down_revision = "20261224_0059"
+down_revision = "20261228_0060"
 branch_labels = None
 depends_on = None
 

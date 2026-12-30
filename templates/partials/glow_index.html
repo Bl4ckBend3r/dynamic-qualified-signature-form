@@ -1,0 +1,44 @@
+{% set shown = forms if show_all else forms[:5] %}
+<div class="glow-top">
+    {% if show_all %}
+    <h1>Formularze</h1>
+    <p>Wybierz sprawę, którą chcesz załatwić.</p>
+    {% else %}
+    <h1>{{ site_look.home_title or 'Jedno miejsce na Twoje wnioski' }}</h1>
+    <p>{{ site_look.home_text or 'Wybierz formularz, wypełnij go i sprawdzaj, co dzieje się dalej.' }}</p>
+    {% endif %}
+</div>
+<ul class="glow-cards">
+    {% for item in shown %}
+    <li>
+        <a class="glow accent-{{ item.id|default(loop.index0, true) % 6 }}" href="{{ url_for('public_forms.form_page', slug=item.slug) }}">
+            {% if item.logo_url %}<img src="{{ item.logo_url }}" alt="">{% endif %}
+            {% if item.label_text %}<span class="project-label" style="color: {{ item.label_color or '#b38d45' }}; background: {{ item.label_background or '#f7f3ec' }};">{{ item.label_text }}</span>{% endif %}
+            <h2>{{ item.title }}</h2>
+            {% if item.description %}<p>{{ item.description|striptags|truncate(120) }}</p>{% endif %}
+        </a>
+    </li>
+    {% else %}
+    <li>
+        <div class="glow accent-2">
+            <h2>Obecnie nie prowadzimy naborów</h2>
+            <p>Nowe formularze pojawią się w tym miejscu.</p>
+        </div>
+    </li>
+    {% endfor %}
+    {% if not show_all %}
+    <li>
+        <form class="glow-status" action="{{ url_for('public_forms.public_status_page') }}">
+            <h2>Masz już numer?</h2>
+            <div>
+                <label for="glow-submission-id">Numer zgłoszenia</label>
+                <div class="colorful-row">
+                    <input id="glow-submission-id" name="submission_id" required autocomplete="off" autocapitalize="none" spellcheck="false">
+                    <button type="submit" class="btn-primary">Sprawdź status</button>
+                </div>
+            </div>
+        </form>
+    </li>
+    {% endif %}
+</ul>
+{% if forms|length > shown|length %}<p class="glow-all"><a href="{{ url_for('public_forms.forms_list') }}">Wszystkie formularze</a></p>{% endif %}

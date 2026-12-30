@@ -1,0 +1,43 @@
+{% set arrow %}<span class="capsule__dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span>{% endset %}
+{% set shown = forms if show_all else forms[:5] %}
+<div class="capsules-top">
+    {% if show_all %}
+    <h1>Formularze</h1>
+    <p>Wybierz sprawę, którą chcesz załatwić.</p>
+    {% else %}
+    <h1>{% for word in (site_look.home_title or 'Załatw sprawę i miej spokój').split() %}{{ word }} {% if site_look.drawings == 'show' and loop.index in (1, 2, 4) and not loop.last %}<i class="capsules-shape-{{ loop.index }}" aria-hidden="true"></i> {% endif %}{% endfor %}</h1>
+    <p>{{ site_look.home_text or 'Wybierz formularz, wypełnij go i sprawdzaj, co dzieje się dalej.' }}</p>
+    {% endif %}
+</div>
+{% if forms %}
+<ul class="capsules">
+    {% for item in shown %}
+    <li>
+        <a class="capsule accent-{{ item.id|default(loop.index0, true) % 6 }}" href="{{ url_for('public_forms.form_page', slug=item.slug) }}">
+            <div class="capsule__body">
+                {% if item.logo_url %}<img src="{{ item.logo_url }}" alt="">{% endif %}
+                <div>
+                    {% if item.label_text %}<span class="project-label" style="color: {{ item.label_color or '#b38d45' }}; background: {{ item.label_background or '#f7f3ec' }};">{{ item.label_text }}</span>{% endif %}
+                    <h2>{{ item.title }}</h2>
+                    {% if item.description %}<p>{{ item.description|striptags|truncate(120) }}</p>{% endif %}
+                </div>
+            </div>
+            {{ arrow }}
+        </a>
+    </li>
+    {% endfor %}
+</ul>
+{% else %}
+<div class="colorful-box colorful-empty">
+    <h2>Obecnie nie prowadzimy naborów</h2>
+    <p>Nowe formularze pojawią się w tym miejscu.</p>
+</div>
+{% endif %}
+{% if forms|length > shown|length %}<p class="capsules-all"><a href="{{ url_for('public_forms.forms_list') }}">Wszystkie formularze</a></p>{% endif %}
+{% if not show_all %}
+<form class="capsules-status" action="{{ url_for('public_forms.public_status_page') }}">
+    <h2>Masz już numer?</h2>
+    <input name="submission_id" aria-label="Numer zgłoszenia" placeholder="Numer zgłoszenia" required autocomplete="off" autocapitalize="none" spellcheck="false">
+    <button type="submit" class="btn-primary">Sprawdź status</button>
+</form>
+{% endif %}

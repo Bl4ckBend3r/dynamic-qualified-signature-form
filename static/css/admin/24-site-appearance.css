@@ -1,0 +1,78 @@
+/* Wygląd strony: ustawienia obok podglądu na żywo. */
+.look-editor { display: grid; grid-template-columns: minmax(0, 460px) minmax(0, 1fr); gap: var(--admin-space-5); align-items: start; }
+.look-settings { display: grid; gap: var(--admin-space-4); }
+.look-section { display: grid; gap: var(--admin-space-4); padding: var(--admin-space-5); border: 1px solid var(--admin-border); border-radius: 12px; background: var(--admin-surface); }
+.look-section h2 { margin: 0; font-size: 1.2rem; }
+.look-group { display: grid; gap: var(--admin-space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+.look-group legend, .look-label { margin: 0 0 var(--admin-space-2); padding: 0; font-weight: 700; }
+.look-help { margin: 0; color: var(--admin-muted); font-size: .9375rem; line-height: 1.5; }
+
+/* Pokazuj tylko to, co działa w wybranym stylu. */
+.look-editor:not(:has([name="appearance"][value="bold"]:checked)) .look-for-bold,
+.look-editor:not(:has([name="appearance"]:is([value="colorful"], [value="folders"], [value="capsules"], [value="glow"]):checked)) .look-for-colorful,
+.look-editor:not(:has([name="appearance"][value="line"]:checked)) .look-for-line,
+.look-editor:has([name="appearance"][value="classic"]:checked) .look-for-modern { display: none; }
+
+.look-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--admin-space-3); }
+.look-card { position: relative; display: grid; align-content: start; gap: 4px; padding: 8px 8px 12px; border: 2px solid var(--admin-border); border-radius: 12px; cursor: pointer; }
+.look-card svg { display: block; width: 100%; height: auto; margin-bottom: 6px; border: 1px solid var(--admin-border); border-radius: 7px; }
+.look-card small { color: var(--admin-muted); font-size: .875rem; line-height: 1.35; }
+.look-card input, .look-chip input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+
+.look-chips, .look-presets { display: flex; flex-wrap: wrap; gap: var(--admin-space-2); }
+.look-chip, .look-preset { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border: 2px solid var(--admin-border); border-radius: 10px; background: var(--admin-surface); color: var(--color-text); font: inherit; font-weight: 600; cursor: pointer; }
+:is(.look-card, .look-chip, .look-preset):hover { border-color: var(--color-border-strong); }
+:is(.look-card, .look-chip):has(input:checked), :is(.look-chip, .look-preset)[aria-pressed="true"] { border-color: var(--color-text); background: var(--admin-surface-soft); box-shadow: inset 0 0 0 1px var(--color-text); }
+:is(.look-card, .look-chip):has(input:focus-visible), :is(.look-chip, .look-preset):focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
+.look-preset span, .look-swatches { display: inline-flex; }
+.look-preset i, .look-swatches i { width: 20px; height: 20px; border: 1px solid rgba(0, 0, 0, .25); border-radius: 50%; }
+.look-preset i + i, .look-swatches i + i { margin-left: -7px; }
+.look-swatches--vivid i { background: #ffd64d; }
+.look-swatches--vivid i:nth-child(2) { background: #8fbcff; }
+.look-swatches--vivid i:nth-child(3) { background: #ffabc9; }
+.look-editor:has([name="appearance"][value="folders"]:checked) .look-swatches--vivid i { background: #d8ccff; }
+.look-editor:has([name="appearance"][value="folders"]:checked) .look-swatches--vivid i:nth-child(2) { background: #ffcfb0; }
+.look-editor:has([name="appearance"][value="folders"]:checked) .look-swatches--vivid i:nth-child(3) { background: #d9f07f; }
+.look-editor:has([name="appearance"][value="glow"]:checked) .look-swatches--vivid i { background: #ff7a45; }
+.look-editor:has([name="appearance"][value="glow"]:checked) .look-swatches--vivid i:nth-child(2) { background: #5b8cff; }
+.look-editor:has([name="appearance"][value="glow"]:checked) .look-swatches--vivid i:nth-child(3) { background: #a8e85c; }
+.look-swatches--pastel i { background: #ffedb3; }
+.look-swatches--pastel i:nth-child(2) { background: #cfe2ff; }
+.look-swatches--pastel i:nth-child(3) { background: #ffd9e6; }
+.look-swatches--cool i { background: #9fd8ff; }
+.look-swatches--cool i:nth-child(2) { background: #b9c4ff; }
+.look-swatches--cool i:nth-child(3) { background: #8fe3d6; }
+.look-swatches--warm i { background: #ffd64d; }
+.look-swatches--warm i:nth-child(2) { background: #ffb571; }
+.look-swatches--warm i:nth-child(3) { background: #ffa28f; }
+
+.look-card g { fill: none; stroke-width: 3; }
+.look-colors { display: grid; grid-template-columns: 1fr 1fr; gap: var(--admin-space-4); }
+.look-colors label, .look-field { display: grid; gap: var(--admin-space-2); font-weight: 700; }
+.look-colors input { width: 100%; height: 48px; padding: 4px; border: 1px solid var(--color-border-strong); border-radius: 10px; cursor: pointer; }
+.look-field :is(input, textarea) { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--color-border-strong); border-radius: 10px; font: inherit; font-weight: 400; }
+.look-field textarea { resize: vertical; }
+
+.look-side { position: sticky; top: var(--admin-space-4); display: grid; gap: var(--admin-space-3); min-width: 0; }
+.look-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--admin-space-2) var(--admin-space-5); }
+.look-toolbar label { display: flex; align-items: center; gap: var(--admin-space-2); font-weight: 700; }
+.look-toolbar select { min-height: 44px; padding: 0 12px; border: 1px solid var(--color-border-strong); border-radius: 10px; font: inherit; }
+.look-frame { position: relative; height: min(720px, calc(100vh - 180px)); min-height: 380px; overflow: hidden; border: 1px solid var(--color-border-strong); border-radius: 12px; background: var(--admin-surface-soft); }
+.look-frame iframe { position: absolute; top: 0; border: 0; transform-origin: 0 0; }
+.look-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--admin-space-3); }
+.look-actions p { margin: 0 auto 0 0; color: var(--admin-muted); }
+.look-actions button { margin: 0; }
+.look-actions :disabled { opacity: .5; cursor: default; }
+.look-editor [hidden] { display: none; }
+
+@media (max-width: 1100px) {
+  .look-editor { grid-template-columns: minmax(0, 1fr); }
+  .look-side { position: static; }
+}
+@media (max-width: 480px) {
+  .look-section { padding: var(--admin-space-4); }
+  .look-cards { grid-template-columns: minmax(0, 1fr); }
+  .look-card { grid-template-columns: 96px 1fr; column-gap: 12px; align-items: center; padding: 8px; }
+  .look-card svg { grid-row: span 2; margin: 0; }
+  .look-frame { height: 70vh; }
+}

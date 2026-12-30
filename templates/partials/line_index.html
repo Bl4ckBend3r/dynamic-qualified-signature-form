@@ -1,0 +1,45 @@
+{% set shown = forms if show_all else forms[:5] %}
+{% set envelope = not show_all and site_look.drawings == 'show' %}
+{% if show_all %}
+<div class="line-top"><h1>Formularze</h1><p>Wybierz sprawę, którą chcesz załatwić.</p></div>
+{% else %}
+<div class="line-top{% if envelope and forms %} line-top--drawn{% endif %}">
+    <h1>{{ site_look.home_title or 'Od pomysłu do decyzji jedną linią' }}</h1>
+    <p>{{ site_look.home_text or 'Wybierz sprawę i idź po kolei. W każdej chwili sprawdzisz, gdzie jesteś.' }}</p>
+    {% if envelope and forms %}
+    {% set drawn = 'M1180 60C1090 20 1010 20 960 70L960 230L690 230L690 70L960 70L825 165L690 70C640 40 600 110 640 190C680 280 800 300 850 350C890 395 820 440 790 395C765 350 850 320 930 345C1040 375 980 400 840 396C' %}
+    <svg viewBox="0 0 1160 460" aria-hidden="true" focusable="false"><path class="line-wide" pathLength="1" d="{{ drawn }}740 393 740 460 580 460"/><path class="line-narrow" pathLength="1" d="{{ drawn }}640 390 290 330 290 460"/></svg>
+    {% endif %}
+</div>
+{% endif %}
+{% if forms %}
+<ul class="line-stops{% if show_all %} line-stops--last{% endif %}">
+    {% for item in shown %}
+    <li>
+        <svg viewBox="0 0 1200 200" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path vector-effect="non-scaling-stroke" d="{% if loop.first and not envelope %}M300 100{% else %}M600 0C330 0 300 0 300 100{% endif %}{% if not loop.last %}C300 200 330 200 600 200{% elif not show_all %}C300 200 330 200 545 200{% endif %}"/></svg>
+        <a href="{{ url_for('public_forms.form_page', slug=item.slug) }}">
+            {% if item.logo_url %}<img src="{{ item.logo_url }}" alt="">{% endif %}
+            {% if item.label_text %}<span class="project-label" style="color: {{ item.label_color or '#b38d45' }}; background: {{ item.label_background or '#f7f3ec' }};">{{ item.label_text }}</span>{% endif %}
+            <h2>{{ item.title }}</h2>
+            {% if item.description %}<p>{{ item.description|striptags|truncate(120) }}</p>{% endif %}
+        </a>
+    </li>
+    {% endfor %}
+</ul>
+{% else %}
+<div class="colorful-box colorful-empty">
+    <h2>Obecnie nie prowadzimy naborów</h2>
+    <p>Nowe formularze pojawią się w tym miejscu.</p>
+</div>
+{% endif %}
+{% if not show_all %}
+<form class="colorful-box line-end{% if forms %} line-end--{{ 'left' if shown|length % 2 else 'right' }}{% endif %}" action="{{ url_for('public_forms.public_status_page') }}">
+    <h2>Masz już numer?</h2>
+    <label for="line-submission-id">Numer zgłoszenia</label>
+    <div class="colorful-row">
+        <input id="line-submission-id" name="submission_id" required autocomplete="off" autocapitalize="none" spellcheck="false">
+        <button type="submit" class="btn-primary">Sprawdź status</button>
+    </div>
+</form>
+{% if forms|length > shown|length %}<p class="line-all"><a href="{{ url_for('public_forms.forms_list') }}">Wszystkie formularze</a></p>{% endif %}
+{% endif %}

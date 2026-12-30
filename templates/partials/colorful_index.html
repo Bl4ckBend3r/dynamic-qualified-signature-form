@@ -1,0 +1,68 @@
+{% from "partials/colorful_drawings.html" import drawing, icon, paper_plane %}
+{% set bold = site_appearance == 'bold' %}
+{% set drawings = site_look.drawings == 'show' %}
+{% set shown = forms if show_all else forms[:3] %}
+{% if show_all %}
+<div class="colorful-top accent-5">
+    <div><h1>Formularze</h1><p>Wybierz sprawę, którą chcesz załatwić.</p></div>
+    {% if drawings and not bold %}{{ drawing(5) }}{% endif %}
+</div>
+{% else %}
+<div class="colorful-top colorful-top--home accent-0">
+    <div>
+        <h1>{{ site_look.home_title or ('Wyślij wniosek bez wychodzenia z domu' if bold else 'Złóż wniosek online') }}</h1>
+        <p>{{ site_look.home_text or 'Wybierz formularz, wypełnij go i sprawdzaj, co dzieje się dalej.' }}</p>
+        <div class="colorful-actions">
+            {% if forms %}<a class="btn-primary" href="{{ url_for('public_forms.forms_list') }}">Wybierz formularz</a>{% endif %}
+            <a class="btn-outline" href="{{ url_for('public_forms.public_status_page') }}">Sprawdź status</a>
+        </div>
+    </div>
+    {% if not drawings %}{% elif bold %}{{ paper_plane() }}{% else %}<svg viewBox="0 0 420 345" fill="none" stroke="#17181a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="318" cy="96" r="72" fill="#ff7eae" stroke="none"/><rect x="18" y="214" width="120" height="120" rx="28" fill="#1f5eff" stroke="none"/><g transform="rotate(-5 200 180)"><rect x="92" y="30" width="212" height="280" rx="16" fill="#fff"/><path d="M122 70h96" stroke-width="8"/><rect x="122" y="104" width="30" height="30" rx="8" fill="#86dfaa"/><path d="M129 119l6 7 11-13M170 119h102"/><rect x="122" y="152" width="30" height="30" rx="8" fill="#86dfaa"/><path d="M129 167l6 7 11-13M170 167h76"/><rect x="122" y="200" width="30" height="30" rx="8"/><path d="M170 215h90"/><path d="M122 274c10-22 20-22 18-6s10 8 16-4 10 6 18 2" stroke="#1f5eff"/></g><g transform="rotate(38 320 230)"><rect x="300" y="126" width="38" height="150" fill="#ff9d3f"/><path d="M300 126v-14a10 10 0 0 1 10-10h18a10 10 0 0 1 10 10v14z" fill="#ffabc9"/><path d="M300 276h38l-19 40z" fill="#fff"/><path d="M312 302h14l-7 14z" fill="#17181a"/><path d="M319 128v146"/></g></svg>{% endif %}
+</div>
+{% endif %}
+
+{% if forms %}
+{% if not show_all %}
+<div class="colorful-heading">
+    <h2>Teraz otwarte</h2>
+    <a href="{{ url_for('public_forms.forms_list') }}">Wszystkie formularze</a>
+</div>
+{% endif %}
+<ul class="colorful-forms">
+    {% for item in shown %}
+    {% set number = item.id|default(loop.index0, true) %}
+    <li>
+        <a class="accent-{{ number % 6 }}" href="{{ url_for('public_forms.form_page', slug=item.slug) }}">
+            {% if item.logo_url %}<img src="{{ item.logo_url }}" alt="">{% elif drawings %}{{ icon(number) if bold else drawing(number) }}{% endif %}
+            {% if item.label_text %}<span class="project-label" style="color: {{ item.label_color or '#b38d45' }}; background: {{ item.label_background or '#f7f3ec' }};">{{ item.label_text }}</span>{% endif %}
+            <{{ 'h2' if show_all else 'h3' }}>{{ item.title }}</{{ 'h2' if show_all else 'h3' }}>
+            {% if item.description %}<p>{{ item.description|striptags|truncate(120) }}</p>{% endif %}
+        </a>
+    </li>
+    {% endfor %}
+</ul>
+{% else %}
+<div class="colorful-box colorful-empty">
+    <h2>Obecnie nie prowadzimy naborów</h2>
+    <p>Nowe formularze pojawią się w tym miejscu.</p>
+</div>
+{% endif %}
+
+{% if not show_all %}
+<div class="colorful-pair">
+    <form class="colorful-box" action="{{ url_for('public_forms.public_status_page') }}">
+        <h2>Masz już numer?</h2>
+        <p>Zobacz, na jakim etapie jest Twoje zgłoszenie.</p>
+        <label for="colorful-submission-id">Numer zgłoszenia</label>
+        <div class="colorful-row">
+            <input id="colorful-submission-id" name="submission_id" required autocomplete="off" autocapitalize="none" spellcheck="false">
+            <button type="submit" class="btn-primary">Sprawdź status</button>
+        </div>
+    </form>
+    <div class="colorful-box">
+        <h2>Potrzebujesz pomocy?</h2>
+        <p>Zadzwoń albo napisz do nas.</p>
+        <a class="btn-primary" href="{{ url_for('public_forms.contact_page') }}">Skontaktuj się</a>
+    </div>
+</div>
+{% endif %}

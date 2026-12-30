@@ -5,7 +5,7 @@ from pathlib import Path
 from flask import abort, current_app, flash, g, redirect, render_template, request, send_file, url_for
 from sqlalchemy import select
 
-from models import ContactPage, ServiceDocument, SiteFooter
+from models import ContactPage, Form, ServiceDocument, SiteFooter, User
 from services.footer_logo_service import (
     FOOTER_LAYOUTS,
     FOOTER_SOCIAL_ICON_STYLES,
@@ -14,7 +14,17 @@ from services.footer_logo_service import (
     normalize_social_links,
 )
 from services.instruction_html_service import sanitize_instruction_html
+from services.site_appearance_service import (
+    BOLD_PRESETS,
+    LINE_PRESETS,
+    CHOICES,
+    DEFAULT_LOOK,
+    TEXT_LIMITS,
+    get_look,
+    save_look,
+)
 from services.contact_page_service import default_contact_page, ensure_contact_defaults, phones_from_form
+from services.permission_service import PermissionService
 from services.site_document_service import (
     FORM_IMPORT_INSTRUCTION_TITLE,
     FORM_IMPORT_INSTRUCTION_TYPE,
@@ -34,6 +44,59 @@ from . import (
     permission_required,
     parse_optional_int,
 )
+from .auth import load_current_user
+
+
+@bp.before_app_request
+def load_look_preview():
+    """Site managers see a public page with unsaved settings taken from its address; nobody else does."""
+    g.look_preview = None
+    if request.method == "GET" and request.blueprint == "public_forms" and "podglad_wygladu" in request.args:
+        load_current_user()
+        with db_session_factory()() as db:
+            user = db.get(User, g.admin_user.id) if g.admin_user else None
+            if PermissionService().has_permission(db, user, "can_manage_site"):
+                g.look_preview = request.args
+
+
+@bp.route("/site/appearance", methods=["GET", "POST"])
+@login_required
+@permission_required("can_manage_site")
+def site_appearance_edit():
+    with db_session_factory()() as db:
+        if request.method == "POST":
+            try:
+                save_look(db, request.form)
+            except ValueError as exc:
+                flash(str(exc), "error")
+                return _render_site_appearance(db), 400
+            db.commit()
+            flash("Wygląd strony został zapisany.", "success")
+            return redirect(url_for("admin.site_appearance_edit"))
+        return _render_site_appearance(db)
+
+
+def _render_site_appearance(db):
+    form = db.scalars(
+        select(Form)
+        .where(Form.is_active.is_(True), Form.is_public.is_(True), Form.is_listed.is_(True))
+        .order_by(Form.sort_order, Form.name)
+    ).first()
+    pages = {"Strona główna": url_for("public_forms.index")}
+    if form:
+        pages["Formularz"] = url_for("public_forms.form_page", slug=form.slug)
+    pages["Sprawdź status"] = url_for("public_forms.public_status_page")
+    pages["Kontakt"] = url_for("public_forms.contact_page")
+    return render_template(
+        "admin/site/appearance.html",
+        look=get_look(db),
+        defaults=DEFAULT_LOOK,
+        choices=CHOICES,
+        presets=BOLD_PRESETS,
+        line_presets=LINE_PRESETS,
+        limits=TEXT_LIMITS,
+        pages=pages,
+    )
 
 
 @bp.route("/site/footer", methods=["GET", "POST"])

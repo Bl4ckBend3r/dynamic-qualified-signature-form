@@ -1,0 +1,18 @@
+{# Decorative drawings of the colorful look; forms take one by their id. #}
+{% set _drawings = [
+  '<path d="M14 24a8 8 0 0 1 8-8h20l10 12h46a8 8 0 0 1 8 8v46a8 8 0 0 1-8 8H22a8 8 0 0 1-8-8z" fill="#ff7eae"/><rect x="26" y="38" width="68" height="40" rx="5" fill="#fff"/><path d="M38 52h44M38 64h26"/>',
+  '<rect x="16" y="10" width="86" height="62" rx="8" fill="#fff"/><path d="M4 74h110c0 9-4 14-11 14H15C8 88 4 83 4 74z" fill="#17181a"/><path d="M34 28h50M34 42h50M34 56h28"/><rect x="72" y="50" width="14" height="12" rx="3" fill="#ff7eae"/>',
+  '<rect x="10" y="20" width="100" height="66" rx="9" fill="#fff"/><path d="M12 28l48 34 48-34"/><circle cx="100" cy="22" r="13" fill="#1f5eff"/><path d="M94 22l5 5 8-9" stroke="#fff"/>',
+  '<rect x="24" y="14" width="72" height="80" rx="9" fill="#fff"/><rect x="42" y="6" width="36" height="17" rx="6" fill="#ffd64d"/><path d="M38 44l6 6 10-12M64 45h20M38 68l6 6 10-12M64 69h20" />',
+  '<rect x="14" y="16" width="92" height="76" rx="10" fill="#fff"/><path d="M14 40h92V26a10 10 0 0 0-10-10H24a10 10 0 0 0-10 10z" fill="#1f5eff"/><path d="M36 8v14M84 8v14M34 58h12M54 58h12M34 76h12M54 76h12"/><rect x="74" y="50" width="18" height="18" rx="5" fill="#ff7eae"/>',
+  '<rect x="10" y="6" width="66" height="86" rx="8" fill="#fff"/><path d="M24 26h38M24 40h24"/><circle cx="76" cy="58" r="22" fill="#86dfaa"/><path d="M92 74l20 20" stroke-width="7"/><path d="M66 58l7 7 13-14"/>'
+] %}
+{% macro drawing(number) %}<svg class="colorful-drawing" viewBox="0 0 120 100" fill="none" stroke="#17181a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">{{ _drawings[number % 6]|safe }}</svg>{% endmacro %}
+{# The bold look takes its colours from the administrator, so its drawings follow the text colour. #}
+{% set _icons = [
+  '<path d="M3 9l9-5 9 5-9 5z"/><path d="M7 11.5V16c3 2.5 7 2.5 10 0v-4.500M21 9v6"/>',
+  '<path d="M6 3h9l4 4v14H6zM15 3v4h4M9.500 12h6M9.500 16h4"/>',
+  '<circle cx="9" cy="8" r="3.500"/><path d="M3 20c0-4 2.500-6 6-6s6 2 6 6M16 5a3.500 3.500 0 010 6.500M18 14.500c2 .8 3 2.700 3 5.500"/>'
+] %}
+{% macro icon(number) %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">{{ _icons[number % 3]|safe }}</svg>{% endmacro %}
+{% macro paper_plane() %}<svg class="bold-plane" viewBox="0 0 500 380" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 350c90 10 190-20 200-90 6-46-60-54-64-8-5 56 90 40 134-30" stroke="currentColor" stroke-width="4" stroke-dasharray="2 14"/><path d="M480 20L210 130l88 44z" fill="#fff"/><path d="M480 20L298 174l12 96z" fill="#d9d9dc"/><path d="M480 20L342 196l84 50z" fill="#fff"/><path d="M310 270l32-74-44-22z" fill="#17181a"/></svg>{% endmacro %}

@@ -1872,6 +1872,15 @@ class SiteFooter(Base):
     logo: Mapped[Logo | None] = relationship(back_populates="site_footers")
 
 
+class SiteSetting(Base):
+    """Single settings of the public site, one row per key."""
+
+    __tablename__ = "site_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
 class EmailLog(Base):
     __tablename__ = "email_logs"
 

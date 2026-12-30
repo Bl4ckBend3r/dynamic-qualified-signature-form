@@ -110,7 +110,7 @@ def purge_participant_tokens(database_url: str | None = None, *, retention_days:
     return 0
 
 
-PLAINTEXT_TOKENS_BASE = "20261224_0059"
+PLAINTEXT_TOKENS_BASE = "20261228_0060"
 PLAINTEXT_TOKENS_CLEARED = "20261224_0058"
 
 

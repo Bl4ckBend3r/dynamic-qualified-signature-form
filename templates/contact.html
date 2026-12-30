@@ -1,9 +1,10 @@
 {% extends "base.html" %}
 {% block title %}{{ page.title if page else "Kontakt" }}{% endblock %}
+{% block accent %}4{% endblock %}
 {% block content %}
 <div class="card">
     <div class="card-header">
-        <h2>{{ page.title if page else "Kontakt" }}</h2>
+        <{{ 'h1' if site_appearance != 'classic' else 'h2' }}>{{ page.title if page else "Kontakt" }}</{{ 'h1' if site_appearance != 'classic' else 'h2' }}>
     </div>
     {% if page %}
         {% if page.content_html %}

@@ -22,6 +22,7 @@ from services.form_draft_service import FormDraftError
 from services.compliance_service import ComplianceError
 from services.process_service import ProcessStatus
 from services.contact_page_service import ensure_contact_defaults, normalized_phones
+from services.site_appearance_service import current_look
 from services.site_document_service import SERVICE_DOCUMENT_TYPES
 from services.nextcloud_storage import NextcloudStorageError
 from services.form_config_service import parse_form_logo_width
@@ -231,16 +232,28 @@ def _already_confirmed_response(slug: str, existing: dict):
 
 @bp.get("/")
 def index():
+    return _render_forms_index(show_all=False)
+
+
+@bp.get("/formularze")
+def forms_list():
+    """Full list, a separate page in every look but the classic one, whose start page already shows it."""
+    if current_look()["appearance"] == "classic":
+        return redirect(url_for("public_forms.index"))
+    return _render_forms_index(show_all=True)
+
+
+def _render_forms_index(*, show_all: bool):
     services = get_services()
     if current_app.config.get("DATABASE_URL"):
         forms = list_public_db_forms()
-        return render_template("index.html", forms=forms)
+        return render_template("index.html", forms=forms, show_all=show_all)
 
     try:
         services.storage.ensure_base_structure()
         services.storage.ensure_outputs_for_all_forms()
         forms = services.form_config_service.list_forms(services.storage)
-        return render_template("index.html", forms=forms)
+        return render_template("index.html", forms=forms, show_all=show_all)
     except NextcloudStorageError as exc:
         logger.exception("Błąd Nextcloud: %s", exc)
         return "Usługa jest chwilowo niedostępna. Spróbuj ponownie później.", 500
@@ -1585,6 +1598,7 @@ def form_to_public_meta(form: Form, *, definition: dict | None = None, logo: Log
     definition = definition or {}
     logo_alignment = normalize_logo_alignment(str(definition.get("logo_alignment") or form.logo_alignment))
     return {
+        "id": form.id,
         "slug": form.slug,
         "title": definition.get("title") or form.title or form.name,
         "description": definition.get("description", form.description),

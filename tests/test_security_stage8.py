@@ -96,7 +96,7 @@ def test_clearing_migration_is_not_picked_up_by_upgrade_head():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
-    assert ScriptDirectory.from_config(Config("alembic.ini")).get_heads() == ["20261224_0059"]
+    assert ScriptDirectory.from_config(Config("alembic.ini")).get_heads() == ["20261228_0060"]
 
 
 @pytest.mark.parametrize("created_at, accepted", [
@@ -184,7 +184,7 @@ def test_panel_policy_is_as_narrow_as_the_page_allows(admin_app, admin_client): 
 def test_previews_ask_for_their_own_styles():
     for path in Path("templates/admin").rglob("*.html"):
         text = path.read_text(encoding="utf-8")
-        if path.name != "_form_canvas.html":  # the form preview only links style sheets
+        if path.name not in {"_form_canvas.html", "appearance.html"}:  # these previews only link style sheets
             assert text.count("<iframe") == text.count("{{ csp_allow_previews() }}<iframe"), path
 
 
@@ -507,7 +507,7 @@ def test_token_checks_around_the_clearing_migration(tmp_path, capsys):
         db.add_all([FormSubmission(submission_id=name, form_slug="f", access_token=token)
                     for name, token in (("a", "jawny-a"), ("b", ""), ("c", "wspolny"), ("d", "wspolny"))])
         db.execute(sa.text("CREATE TABLE alembic_version (version_num VARCHAR(32))"))
-        db.execute(sa.text("INSERT INTO alembic_version VALUES ('20261224_0059')"))
+        db.execute(sa.text("INSERT INTO alembic_version VALUES ('20261228_0060')"))
         db.commit()
     assert manage.check_participant_tokens(url) == 1  # shared token is reported
     assert "bez skrótu (uzupełni je migracja): 2" in capsys.readouterr().out

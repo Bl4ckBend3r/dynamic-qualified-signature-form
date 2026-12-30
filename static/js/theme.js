@@ -5,11 +5,13 @@
     const THEMES = new Set(["light", "dark"]);
     const root = document.documentElement;
 
-    const preferredTheme = () => (
+    /* Motyw dla osób, które same go nie wybrały, ustawia administrator w „Wygląd strony”. */
+    const preferredTheme = () => THEMES.has(root.dataset.defaultTheme) ? root.dataset.defaultTheme : (
         window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light"
     );
 
     const storedTheme = () => {
+        if (THEMES.has(root.dataset.previewTheme)) return root.dataset.previewTheme;
         try {
             const value = window.localStorage.getItem(STORAGE_KEY);
             return THEMES.has(value) ? value : null;

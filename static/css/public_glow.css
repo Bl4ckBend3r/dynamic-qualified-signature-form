@@ -1,0 +1,84 @@
+/* Wygląd „Poświata”: poprawki do public_colorful.css. */
+@font-face { font-family: Geist; font-weight: 400 700; font-display: swap; src: url("../fonts/geist/geist-latin-ext.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4; }
+@font-face { font-family: Geist; font-weight: 400 700; font-display: swap; src: url("../fonts/geist/geist-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
+html.public-glow { --ink: #101312; --button-bg: #101312; --button-hover: #565c5a; --color-focus: #101312; }
+html.public-glow[data-theme="light"] { --color-text: #101312; --color-text-muted: #565c5a; --color-heading: #101312; --color-primary: #101312; --color-link: #101312; --color-link-hover: #101312; --color-header-text: #101312; --color-header-muted: #101312; --color-header-accent: #101312; --color-focus: #101312; --color-surface-muted: #f3f4f4; --color-surface-soft: #f3f4f4; --color-bg-subtle: #f3f4f4; --color-surface-hover: #e4e7e6; --field-border: #858b89; }
+html.public-glow[data-theme="dark"] { --color-bg: #0c0e0e; --color-surface: #0c0e0e; --color-input-bg: #0c0e0e; --color-header-bg: #0c0e0e; --color-text: #f4f6f5; --color-text-muted: #aab2af; --color-focus: #f4f6f5; --color-surface-muted: #1b1f1e; --color-surface-soft: #1b1f1e; --color-surface-raised: #1b1f1e; --color-bg-subtle: #1b1f1e; --color-surface-hover: #343a38; --color-border: #343a38; --button-bg: #f4f6f5; --button-text: #101312; --button-hover: #fff; --field-border: #7d8583; }
+html.public-glow { --box-radius: calc(14px * var(--round)); --box-padding: 11px 20px 9px; --glow-corner: calc(22px * var(--round)); }
+html.public-glow[data-corners="round"] { --pill: 14px; }
+.public-glow[data-font="auto"] :is(body, h1, h2, h3, .form-section h3) { font-family: Geist, "Segoe UI", Arial, sans-serif; }
+
+/* Kolory poświaty. Na każdym z nich ciemny napis ma kontrast co najmniej 4,5. */
+.public-glow .accent-0 { --glow-x: #ff6a33; --glow-y: #ff8fc0; --glow-z: #ffc46b; --glow-l: #fff0dc; }
+.public-glow .accent-1 { --glow-x: #1fb39b; --glow-y: #c8f551; --glow-z: #7fe3ff; --glow-l: #eafbe9; }
+.public-glow .accent-2 { --glow-x: #5b8cff; --glow-y: #66d1ff; --glow-z: #b8c9ff; --glow-l: #eaf4ff; }
+.public-glow .accent-3 { --glow-x: #ff5c9a; --glow-y: #ffb02e; --glow-z: #ffa3a3; --glow-l: #fff1e6; }
+.public-glow .accent-4 { --glow-x: #a47bff; --glow-y: #ff9ad5; --glow-z: #c9b8ff; --glow-l: #f5efff; }
+.public-glow .accent-5 { --glow-x: #ffb300; --glow-y: #ff8a66; --glow-z: #ffe27a; --glow-l: #fff8dc; }
+.public-glow[data-palette="cool"] .accent-0 { --glow-x: #22b4cf; --glow-y: #8af0d0; --glow-z: #a5e2ff; --glow-l: #e8fbff; }
+.public-glow[data-palette="cool"] .accent-3 { --glow-x: #7d92ff; --glow-y: #9fd8ff; --glow-z: #c9c8ff; --glow-l: #eef0ff; }
+.public-glow[data-palette="cool"] .accent-5 { --glow-x: #45bb91; --glow-y: #9fe7ff; --glow-z: #bdf3c8; --glow-l: #ecfbf0; }
+.public-glow[data-palette="warm"] .accent-1 { --glow-x: #ff8152; --glow-y: #ffd24d; --glow-z: #ffb59a; --glow-l: #fff3e0; }
+.public-glow[data-palette="warm"] .accent-2 { --glow-x: #ff6f98; --glow-y: #ffb08a; --glow-z: #ffc7d4; --glow-l: #fff0f0; }
+.public-glow[data-palette="warm"] .accent-4 { --glow-x: #ee8d47; --glow-y: #ffcf70; --glow-z: #ffd9b0; --glow-l: #fff6e8; }
+.public-glow[data-palette="pastel"] { --glow-strength: 50%; }
+html.public-glow[data-palette][data-theme] [class*="accent-"] { --accent: var(--glow-l); }
+.public-glow :is(.glow, .container > .card > .card-header) { position: relative; isolation: isolate; overflow: hidden; border-radius: var(--glow-corner); background: var(--glow-l); color: var(--ink); }
+.public-glow :is(.glow, .container > .card > .card-header)::before { content: ""; position: absolute; inset: -30%; z-index: -1; background: radial-gradient(38% 34% at 24% 24%, color-mix(in srgb, var(--glow-x) var(--glow-strength, 100%), #fff), transparent), radial-gradient(46% 40% at 72% 20%, color-mix(in srgb, var(--glow-y) var(--glow-strength, 100%), #fff), transparent), radial-gradient(44% 34% at 48% 48%, color-mix(in srgb, var(--glow-z) var(--glow-strength, 100%), #fff), transparent); transition: transform 1.2s cubic-bezier(.2, .7, .2, 1); }
+.public-glow :is(.glow, .container > .card > .card-header)::after { content: ""; position: absolute; inset: 0; z-index: -1; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .55 -.12'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)'/%3E%3C/svg%3E"); opacity: .42; mix-blend-mode: soft-light; pointer-events: none; }
+.public-glow a.glow:is(:hover, :focus-visible)::before { transform: rotate(28deg) scale(1.2); }
+
+/* Strona główna */
+.public-glow .glow-top { display: grid; grid-template-columns: 1.6fr 1fr; gap: 20px 60px; align-items: end; padding: 34px 0 44px; }
+html.public-colorful.public-glow .glow-top h1 { font-size: clamp(2.7rem, 6.2vw, 5.1rem); font-weight: 550; letter-spacing: -.055em; line-height: 1.02; }
+.public-glow .glow-top p { margin: 0; color: var(--color-text-muted); font-size: 1.2rem; text-wrap: balance; }
+.public-glow .glow-cards { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; }
+.public-glow .glow-cards li { grid-column: span 5; }
+.public-glow .glow-cards li:is(:nth-child(4n + 1), :nth-child(4n)) { grid-column: span 7; }
+.public-glow .glow-cards li:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.public-glow .glow { display: flex; flex-direction: column; align-items: flex-start; height: 100%; min-height: 380px; padding: 26px 28px; box-sizing: border-box; text-decoration: none; }
+.public-glow .glow h2 { margin: auto 0 0; padding-top: 24px; color: inherit; font-size: clamp(1.7rem, 3.1vw, 2.6rem); font-weight: 550; letter-spacing: -.045em; line-height: 1.08; overflow-wrap: anywhere; }
+.public-glow .glow p { max-width: 60ch; margin: 10px 0 0; font-size: 1.0625rem; overflow-wrap: anywhere; }
+.public-glow :is(.glow, .card-header) .project-label { padding: 7px 14px; border: 0; border-radius: calc(9px * var(--round)); }
+.public-glow .glow img { max-width: 200px; max-height: 76px; margin-bottom: 14px; padding: 10px 14px; border-radius: calc(14px * var(--round)); background: #fff; object-fit: contain; }
+.public-glow .glow-status { display: flex; flex-direction: column; gap: 24px; justify-content: space-between; height: 100%; padding: 28px; box-sizing: border-box; border-radius: var(--glow-corner); background: var(--color-surface-muted); }
+.public-glow li:last-child:nth-child(odd) > .glow-status { display: grid; grid-template-columns: 1fr 1.3fr; align-items: center; }
+.public-glow .glow-status h2 { margin: 0; font-size: clamp(1.6rem, 3vw, 2.2rem); font-weight: 550; }
+.public-glow .public-ui .glow-status input { border-color: transparent; background: var(--color-bg); }
+.public-glow .glow-all { margin: 24px 0 0; }
+.public-glow .glow-all a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; text-underline-offset: 5px; }
+
+/* Podstrony: poświata w nagłówku, a w formularzu obok pól */
+.public-glow .container > .card > .card-header { justify-content: flex-end; min-height: 260px; padding: 32px; }
+.public-glow .card-header .project-label { align-self: flex-start; margin-bottom: auto; }
+.public-glow .form-progress { margin-top: 26px; font-weight: 600; }
+.public-glow .form-progress::after { content: ""; display: block; height: 6px; margin-top: 10px; border-radius: 6px; background: linear-gradient(var(--ink), var(--ink)) 0 0 / calc(var(--done, 0) * 100%) 100% no-repeat, rgba(16, 19, 18, .18); transition: background-size .4s; }
+.public-glow .dynamic-form .form-row:has(> .option-list) > :is(label, .field-group-label) { font-size: 1.15rem; font-weight: 600; }
+.public-glow .dynamic-form > .form-row:has(> .option-list) { margin-top: 14px; }
+.public-glow :is(.option-item, .checkbox-item) { align-items: center; min-height: 60px; padding: 16px 20px; }
+.public-glow :is(.option-item, .checkbox-item, .training-test-option):has(input:checked) { background: var(--color-surface-muted); color: var(--color-text); box-shadow: inset 0 0 0 2px var(--color-text); }
+.public-glow :is(.option-item, .checkbox-item):has(> input:checked) > input { accent-color: var(--button-bg); }
+.public-glow .dynamic-form > .submit-row { margin-top: 18px; }
+.public-glow .public-ui .dynamic-form > .submit-row > :is(button, a) { flex: 1 1 260px; min-height: 64px; }
+
+@media (min-width: 1000px) {
+    /* Nagłówek obejmuje wszystkie wiersze; ostatni, elastyczny, bierze na siebie nadmiar wysokości. */
+    .public-glow .container > .card:has(> .dynamic-form) { display: grid; grid-template: repeat(20, auto) 1fr / 400px minmax(0, 1fr); column-gap: 60px; align-items: start; }
+    .public-glow .container > .card:has(> .dynamic-form) > * { grid-column: 2; width: 100%; box-sizing: border-box; }
+    .public-glow .container > .card:has(> .dynamic-form) > .card-header { grid-area: 1 / 1 / -1 / 2; position: sticky; top: 16px; min-height: min(600px, calc(100vh - 32px)); margin: 0; }
+    html.public-colorful.public-glow .container > .card:has(> .dynamic-form) h1 { font-size: clamp(2rem, 3.4vw, 2.9rem); font-weight: 550; }
+}
+
+@media (max-width: 860px) {
+    .public-glow .glow-top { grid-template-columns: 1fr; padding: 14px 0 30px; }
+    .public-glow .glow-cards li:nth-child(n) { grid-column: 1 / -1; }
+    .public-glow .glow { min-height: 270px; padding: 22px; }
+    .public-glow li:last-child:nth-child(n) > .glow-status { display: flex; padding: 24px 22px; }
+    .public-glow .container > .card > .card-header.card-header { min-height: 260px; padding: 24px 22px; border-radius: var(--glow-corner); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .public-glow .glow::before, .public-glow .form-progress::after { transition: none; }
+    .public-glow a.glow:is(:hover, :focus-visible)::before { transform: none; }
+}

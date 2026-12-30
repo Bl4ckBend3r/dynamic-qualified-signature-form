@@ -1,0 +1,50 @@
+{% from "partials/colorful_drawings.html" import icon %}
+{% set shown = forms if show_all else forms[:5] %}
+{% set drawings = site_look.drawings == 'show' %}
+<div class="folders-top">
+    {% if show_all %}
+    <h1>Formularze</h1>
+    <p>Wybierz sprawę, którą chcesz załatwić.</p>
+    {% else %}
+    <h1>{{ site_look.home_title or 'Wszystkie sprawy pod ręką' }}</h1>
+    <p>{{ site_look.home_text or 'Wyciągnij teczkę, wypełnij formularz i wyślij. Resztę ułożymy za Ciebie.' }}</p>
+    {% endif %}
+</div>
+<ul class="folders">
+    {% for item in shown %}
+    {% set number = item.id|default(loop.index0, true) %}
+    <li>
+        <a class="folder accent-{{ number % 6 }}" href="{{ url_for('public_forms.form_page', slug=item.slug) }}">
+            <span class="folder__tab">{% if drawings or not item.label_text %}{{ icon(number) }}{% endif %}{% if item.label_text %}<span>{{ item.label_text }}</span>{% endif %}</span>
+            <div class="folder__text">
+                <h2>{{ item.title }}</h2>
+                {% if item.description %}<p>{{ item.description|striptags|truncate(120) }}</p>{% endif %}
+            </div>
+            {% if item.logo_url %}<img src="{{ item.logo_url }}" alt="">{% endif %}
+        </a>
+    </li>
+    {% else %}
+    <li>
+        <div class="folder accent-1">
+            <span class="folder__tab"></span>
+            <div class="folder__text"><h2>Obecnie nie prowadzimy naborów</h2><p>Nowe formularze pojawią się w tym miejscu.</p></div>
+        </div>
+    </li>
+    {% endfor %}
+    {% if not show_all %}
+    <li>
+        <div class="folder folder--status">
+            <span class="folder__tab">Status</span>
+            <h2>Masz już numer?</h2>
+            <form action="{{ url_for('public_forms.public_status_page') }}">
+                <label for="folder-submission-id">Numer zgłoszenia</label>
+                <div class="colorful-row">
+                    <input id="folder-submission-id" name="submission_id" required autocomplete="off" autocapitalize="none" spellcheck="false">
+                    <button type="submit" class="btn-primary">Sprawdź status</button>
+                </div>
+            </form>
+        </div>
+    </li>
+    {% endif %}
+</ul>
+{% if forms|length > shown|length %}<p class="folders-all"><a href="{{ url_for('public_forms.forms_list') }}">Wszystkie formularze</a></p>{% endif %}

@@ -1,9 +1,10 @@
 {% extends "base.html" %} {% block title %}{{ form_definition.title }}{%
-endblock %} {% block extra_js %}
+endblock %} {% from "partials/colorful_drawings.html" import drawing %} {% block accent %}{{ (form_meta.id|default(0, true) if form_meta else 0) % 6 }}{% endblock %} {% block extra_js %}
 <script
   src="{{ url_for('static', filename='js/training_selection.js') }}"
   defer
 ></script>
+{% if site_appearance in ("capsules", "glow") %}<script src="{{ url_for('static', filename='js/form_progress.js') }}" defer></script>{% endif %}
 {% endblock %} {% block content %}
 
 {% if builder_preview_mode %}
@@ -32,7 +33,8 @@ endblock %} {% block extra_js %}
       {{ form_definition.label_text }}
     </div>
     {% endif %}
-    <h2>{{ form_definition.title }}</h2>
+    <{{ 'h1' if site_appearance != 'classic' else 'h2' }}>{{ form_definition.title }}</{{ 'h1' if site_appearance != 'classic' else 'h2' }}>
+    {% if site_appearance == "colorful" and site_look.drawings == "show" and not form_definition.logo_url %}{{ drawing(form_meta.id|default(0, true) if form_meta else 0) }}{% endif %}
 
     {% if form_definition.logo_url %}
     {% set logo_width = form_definition.logo_width_px|default(None) %}

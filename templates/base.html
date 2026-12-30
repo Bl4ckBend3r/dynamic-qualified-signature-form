@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="pl">
+<html lang="pl"{% if site_look %} data-default-theme="{{ site_look.default_theme }}"{% if g.look_preview %} data-preview-theme="{{ request.args.get('motyw', '') }}"{% endif %}{% endif %}{% if site_appearance != 'classic' %} class="public-colorful{% if site_appearance != 'colorful' %} public-{{ site_appearance }}{% endif %}" data-palette="{{ site_look.palette }}" data-font="{{ site_look.font }}" data-corners="{{ site_look.corners }}"{% if look_style(site_look) %} style="{{ look_style(site_look) }}"{% endif %}{% endif %}>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -7,14 +7,15 @@
     <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     {% block extra_css %}{% endblock %}
-    <link rel="icon" href="{{ url_for('static', filename='images/favicon.ico') }}?v=2" type="image/x-icon">
+    {% if site_appearance != 'classic' %}<link rel="stylesheet" href="{{ url_for('static', filename='css/public_colorful.css') }}">{% if site_appearance != 'colorful' %}<link rel="stylesheet" href="{{ url_for('static', filename='css/public_' ~ site_appearance ~ '.css') }}">{% endif %}
+    {% endif %}    <link rel="icon" href="{{ url_for('static', filename='images/favicon.ico') }}?v=2" type="image/x-icon">
 <link rel="shortcut icon" href="{{ url_for('static', filename='images/favicon.ico') }}?v=2" type="image/x-icon">
 </head>
 <body class="public-ui">
     <div class="page-shell">
         {% include "partials/header.html" %}
 
-        <main class="site-main">
+        <main class="site-main accent-{% block accent %}0{% endblock %}">
             <div class="container">
                 {% with messages = get_flashed_messages(with_categories=true) %}
                     {# A result page already displays its primary message inside the result card. #}

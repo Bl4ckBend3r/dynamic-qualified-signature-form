@@ -26,6 +26,7 @@ htmlcov/
 /pytest_*.txt
 .codex*
 docs/*
+docs/P3_OPERATIONS.md
 .vscode*
 # Runtime-generated data
 # `data/` is the legacy runtime location; new local runtime data belongs in

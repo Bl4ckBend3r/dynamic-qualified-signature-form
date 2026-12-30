@@ -1,0 +1,142 @@
+{% extends "admin/base.html" %}
+{% block title %}Wygląd strony{% endblock %}
+{% macro choice(field, legend, help='') %}
+<fieldset class="look-group">
+    <legend>{{ legend }}</legend>
+    <div class="look-chips">
+        {% for value, label in choices[field].items() %}
+        <label class="look-chip"><input type="radio" name="{{ field }}" value="{{ value }}"{% if look[field] == value %} checked{% endif %}>{{ label }}</label>
+        {% endfor %}
+    </div>
+    {% if help %}<p class="look-help">{{ help }}</p>{% endif %}
+</fieldset>
+{% endmacro %}
+{% block content %}
+<div class="admin-page-title">
+    <div>
+        <p class="admin-eyebrow">Administracja stroną</p>
+        <h1>Wygląd strony</h1>
+        <p>Zmieniaj ustawienia i od razu oglądaj efekt. Odwiedzający zobaczą go dopiero po zapisaniu.</p>
+    </div>
+</div>
+<form method="post" class="look-editor" data-look-editor>
+    <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+    <div class="look-settings">
+        <section class="look-section">
+            <h2>Styl</h2>
+            <fieldset class="look-group">
+                <legend class="visually-hidden">Wygląd stron publicznych</legend>
+                <div class="look-cards">
+                    {% for value, label in choices.appearance.items() %}
+                    <label class="look-card look-card--{{ value }}">
+                        <input type="radio" name="appearance" value="{{ value }}"{% if look.appearance == value %} checked{% endif %}>
+                        <svg viewBox="0 0 120 80" aria-hidden="true" focusable="false">
+                            {% if value == 'classic' %}<path fill="#fff" d="M0 0h120v80H0z"/><path fill="#588fcb" d="M0 0h120v13H0zM0 70h120v10H0z"/><path fill="#1f4e85" d="M10 23h44v5H10z"/><path fill="#e6e9f0" d="M10 34h30v28H10zM45 34h30v28H45zM80 34h30v28H80z"/>
+                            {% elif value == 'colorful' %}<path fill="#fff" d="M0 0h120v80H0z"/><rect x="8" y="12" width="104" height="30" rx="7" fill="#ffd64d"/><path fill="#17181a" d="M8 4h20v3H8zM16 20h38v5H16zM16 29h24v4H16z"/><circle cx="92" cy="27" r="9" fill="#ff7eae"/><rect x="8" y="47" width="32" height="27" rx="6" fill="#8fbcff"/><rect x="44" y="47" width="32" height="27" rx="6" fill="#ffabc9"/><rect x="80" y="47" width="32" height="27" rx="6" fill="#86dfaa"/>
+                            {% elif value == 'line' %}<path fill="#fff" d="M0 0h120v80H0z"/><path fill="#101a4a" d="M10 10h34v5H10zM10 19h26v5H10zM42 41h34v4H42zM44 62h34v4H44z"/><g data-look-line stroke="{{ look.line_color }}"><path d="M118 8C108 6 104 8 100 12v20H70V12h30L85 23 70 12c-8 0-6 18 2 24M72 36c-20 2-40-6-40 7s54 4 54 14-10 14-28 23"/><circle cx="32" cy="43" r="4" fill="#fff"/><circle cx="86" cy="59" r="4" fill="#fff"/></g>
+                            {% elif value == 'folders' %}<path fill="#fff" d="M0 0h120v80H0z"/><path fill="#241c3b" d="M10 7h50v6H10z"/><path fill="#d8ccff" d="M8 80V29a4 4 0 0 1 4-4v-3a3 3 0 0 1 3-3h16a3 3 0 0 1 3 3v3h74a4 4 0 0 1 4 4v51z"/><path fill="#ffcfb0" d="M8 80V47a4 4 0 0 1 4-4h26v-3a3 3 0 0 1 3-3h16a3 3 0 0 1 3 3v3h48a4 4 0 0 1 4 4v33z"/><path fill="#d9f07f" d="M8 80V65a4 4 0 0 1 4-4h54v-3a3 3 0 0 1 3-3h16a3 3 0 0 1 3 3v3h20a4 4 0 0 1 4 4v15z"/><path fill="#241c3b" d="M16 31h36v4H16zM16 49h44v4H16zM16 67h30v4H16z"/>
+                            {% elif value == 'capsules' %}<path fill="#fff" d="M0 0h120v80H0z"/><path fill="#0d1b2a" d="M10 9h26v6H10zM10 19h34v6H10z"/><rect x="40" y="8" width="16" height="8" rx="4" fill="#6fe3c1"/><circle cx="52" cy="22" r="4" fill="#ff9ec4"/><path stroke="#ffcf33" stroke-width="13" stroke-linecap="round" d="M16 39h56M86 39h0"/><path stroke="#6fe3c1" stroke-width="13" stroke-linecap="round" d="M16 54h72M102 54h0"/><path stroke="#8fc2ff" stroke-width="13" stroke-linecap="round" d="M16 69h46M76 69h0"/>
+                            {% elif value == 'glow' %}<defs><linearGradient id="look-glow-1" x2=".6" y2="1"><stop stop-color="#ff5a1f"/><stop offset=".5" stop-color="#ff8fc0"/><stop offset="1" stop-color="#fff0dc"/></linearGradient><linearGradient id="look-glow-2" x2=".6" y2="1"><stop stop-color="#00a88f"/><stop offset=".5" stop-color="#c8f551"/><stop offset="1" stop-color="#eafbe9"/></linearGradient><linearGradient id="look-glow-3" x2=".3" y2="1"><stop stop-color="#5b8cff"/><stop offset=".5" stop-color="#66d1ff"/><stop offset="1" stop-color="#eaf4ff"/></linearGradient></defs><path fill="#fff" d="M0 0h120v80H0z"/><path fill="#101312" d="M8 8h50v6H8z"/><rect x="8" y="20" width="60" height="36" rx="5" fill="url(#look-glow-1)"/><rect x="72" y="20" width="40" height="36" rx="5" fill="url(#look-glow-2)"/><rect x="8" y="60" width="104" height="26" rx="5" fill="url(#look-glow-3)"/><path fill="#101312" d="M13 48h30v4H13zM77 48h22v4H77z"/>
+                            {% else %}<path fill="#fff" d="M0 0h120v80H0z"/><path data-look-main fill="{{ look.main_color }}" d="M0 0h120v42H0z"/><path fill="#fff" d="M0 48V44a8 8 0 0 1 8-8h104a8 8 0 0 1 8 8v4z"/><rect x="8" y="42" width="60" height="32" rx="7" data-look-main fill="{{ look.main_color }}"/><rect x="73" y="42" width="39" height="14" rx="5" fill="#ececee"/><rect x="73" y="60" width="39" height="14" rx="7" data-look-button fill="{{ look.button_color }}"/>{% endif %}
+                        </svg>
+                        <strong>{{ label }}</strong>
+                        <small>{{ {'classic': 'Spokojny i urzędowy', 'colorful': 'Wesołe kafelki i rysunki', 'bold': 'Twoje dwa kolory', 'line': 'Jedna linia prowadzi przez sprawy', 'folders': 'Kolorowe teczki z zakładkami', 'capsules': 'Duże pigułki i pasek postępu', 'glow': 'Karty z płynnym kolorem'}[value] }}</small>
+                    </label>
+                    {% endfor %}
+                </div>
+            </fieldset>
+        </section>
+
+        <section class="look-section look-for-bold">
+            <h2>Kolory</h2>
+            <div class="look-group">
+                <p class="look-label" id="look-presets">Gotowe zestawy</p>
+                <div class="look-presets" role="group" aria-labelledby="look-presets">
+                    {% for name, colors in presets.items() %}
+                    <button type="button" class="look-preset" data-colors='{{ {"main_color": colors[0], "button_color": colors[1]}|tojson }}'><span aria-hidden="true"><i style="background: {{ colors[0] }}"></i><i style="background: {{ colors[1] }}"></i></span>{{ name }}</button>
+                    {% endfor %}
+                </div>
+            </div>
+            <div class="look-colors">
+                <label>Kolor główny <input type="color" name="main_color" value="{{ look.main_color }}"></label>
+                <label>Kolor przycisków <input type="color" name="button_color" value="{{ look.button_color }}"></label>
+            </div>
+            <p class="look-help">Możesz wybrać dowolne kolory. Napisy i wersja ciemna dopasują się same, żeby wszystko było czytelne.</p>
+        </section>
+
+        <section class="look-section look-for-line">
+            <h2>Kolor linii</h2>
+            <div class="look-group">
+                <div class="look-presets" role="group" aria-label="Gotowe kolory linii">
+                    {% for name, color in line_presets.items() %}
+                    <button type="button" class="look-preset" data-colors='{{ {"line_color": color}|tojson }}'><span aria-hidden="true"><i style="background: {{ color }}"></i></span>{{ name }}</button>
+                    {% endfor %}
+                </div>
+            </div>
+            <div class="look-colors">
+                <label>Własny kolor <input type="color" name="line_color" value="{{ look.line_color }}"></label>
+            </div>
+            <p class="look-help">Tło, napisy i wersja ciemna dopasują się same. Bardzo jasny kolor trochę przyciemnimy, żeby linia była widoczna.</p>
+        </section>
+
+        <section class="look-section look-for-colorful">
+            <h2>Kolory</h2>
+            <fieldset class="look-group">
+                <legend>Paleta</legend>
+                <div class="look-chips">
+                    {% for value, label in choices.palette.items() %}
+                    <label class="look-chip"><input type="radio" name="palette" value="{{ value }}"{% if look.palette == value %} checked{% endif %}><span class="look-swatches look-swatches--{{ value }}" aria-hidden="true"><i></i><i></i><i></i></span>{{ label }}</label>
+                    {% endfor %}
+                </div>
+            </fieldset>
+        </section>
+
+        <section class="look-section look-for-modern">
+            <h2>Szczegóły</h2>
+            {{ choice('font', 'Czcionka') }}
+            {{ choice('corners', 'Rogi') }}
+            {{ choice('drawings', 'Rysunki') }}
+        </section>
+
+        <section class="look-section">
+            <h2>Strona główna</h2>
+            <label class="look-field">Hasło
+                <input name="home_title" maxlength="{{ limits.home_title }}" value="{{ look.home_title }}" aria-describedby="look-home-help">
+            </label>
+            <label class="look-field">Tekst pod hasłem
+                <textarea name="home_text" maxlength="{{ limits.home_text }}" rows="3" aria-describedby="look-home-help">{{ look.home_text }}</textarea>
+            </label>
+            <p class="look-help" id="look-home-help">Puste pole oznacza tekst początkowy. Hasło może mieć {{ limits.home_title }} znaków, a tekst {{ limits.home_text }}.</p>
+        </section>
+
+        <section class="look-section">
+            <h2>Jasny czy ciemny</h2>
+            {{ choice('default_theme', 'Motyw na start', 'Każdy odwiedzający może go zmienić w nagłówku i strona zapamięta ten wybór.') }}
+        </section>
+    </div>
+
+    <div class="look-side">
+        <div class="look-actions">
+            <p role="status" data-look-state></p>
+            <button class="admin-button-secondary" type="reset" data-look-reset hidden>Cofnij zmiany</button>
+            <button class="admin-button-secondary" type="button" data-look-defaults='{{ defaults|tojson }}' hidden>Ustawienia początkowe</button>
+            <button class="admin-button" type="submit">Zapisz</button>
+        </div>
+        <div class="look-toolbar" data-look-toolbar hidden>
+            <label>Strona
+                <select data-look-page>{% for name, address in pages.items() %}<option value="{{ address }}">{{ name }}</option>{% endfor %}</select>
+            </label>
+            <div class="look-chips" role="group" aria-label="Ekran podglądu">
+                <button type="button" class="look-chip" data-look-device="desktop" aria-pressed="true">Komputer</button>
+                <button type="button" class="look-chip" data-look-device="phone" aria-pressed="false">Telefon</button>
+            </div>
+            <div class="look-chips" role="group" aria-label="Motyw podglądu">
+                <button type="button" class="look-chip" data-look-theme="light" aria-pressed="true">Jasny</button>
+                <button type="button" class="look-chip" data-look-theme="dark" aria-pressed="false">Ciemny</button>
+            </div>
+        </div>
+        <div class="look-frame" data-look-frame hidden><iframe title="Podgląd strony" data-look-preview></iframe></div>
+    </div>
+</form>
+<script src="{{ url_for('static', filename='js/site_appearance.js') }}" defer></script>
+{% endblock %}
